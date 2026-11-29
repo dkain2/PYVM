@@ -31,6 +31,11 @@ THE GROUPS
     TestLogRow         the step upserts the error log row (key: Master Job ID) before the email is built
     TestNeverFails     bad inputs still give an email
     TestCardWidth      the email card widens with the columns of the records table
+    TestErrorFirst     the new look's defaults: the error as a card first (ids tagged, facts inside), recipe in grey, pills later,
+                       only Coursera blue / light blue / grey (hero_layout pills + palette severity = the 2.0 look)
+    TestAiSwitch       ai = on / off: off never calls Azure, shows no AI text and makes no AI retry decision
+    TestCalm           look = calm: failure headline, real error code, counts, retry, owner and the job button
+                       first; history, AI guess, records, details below; three colour families, no emoji / pills / hover
     TestSchemas        the schema files match what main() reads and returns
     TestRealExport     the exported data table (skipped when the CSV isn't there)
 """
@@ -56,7 +61,10 @@ JOB = "j-TestJob1-abcdef-CD"
 
 
 def sample(**extra):
+    """The UOL batch error in the 2.0 `new` look: pills header, severity colours. TestErrorFirst covers the 2.1 defaults
+    (error-first header, blue palette), TestCalm the calm look."""
     data = copy.deepcopy(SAMPLE)
+    data.update(look="new", hero_layout="pills", palette="severity")
     data.update(extra)
     return data
 
@@ -68,7 +76,7 @@ def simple(**extra):
             "error_details": "Salesforce connection is broken. Please refresh", "priority": "High",
             "sourceSystem": "WES Backend Service", "targetSystem": "SFDC Enterprise",
             "ErroredApp": "salesforce", "ErroredAction": "upsert_sobject", "stepNumber": "12",
-            "env": "prod", "now": NOW}
+            "env": "prod", "now": NOW, "look": "new", "hero_layout": "pills", "palette": "severity"}
     data.update(extra)
     return data
 
@@ -775,7 +783,7 @@ class TestHeader(Patched):
     def test_without_an_azure_answer_the_pill_says_it_will_not_auto_retry(self):
         out = self.retry(ai="no")
         self.assertIn("⛔ Will not auto retry</span>", out["html"])
-        self.assertIn("Azure is not set up", out["html"])                           # in the pill's hover text
+        self.assertIn("AI is switched off (ai = off)", out["html"])                 # in the pill's hover text
         self.assertIn("Retry: Will not auto retry", out["text_body"])
         self.assertNotIn("Reprocess from the calling recipe", out["html"])         # the caller's input plays no part
 
@@ -1403,7 +1411,8 @@ class TestFailingNode(Patched):
     def test_the_failed_here_tag_lands_in_the_target_box(self):
         out = en.main({"to_email_address": "a@example.com", "subject": "x", "recipe_name": "Sync", "priority": "Medium",
                        "job_url": "https://app.workato.com/recipes/1/job/j-X", "sourceSystem": "SFDC_Services",
-                       "targetSystem": "Braze", "error_details": self.RATE, "ai": "no", "detail": "full", "now": NOW})
+                       "targetSystem": "Braze", "error_details": self.RATE, "ai": "no", "detail": "full", "now": NOW,
+                       "look": "new", "hero_layout": "pills", "palette": "severity"})
         html = out["html"]
         self.assertEqual(html.count("FAILED HERE"), 1)
         self.assertGreater(html.index("FAILED HERE"), html.index(">Target<"))      # after the Target label, in its box
@@ -1952,6 +1961,342 @@ class TestAlertJson(Patched):
     def test_the_email_is_the_same_as_before(self):
         out, _ = self.run_main(sample(ai="no"))
         self.assertIn("max-width:800px", out["html"])
+
+
+PULSE_ERROR = ("Error Occurred while processing Customer Pulse Records from EDS to Salesforce Enterprise Org "
+               "Total Processed Records : 10332 Records Failed: 57")
+
+
+class TestCalm(Patched):
+    """look = calm, the default since 2.1.0 (two reviews of the 27 Nov 2026 Customer Pulse alert): the failure as the
+    headline, the real error, one line of counts, retry / owner / next step and the job button first; the rest below; three
+    colour families on light surfaces; no emoji, pills, banners or hover effects."""
+    HEADLINE = "57 Customer Pulse records failed to sync to SFDC Enterprise"
+
+    def pulse(self, **extra):
+        with open(os.path.join(HERE, "testdata", "customer_pulse_input.json"), encoding="utf-8") as handle:
+            data = json.load(handle)
+        data.update(ai="no", look="calm")
+        data.update(extra)
+        return data
+
+    def history(self, *days):
+        return json.dumps([row(d, message=PULSE_ERROR, recipe_id="72781561", recipe="Salesforce - EDS to SFDC Customer "
+                               "Pulse Data - Function", job="j-old{}".format(d)) for d in days])
+
+    def test_new_is_the_default_and_calm_is_one_input_away(self):
+        data = dict(SAMPLE, ai="no")                                   # no look given
+        self.assertEqual(en.main(data)["look_used"], "new")
+        for look, used in (("new", "new"), ("detailed", "new"), ("old", "old"), ("calm", "calm"), ("CALM", "calm")):
+            self.assertEqual(en.main(dict(data, look=look))["look_used"], used, look)
+        odd = en.main(dict(data, look="fancy"))
+        self.assertEqual(odd["look_used"], "new")
+        self.assertTrue(any("not new, calm or old" in w for w in odd["warnings"]))
+
+    def test_the_failure_is_the_headline_and_the_recipe_sits_under_it(self):
+        out = en.main(self.pulse())
+        html = out["html"]
+        self.assertIn(">{}</h1>".format(self.HEADLINE), html)
+        self.assertLess(html.index("</h1>"), html.index("Salesforce - EDS to SFDC Customer Pulse Data - Function"))
+        self.assertIn("The run completed with record errors: 57 of 9,894 records did not reach SFDC Enterprise.", html)
+        self.assertEqual(out["subject"], "[PROD][Action required] " + self.HEADLINE)
+        self.assertTrue(out["preheader"].startswith("57 of 9,894 records failed · DUPLICATE_VALUE · will not retry"))
+
+    def test_the_counts_are_said_once_with_attempted_and_no_success_badge(self):
+        html = en.main(self.pulse())["html"]
+        self.assertIn("9,894 attempted · 9,837 succeeded · ", html)
+        self.assertEqual(html.count("9,837"), 1)
+        self.assertNotIn("99.42", html)
+        self.assertEqual(html.count("PRODUCTION"), 1)
+
+    def test_the_real_error_comes_from_the_error_file_with_its_scope_and_meaning(self):
+        html = en.main(self.pulse())["html"]
+        self.assertIn("DUPLICATE_VALUE", html)
+        self.assertIn("2× in the error file", html)
+        self.assertIn("REQUIRED_FIELD_MISSING", html)
+        self.assertIn(en.CODE_MEANINGS["DUPLICATE_VALUE"], html)
+        self.assertIn("duplicate value found: Enterprise_Contract_ID__c duplicates value on record with id: "
+                      "a0Xxx0000000001AAA</span>", html)                                # no code repeated, no ':--'
+        # the recipe's own wrapper message is not the highlight any more: it sits in the technical details
+        self.assertGreater(html.index("Error Occurred while processing"), html.index("Technical details"))
+
+    def test_a_value_column_in_the_error_file_is_not_an_error_code(self):
+        html = en.main(self.pulse(file_content="Id,Stage__c\n1,CLOSED_WON\n2,NOT_STARTED\n"))["html"]
+        self.assertNotIn("CLOSED_WON", html)
+        self.assertIn("This message does not say why. Each record's own error is in the failed records.", html)
+        self.assertLess(html.index("Error Occurred while processing"), html.index("View failed job"))
+
+    def test_codes_from_the_failed_rows_say_their_scope_and_the_table_comes_later(self):
+        html = en.main(sample(look="calm", ai="no"))["html"]
+        self.assertIn("4 UOL Application records failed to sync to SFDC Services", html)
+        self.assertIn("4 of the failed records", html)
+        self.assertIn("Common causes of duplicate record", html)          # the rows' own kind of error
+        self.assertGreater(html.index("Failed records (4)"), html.index("View failed job"))
+        self.assertIn("(×2)", html)
+
+    def test_the_first_screen_comes_first_and_the_rest_below(self):
+        out = en.main(self.pulse(history_rows_json=self.history(1, 2, 3)))
+        html = out["html"]
+        order = ["</h1>", ">Error</div>", " attempted", "Auto retry", "Next step:", "View failed job", "Failed records</a>",
+                 "History:", "Common causes", "Technical details", "error_v2 " + en.VERSION]
+        positions = [html.index(x) for x in order]
+        self.assertEqual(positions, sorted(positions), order)
+        self.assertEqual(out["sections_rendered"], ["hero", "error", "actions", "history", "story", "details"])
+
+    def test_history_is_one_sentence_with_its_scope(self):
+        html = en.main(self.pulse(history_rows_json=self.history(1, 2, 3, 40), now=NOW))["html"]    # row() counts back from 19 Nov
+        self.assertIn("This recipe logged this kind of error 4 times in the last 7 days and 5 times in the last 90 days, "
+                      "both counting this one. First logged on 10 Oct.", html)
+        first = en.main(self.pulse(history_rows_json="[]"))["html"]
+        self.assertIn("First time this kind of error has been logged for this recipe in the last 90 days.", first)
+
+    def test_three_colour_families_on_light_surfaces(self):
+        for data in (self.pulse(), sample(look="calm", ai="no"), simple(look="calm", ai="no")):
+            html = en.main(data)["html"]
+            colours = {c.upper() for c in re.findall(r"#[0-9A-Fa-f]{6}\b", html)}
+            self.assertLessEqual(colours, {c.upper() for c in en.CALM_COLORS}, data.get("recipe_name"))
+
+    def test_no_emoji_pills_banner_hover_or_confidence_label(self):
+        out, _ = self.run_main(self.pulse(workato_api_token="t", azure_api_key="k", ai="yes"),
+                               FakeHttp(azure=dict(AZURE_YES, reprocessable="no")))
+        html = out["html"]
+        self.assertIsNone(re.search("[\U0001F300-\U0001FAFF☀-➿]", html))
+        for gone in ("hv-", ":hover", "box-shadow", "999px", "Error alert", "FAILED HERE", "confidence", "high", "Azure"):
+            self.assertNotIn(gone, html, gone)
+
+    def test_the_ai_cause_is_labelled_as_a_guess_and_comes_after_the_facts(self):
+        ai = dict(AZURE_YES, reprocessable="no", likely_causes=["Duplicate external IDs in the source", "Something else"],
+                  next_steps=["Check the error file", "Check Salesforce", "Fix the source", "A fourth step"])
+        out, _ = self.run_main(self.pulse(workato_api_token="t", azure_api_key="k", ai="yes"), FakeHttp(azure=ai))
+        html = out["html"]
+        self.assertIn("Suggested cause · from AI, not verified", html)
+        self.assertIn("Duplicate external IDs in the source", html)
+        self.assertNotIn("Something else", html)                           # one suggested cause, not a list of maybes
+        self.assertNotIn("A fourth step", html)                            # three checks at most
+        self.assertGreater(html.index("Suggested cause"), html.index("View failed job"))
+        self.assertIn("a re-run would not fix it (AI)", html)
+        self.assertIn("Suggested cause · from AI, not verified:", out["text_body"])
+
+    def test_owner_impact_and_name_only_when_someone_said_so(self):
+        plain_html = en.main(self.pulse())["html"]
+        self.assertNotIn(">Owner<", plain_html)
+        self.assertNotIn(">Impact<", plain_html)
+        given = en.main(self.pulse(owner="IT Integration Solutions", respond_within="1 business day",
+                                   business_impact="Renewal dashboards miss these contracts."))
+        self.assertIn("IT Integration Solutions · respond within 1 business day", given["html"])
+        self.assertIn("Renewal dashboards miss these contracts.", given["html"])
+        self.assertIn("owner: IT Integration Solutions", given["preheader"])
+        config = json.dumps({"recipes": {"72781561": {"owner": "Data team", "impact": "Dashboards"}}})
+        by_id = en.main(self.pulse(config_json=config))["html"]
+        self.assertIn("Data team", by_id)
+        self.assertIn("Dashboards", by_id)
+        self.assertNotIn("Abhinav", by_id)
+
+    def test_a_single_error_names_the_step_once_and_its_file_is_an_error_file(self):
+        out = en.main(simple(look="calm", ai="no", error_file_url="https://f.example/x.csv"))
+        html = out["html"]
+        self.assertIn(">Lead Sync - RealTime failed: authentication / connection</h1>", html)
+        self.assertEqual(html.count("Line 12 · Salesforce › upsert_sobject"), 1)
+        self.assertIn(">Error file</a>", html)
+        self.assertNotIn(">Failed records</a>", html)
+        self.assertIn("Salesforce connection is broken. Please refresh", html)
+        self.assertIn("Next step:</b> Reconnect", html)
+
+    def test_retry_states_have_their_own_subject(self):
+        queued, _ = self.run_main(simple(look="calm", workato_api_token="t", azure_api_key="k", ai="yes",
+                                         email_when_reprocessable="yes", always_render="yes"),
+                                  FakeHttp(azure=AZURE_YES))
+        if queued["html"]:
+            self.assertIn("[Retrying]", queued["subject"])
+        again = en.main(simple(look="calm", ai="no", is_Repeated=True))
+        self.assertIn("[Retry failed]", again["subject"])
+        self.assertIn("Will not retry again", again["html"])
+
+    def test_a_custom_subject_format_still_wins(self):
+        out = en.main(self.pulse(subject_format="{ENV} | {state} | {headline} | {owner}", owner="Data team"))
+        self.assertEqual(out["subject"], "PROD | Action required | {} | Data team".format(self.HEADLINE))
+        blank_env = en.main(self.pulse(env=""))
+        self.assertTrue(blank_env["subject"].startswith("[Action required] 57 Customer"), blank_env["subject"])
+
+    def test_the_slack_step_gets_the_same_subject_as_before(self):
+        calm = json.loads(en.main(self.pulse())["alert_json"])
+        new = json.loads(en.main(self.pulse(look="new", hero_layout="pills", palette="severity"))["alert_json"])
+        self.assertEqual(calm["subject"], new["subject"])
+        self.assertEqual(calm["headline"], new["headline"])
+
+    def test_parts_can_be_hidden(self):
+        out = en.main(self.pulse(hide_sections="story, details, history"))
+        self.assertEqual(out["sections_rendered"], ["hero", "error", "actions"])
+        self.assertNotIn("Technical details", out["html"])
+        self.assertIn(self.HEADLINE, out["html"])
+
+    def test_workato_status_only_once_the_job_has_ended(self):
+        running, _ = self.run_main(self.pulse(workato_api_token="t"), FakeHttp())          # the fake job is pending
+        self.assertNotIn("Workato status", running["html"])
+        done, _ = self.run_main(self.pulse(workato_api_token="t"), FakeHttp(job={
+            "status": "succeeded", "master_job_id": "j-AcT89tC8-ckGTMf-CD", "is_repeat": False, "lines": []}))
+        self.assertIn("the recipe&#x27;s error handler caught the error", done["html"])
+
+    def test_the_text_body_follows_the_same_order(self):
+        text = en.main(self.pulse(history_rows_json=self.history(1)))["text_body"]
+        lines = text.splitlines()
+        self.assertEqual(lines[0], "PRODUCTION · Partial batch failure · Critical priority")
+        self.assertEqual(lines[1], self.HEADLINE)
+        order = ["Error: DUPLICATE_VALUE", "Records: 9,894 attempted", "Auto retry:", "Next step:", "View failed job: https",
+                 "History:", "Technical details"]
+        positions = [text.index(x) for x in order]
+        self.assertEqual(positions, sorted(positions))
+
+    def test_a_crash_in_the_calm_look_still_sends_the_old_one(self):
+        original = en.render_calm
+        en.render_calm = lambda ctx, rows: 1 / 0
+        try:
+            out = en.main(self.pulse())
+        finally:
+            en.render_calm = original
+        self.assertEqual(out["look_used"], "old")
+        self.assertTrue(out["ok"] and out["html"])
+
+    def test_the_card_is_640_and_widens_for_a_wide_table(self):
+        self.assertIn("max-width:640px", en.main(self.pulse())["html"])
+        five = sample(look="calm", ai="no", column4Name="A", column5Name="B",
+                      dataArray=[dict(r, value4="x", value5="y") for r in SAMPLE["dataArray"]])
+        self.assertIn("max-width:880px", en.main(five)["html"])
+
+
+class TestErrorFirst(Patched):
+    """The new look's 2.1 defaults (user, 2026-11-28): the main error is the title, larger, with its codes above it; the
+    recipe name under it in quieter grey; the pills later ("At a glance", after the error and the failed records); only
+    Coursera blue, light blue and grey (palette = blue). hero_layout = pills and palette = severity bring back 2.0."""
+
+    def data(self, **extra):
+        data = copy.deepcopy(SAMPLE)
+        data.update(ai="no")
+        data.update(extra)
+        return data
+
+    def test_the_main_error_is_a_card_first_and_the_recipe_is_quiet_context_under_it(self):
+        html = en.main(self.data())["html"]
+        title = "Error Occred while processing UOL Application records from S3 Bucket to Salesforce Services"
+        match = re.search(r'<div class="emsg" style="font:600 17px[^"]*">([^<]*)</div>', html)
+        self.assertEqual(match.group(1), title)
+        card = html.index("Error message</span>")                                     # the "!" badge and its label
+        self.assertLess(card, match.start())
+        self.assertIn("border-left:5px solid #0056D2", html)                          # the thick bar down the left
+        recipe = html.index("Recipe: " + SAMPLE["recipe_name"])
+        self.assertGreater(recipe, match.start())
+        self.assertIn("color:#64748B;word-break:break-word\">Recipe: ", html)          # grey, smaller (14px)
+        self.assertLess(html.index("DUPLICATE_VALUE"), match.start())                 # the code sits above the message
+
+    def test_ids_and_codes_in_the_message_are_tagged(self):
+        error = "No record found for SFDC CMO Id: a0kPJ00000QcBWXYA3 & job j-AcT89tC8-ckGTMf-CD (FIELD_INTEGRITY_EXCEPTION)"
+        html = en.main(simple(look="", hero_layout="", palette="", ai="no", error_details=error))["html"]
+        for token in ("a0kPJ00000QcBWXYA3", "j-AcT89tC8-ckGTMf-CD", "FIELD_INTEGRITY_EXCEPTION"):
+            self.assertRegex(html, r'white-space:nowrap">' + re.escape(token) + "</span>", token)
+        self.assertNotRegex(html, r'white-space:nowrap">Content</span>')
+
+    def test_a_long_message_is_cut_at_a_word(self):
+        self.assertEqual(en.clip_words("Strategy in Fintech (2 hours maximum)", 33), "Strategy in Fintech (2 hours…")
+        self.assertEqual(en.clip_words("short", 33), "short")
+
+    def test_the_pills_come_after_the_error_and_the_failed_records(self):
+        out = en.main(self.data())
+        html = out["html"]
+        self.assertEqual(out["sections_rendered"][:3], ["hero", "records", "status"])
+        for pill_text in ("High priority", "Will not auto retry", "Duplicate record", "% succeeded"):
+            self.assertGreater(html.index(pill_text), html.index("Application Primary Id"), pill_text)   # after the table
+        self.assertIn("At a glance", html)
+        self.assertLess(html.index("At a glance"), html.index('class="hv-btn"'))
+
+    def test_the_facts_sit_in_the_same_card_and_the_message_is_said_once(self):
+        html = en.main(self.data())["html"]
+        self.assertEqual(html.count("Error Occred while processing UOL Application records"), 1)
+        self.assertNotIn("Error details", html)                                       # no second box
+        card_end = html.index("</td></tr></table>", html.index("Error message</span>"))
+        for fact in ("35,909", "750VN000018VrEFYA0", "Records Failed"):
+            self.assertLess(html.index(fact), card_end, fact)
+
+    def test_a_one_line_error_needs_no_box_and_a_long_one_is_shown_whole_below(self):
+        short = en.main(simple(look="", hero_layout="", palette="", ai="no"))
+        self.assertIn(">Salesforce connection is broken. Please refresh</div>", short["html"])
+        self.assertNotIn("error", short["sections_rendered"])
+        long_error = "Upstream said no. " * 40
+        out = en.main(simple(look="", hero_layout="", palette="", ai="no", error_details=long_error))
+        self.assertIn("Full error message", out["html"])
+        self.assertIn("error", out["sections_rendered"])
+        title = re.search(r'<div class="emsg"[^>]*>([^<]*)</div>', out["html"]).group(1)
+        self.assertLessEqual(len(title), en.MAIN_ERROR_CHARS)
+        self.assertTrue(title.endswith("…") and title[:-1].split()[-1] in ("Upstream", "said", "no."), title[-20:])
+
+    def test_only_coursera_blue_light_blue_and_grey(self):
+        for data in (self.data(), self.data(priority="Critical", env="dev"), simple(look="", hero_layout="", palette="", ai="no"),
+                     self.data(is_Repeated=True, priority="Low")):
+            html = en.main(data)["html"]
+            for colour in set(re.findall(r"#[0-9A-Fa-f]{6}(?![0-9A-Fa-f])", html)):
+                r, g, b = (int(colour[i:i + 2], 16) / 255.0 for i in (1, 3, 5))
+                hue, _, sat = en.colorsys.rgb_to_hls(r, g, b)
+                self.assertTrue(sat < 0.12 or 190 <= hue * 360 <= 250, (colour, data.get("priority")))
+
+    def test_severity_and_pills_bring_back_the_2_0_look(self):
+        html = en.main(self.data(palette="severity", hero_layout="pills"))["html"]
+        self.assertIn("#EA580C", html)                                            # High = orange, as in 2.0
+        title = ">{}</div>".format(SAMPLE["recipe_name"])                          # the recipe name as the title
+        self.assertLess(html.index("High priority"), html.index(title))
+        self.assertNotIn("At a glance", html)
+        self.assertIn("#EA580C", en.main(self.data(palette="severity"))["html"])  # the palette alone
+        old_name = en.main(self.data(hero_layout="new"))["html"]                  # 2.0 called the pills header "new"
+        self.assertLess(old_name.index("High priority"), old_name.index(title))
+
+    def test_bad_values_fall_back_with_a_warning(self):
+        out = en.main(self.data(hero_layout="sideways", palette="rainbow"))
+        self.assertTrue(any("not error, pills or classic" in w for w in out["warnings"]))
+        self.assertTrue(any("not blue or severity" in w for w in out["warnings"]))
+        self.assertIn('class="emsg" style="font:600 17px', out["html"])
+
+    def test_the_reference_is_not_taken_for_a_colour(self):
+        self.assertEqual(en.blue_palette("ref #e30fd65b and #DC2626"), "ref #e30fd65b and #0056D2")
+        self.assertEqual(en.blue_shade("#15803D"), "#475569")                    # green text -> slate
+        self.assertEqual(en.blue_shade("#FEF2F2"), "#EEF4FF")                    # pale red -> light blue
+        self.assertEqual(en.blue_shade("#334155"), "#334155")                    # slate stays
+
+    def test_the_slack_step_gets_the_same_facts(self):
+        new = json.loads(en.main(self.data())["alert_json"])
+        old = json.loads(en.main(self.data(palette="severity", hero_layout="pills"))["alert_json"])
+        self.assertEqual(new, old)
+
+
+class TestAiSwitch(Patched):
+    """ai = on / off (user, 2026-11-28): off = no AI at all: Azure is never called, the email has no AI text, and the AI
+    makes no retry decision (so nothing is retried). on (blank) = Azure, when the key is set."""
+
+    def test_off_means_no_azure_call_and_no_ai_text(self):
+        for off in ("off", "no", "false", "OFF"):
+            out, fake = self.run_main(sample(workato_api_token="t", azure_api_key="k", ai=off, hero_layout="", palette=""),
+                                      FakeHttp(azure=AZURE_YES))
+            self.assertFalse([c for c in fake.calls if "openai" in c[1]], off)
+            self.assertEqual(out["explanation_source"], "playbook")
+            self.assertEqual((out["reprocessable"], out["reprocess_attempted"]), (False, False))
+            self.assertEqual(out["reprocess_reason"], "AI is switched off (ai = off), so nothing is retried automatically.")
+            self.assertNotIn("AI-assisted", out["html"])
+            self.assertNotIn("Azure", out["html"])
+            self.assertTrue(out["send_email"])
+
+    def test_on_uses_azure(self):
+        for on in ("on", "yes", "", None):
+            data = sample(workato_api_token="t", azure_api_key="k", auto_reprocess="no")
+            if on is not None:
+                data["ai"] = on
+            out, fake = self.run_main(data, FakeHttp(azure=AZURE_YES))
+            self.assertTrue([c for c in fake.calls if "openai" in c[1]], on)
+            self.assertEqual(out["explanation_source"], "ai", on)
+
+    def test_on_without_a_key_says_so(self):
+        out = en.main(sample(ai="on"))
+        self.assertEqual(out["reprocess_reason"], "Azure is not set up (no key), so nothing is retried automatically.")
+
+    def test_the_switch_is_near_the_top_of_the_inputs(self):
+        names = list(en.INPUT_NAMES)
+        self.assertEqual(names[names.index("azure_api_key") + 1], "ai")
 
 
 class TestSchemas(unittest.TestCase):

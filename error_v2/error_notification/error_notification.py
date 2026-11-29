@@ -11,11 +11,38 @@ This step takes those same parameters, plus two keys:
 and returns `html` (the email body) and `subject`. Everything else is optional and has a
 default. Any setting can also be given in `config_json`; a filled-in input wins over it.
 
-WHAT THE EMAIL SHOWS. Each part is a section; `sections` sets the order, `hide_sections`
+THREE LOOKS (input `look`). new (also called detailed) is the default, described under WHAT THE EMAIL SHOWS; calm is a
+quieter one-column email (below); old is the email of the old recipe. All three read the same lookups, so the logged row,
+the retry and alert_json (the Slack step's input) do not depend on the look.
+
+AI ON / OFF (input `ai`, near the top of the inputs). Blank or on: Azure OpenAI writes the explanation and decides whether a
+re-run would help (it needs azure_api_key). off: no AI at all. Azure is never called, the email has no AI text (the
+built-in playbook explains the error), and with the default retry policy (Azure only) nothing is retried automatically.
+
+    calm   one quiet column, about 640 px: slate text, one blue for actions, one muted red for the error, on very light
+           surfaces; no emoji, pills, banners, tiles, charts or hover effects. Top to bottom:
+             environment · kind of error · priority
+             the failure as a big headline ("57 Customer Pulse records failed to sync to SFDC Enterprise"), the recipe under it
+             whether the run completed with record errors or stopped (and where)
+             the error: the real code (from the failed rows, else the error file's text, else the message) with how often it
+               appears, what it means, one example; the recipe's own wrapper message moves to the technical details
+             Records 9,894 attempted · 9,837 succeeded · 57 failed / Impact / Auto retry / Owner / Occurred
+             the next step, then View failed job, Failed records (or Error file), Troubleshooting guide (or Open recipe)
+             ---- below, smaller ----
+             History (one sentence: this recipe, this kind of error, 7 and 90 days, counting this one)
+             Suggested cause · from AI, not verified (or the playbook's common causes) and up to three checks
+             Failed records table, Technical details (one column), a one-line footer
+           Owner, Respond within, Business impact and Integration name are optional inputs, or per recipe in config_json
+           "recipes"; left out when blank (an owner is never guessed). hide_sections takes error, actions, history, story,
+           records, details. Subject: [PROD][Action required] <headline>. text_body follows the same order.
+
+WHAT THE EMAIL SHOWS (look = new). Each part is a section; `sections` sets the order, `hide_sections`
 drops some.
     hero      severity, recipe, a one-line headline, pills for category, recurrence, impact
-    error     the error message, right under the greeting; "Label : value" lines become a fact grid
+    error     the error message, right under the greeting; "Label : value" lines become a fact grid (with the error-first
+              header its first line is the title, so the box keeps only the facts)
     records   the failed records table (dataArray), right under the error, with error-code counts
+    status    "At a glance": the pills, after the error and the table (hero_layout = error only)
     flow      source -> Workato step -> target, with the hop that failed marked (from ErroredApp; a REST / HTTP
               step, or no ErroredApp, is read from the error text: a call to a third-party system is never Workato's)
     kpis      up to four thin tiles right under it: records processed, failed, then how the recipe is doing:
@@ -34,11 +61,20 @@ drops some.
     actions   buttons: View job, Open recipe, Error file, Runbook, Error log
 
     look = old  renders the current email (current_email.html + moustache_template.md).
+    hero_layout = error (the default since 2.1.0): the error comes first, as a card that reads as an error: a tinted box
+    with a thick bar down its left side, a "!" badge and "Error message", the codes, the message in 17px semibold (its
+    Salesforce ids, codes and job ids in small monospace tags; cut at a word at 400 characters, the whole text then in a
+    grey box below) and, under a thin line, its facts (Total Records, ...). The recipe name sits under the card in grey;
+    the pills come later, in the `status` section ("At a glance"), after the error and the failed records.
+    palette = blue (the default since 2.1.0): only Coursera blue, light blue and grey. Red, orange, yellow and purple turn
+    blue, green turns grey, keeping how light they were (blue_shade). palette = severity keeps the 2.0 colours.
+    hero_layout = pills + palette = severity is the 2.0 email exactly.
     max_width blank = the card is 800 px, and wider (920, 1,040) when the failed-records table has four or five columns, whose
     cells keep a minimum width; a number fixes it. The card is fluid, so a phone shows it at full width.
     error_banner = yes (the default) puts a red strip, a cross and "Error alert", at the very top of the email.
     hero_layout = classic  keeps the previous header (priority as plain text, pills under the headline, one logo).
-    The new header: logos, then one row of pills (priority, retry verdict, category, repeats, records, time), then the title.
+    hero_layout = pills (2.0 called it new): logos, then one row of pills (priority, retry verdict, category, repeats,
+    records, time), then the recipe name as the title.
 
 FREQUENCY AND ERROR LIMIT. A caller that sets `frequency` (in days) and/or `error_limit` is saying "don't email me
 for every error": the step only LOGS it (Status Created, the two numbers stored in the row) and sends nothing, whatever
@@ -78,6 +114,7 @@ Run it locally (no Workato needed):
         --history-csv ../data_table_error_notification_tbl.csv --out /tmp/alert.html
 """
 
+import colorsys
 import concurrent.futures
 import difflib
 import hashlib
@@ -100,7 +137,7 @@ try:
 except ImportError:  # Python < 3.9
     ZoneInfo = None
 
-VERSION = "2.0.0"
+VERSION = "2.1.0"
 
 AZURE_URL = ("https://cour-servicenow-1.openai.azure.com/openai/deployments/"
              "gpt-4o/chat/completions?api-version=2024-10-21")
@@ -109,13 +146,13 @@ DATA_TABLES_API = "https://data-tables.workato.com/api/v1/tables"
 ERROR_TABLE_ID = "c1444a9a-03a7-4c82-8618-7796b7384b37"      # Error Notification - TBL
 TEAM_CHARTER_URL = "https://coursera.atlassian.net/wiki/spaces/MUL/pages/2573336865/Team+Charter"
 
-DEFAULT_SECTIONS = ("hero", "error", "records", "flow", "kpis", "story", "signals",
+DEFAULT_SECTIONS = ("hero", "error", "records", "status", "flow", "kpis", "story", "signals",
                     "history", "job", "details", "actions")
 # How much each email shows (input `detail`). `sections` replaces the list, `show_sections` adds to it, `hide_sections`
 # takes away from it. The recipe can pick a level per call, for example full for Critical and brief for Medium.
 DETAIL_PRESETS = {
-    "brief": ("hero", "error", "records", "actions"),
-    "standard": ("hero", "error", "records", "story", "signals", "history", "actions"),
+    "brief": ("hero", "error", "records", "status", "actions"),
+    "standard": ("hero", "error", "records", "status", "story", "signals", "history", "actions"),
     "full": DEFAULT_SECTIONS,
 }
 # Every section name, what it shows, and the parts of it that can be hidden on their own (hide_sections takes
@@ -124,6 +161,7 @@ SECTION_HELP = (
     ("hero", "header: priority, recipe name, one-line headline, pills, greeting"),
     ("error", "the error message (facts such as Total Records are laid out as a small table)"),
     ("records", "the failed records table, with error-code counts"),
+    ("status", "at a glance: the pills (priority, retry, kind of error, repeats, records, time); only with header layout error"),
     ("flow", "Source > Workato step > Target, with the failing hop marked"),
     ("kpis", "thin number tiles under it: records processed, failed, success rate, retries, runs with errors, retry success"),
     ("story", "what happened: in plain words, under the hood, likely cause, next steps"),
@@ -135,7 +173,8 @@ SECTION_HELP = (
 )
 SUBSECTIONS = ("story.causes", "story.steps", "history.chart", "history.recent", "history.common", "job.recent",
                "details.failure", "details.workato", "details.systems", "details.handling")
-SECTION_ALIASES = {"header": "hero", "tiles": "kpis", "pipeline": "flow", "summary": "story",
+SECTION_ALIASES = {"header": "hero", "tiles": "kpis", "pipeline": "flow", "summary": "story", "pills": "status",
+                   "glance": "status",
                    "explanation": "story", "insights": "signals", "message": "error",
                    "table": "records", "rows": "records", "trend": "history",
                    "workato": "job", "technical": "details", "tech": "details",
@@ -155,11 +194,18 @@ BASE_INPUTS = (
 # Every setting: (name, kind, default[, min, max]). Kinds: str, secret, bool, int, float,
 # color. Each one is an input of the step AND a key of config_json, except those in
 # CONFIG_ONLY. A blank input falls back to config_json, then to the default.
+SUBJECT_FORMAT = "{emoji} {env} | {subject}"
 SETTINGS = (
     ("workato_api_token", "secret", ""),
     ("azure_api_key", "secret", ""),
+    ("ai", "bool", True),
     ("look", "str", "new"),
-    ("hero_layout", "str", "new"),
+    ("integration_name", "str", ""),
+    ("owner", "str", ""),
+    ("respond_within", "str", ""),
+    ("business_impact", "str", ""),
+    ("hero_layout", "str", "error"),
+    ("palette", "str", "blue"),
     ("error_banner", "bool", True),
     ("hover_effects", "bool", True),
     ("hover_row_color", "color", "#EEF4FF"),
@@ -168,7 +214,7 @@ SETTINGS = (
     ("sections", "str", ""),
     ("show_sections", "str", ""),
     ("hide_sections", "str", ""),
-    ("subject_format", "str", "{emoji} {env} | {subject}"),
+    ("subject_format", "str", SUBJECT_FORMAT),
     ("show_intro", "bool", False),
     ("greeting", "str", "Hi Team,"),
     ("timezone", "str", "America/Los_Angeles"),
@@ -199,7 +245,6 @@ SETTINGS = (
     ("workato_api_base", "str", WORKATO_API),
     ("show_editor", "bool", False),
     ("show_developer", "bool", False),
-    ("ai", "bool", True),
     ("azure_url", "str", AZURE_URL),
     ("ai_temperature", "float", 0.2, 0.0, 1.0),
     ("ai_max_tokens", "int", 900, 200, 2000),
@@ -226,6 +271,14 @@ SETTINGS = (
     ("data_tables_base", "str", DATA_TABLES_API),
 )
 CONFIG_ONLY = {"data_tables_base"}
+# look: new (default) | calm | old. "detailed" is another name for new.
+LOOK_ALIASES = {"detailed": "new", "rich": "new"}
+# hero_layout: error (default: the main error is the title) | pills (the 2.0 header: pills, then the recipe name; "new"
+# was its name in 2.0, so a recipe that passes new keeps it) | classic.
+HERO_ALIASES = {"new": "pills", "error_first": "error"}
+# palette: blue (default: Coursera blue, light blue, grey) | severity (the 2.0 colours).
+PALETTE_ALIASES = {"coursera": "blue", "colour": "severity", "color": "severity", "colours": "severity",
+                   "colors": "severity", "full": "severity"}
 # What the old recipe read from its trigger's context and from its file steps. The new
 # recipe maps them in: the callable trigger's calling recipe / job, and the outputs of
 # "Create file" and "Generate shareable file link" (Python can't use Workato file storage).
@@ -320,7 +373,7 @@ TITLES = {
     "error": "Error message", "records": "Failed records", "history": "Failure history",
     "job": "Workato job & recipe", "details": "Technical details", "actions": "",
     "functional": "In plain words", "technical": "Under the hood", "causes": "Likely cause",
-    "steps": "Next steps",
+    "steps": "Next steps", "status": "At a glance", "error_details": "Error details", "error_full": "Full error message",
 }
 ICONS = {"flow": "🧭", "story": "🧠", "signals": "💡", "error": "🧯", "records": "🧾",
          "history": "📈", "job": "⚙️", "details": "🔧", "functional": "👥", "technical": "🛠️",
@@ -1185,16 +1238,27 @@ def settings(inp):
             if number is None:
                 number = default
             cfg[name] = max(spec[3], min(spec[4], number))
-    cfg["look"] = cfg["look"].lower()
-    if cfg["look"] not in ("new", "old"):
-        warnings.append("look '{}' is not new or old, so the new look was used".format(cfg["look"]))
-        cfg["look"] = "new"
+    look = cfg["look"].lower()
+    look = LOOK_ALIASES.get(look, look)
+    if look not in ("calm", "new", "old"):
+        warnings.append("look '{}' is not new, calm or old, so the new look was used".format(cfg["look"]))
+        look = "new"
+    cfg["look"] = look
     if 0 < cfg["max_width"] < 480:                      # an explicit width is at least 480; 0 means "fit the table"
         cfg["max_width"] = 480
-    cfg["hero_layout"] = cfg["hero_layout"].lower()
-    if cfg["hero_layout"] not in ("new", "classic"):
-        warnings.append("hero_layout '{}' is not new or classic, so the new header was used".format(cfg["hero_layout"]))
-        cfg["hero_layout"] = "new"
+    layout = cfg["hero_layout"].lower()
+    layout = HERO_ALIASES.get(layout, layout)
+    if layout not in ("error", "pills", "classic"):
+        warnings.append("hero_layout '{}' is not error, pills or classic, so the error-first header was used".format(
+            cfg["hero_layout"]))
+        layout = "error"
+    cfg["hero_layout"] = layout
+    palette = cfg["palette"].lower()
+    palette = PALETTE_ALIASES.get(palette, palette)
+    if palette not in ("blue", "severity"):
+        warnings.append("palette '{}' is not blue or severity, so blue was used".format(cfg["palette"]))
+        palette = "blue"
+    cfg["palette"] = palette
     cfg["extra"] = extra
     return cfg, warnings
 
@@ -2306,9 +2370,10 @@ def build_tiles(ctx):
 # --------------------------------------------------------------------------- AI
 
 
-def playbook_entry(ctx):
-    base = dict(PLAYBOOK.get(ctx.category) or PLAYBOOK["unknown"])
-    custom = (ctx.extra.get("playbook") or {}).get(ctx.category)
+def playbook_entry(ctx, category=None):
+    category = category or ctx.category
+    base = dict(PLAYBOOK.get(category) or PLAYBOOK["unknown"])
+    custom = (ctx.extra.get("playbook") or {}).get(category)
     if isinstance(custom, dict):
         for key in ("functional", "technical", "causes", "steps"):
             if custom.get(key):
@@ -2333,8 +2398,8 @@ def impact_sentence(ctx):
     return ""
 
 
-def playbook_story(ctx):
-    entry, values = playbook_entry(ctx), fill_values(ctx)
+def playbook_story(ctx, category=None):
+    entry, values = playbook_entry(ctx, category), fill_values(ctx)
     functional = fill(entry["functional"], values)
     functional = functional[:1].upper() + functional[1:]
     return {"source": "playbook", "headline": rule_headline(ctx), "functional": functional,
@@ -2535,8 +2600,10 @@ def decide_reprocess(ctx, warnings):
         return rules
     ai = ctx.story.get("reprocess") if ctx.story.get("source") == "ai" else None
     if ai is None:
-        if not (cfg["ai"] and cfg["azure_api_key"]):
-            why = "Azure is not set up (no key, or AI is off), so nothing is retried automatically."
+        if not cfg["ai"]:
+            why = "AI is switched off (ai = off), so nothing is retried automatically."
+        elif not cfg["azure_api_key"]:
+            why = "Azure is not set up (no key), so nothing is retried automatically."
         else:
             why = "Azure gave no answer, so nothing is retried automatically."
             warnings.append("reprocess decision: Azure gave no yes or no, so the job is not retried")
@@ -3064,20 +3131,12 @@ def retry_pill(ctx):
     return pill("{} {}".format(icon, esc(head)), fg, bg, line, title=detail)
 
 
-def sec_hero(ctx):
-    sev, env, cfg = ctx.sev, ctx.env, ctx.cfg
-    banner_row = error_banner(ctx) if cfg["error_banner"] else ""
+def hero_pills(ctx):
+    """The row of pills: priority, retry verdict, kind of error, repeats, records, time. hero_layout pills puts them at the
+    top of the header, error puts them further down in the "status" section, classic keeps its older set under the title.
+    Returns (pills, shown): shown = the sections whose facts the classic header leaves to them."""
+    sev, cfg = ctx.sev, ctx.cfg
     label, icon = category_info(ctx.category, ctx.rules)
-    if cfg["logo_url"] and safe_url(cfg["logo_url"]):
-        logo = '<img src="{}" alt="Coursera" height="30" style="height:30px;width:auto;display:block;border:0">'.format(
-            esc(cfg["logo_url"]))
-    else:
-        logo = '<span style="font:800 22px/1 {};color:{};letter-spacing:-.02em">coursera</span>'.format(
-            FONT, cfg["brand_color"])
-    right = ""
-    if env["label"]:
-        right += pill(esc(env["label"].upper()), env["chip_text"], env["chip"])
-    # the error reference (#signature) is not in the header: it is in the footer and in the technical details
     new_layout = cfg["hero_layout"] != "classic"
     if new_layout:
         # The row at the top: priority first (soft tint, coloured dot), then the category in a neutral pill so the two
@@ -3120,6 +3179,142 @@ def sec_hero(ctx):
     if "details" not in shown:
         pills.append(pill(esc(pill_when(ctx.now) if not cfg["error_time"] else cfg["error_time"]),
                           TEXT, PANEL, LINE))              # no clock emoji: the row of pills has to fit one line
+    return pills, shown
+
+
+MAIN_ERROR_CHARS = 400     # the error card shows this much of the message; a longer one is shown whole below the card
+# Tokens in the error message that people copy or search for: Salesforce ids (15 or 18 letters and digits), error codes
+# (DUPLICATE_VALUE) and Workato job ids. The error card sets them in small monospace tags.
+ERROR_TOKEN_RE = re.compile(r"\b(?:(?=[A-Za-z0-9]*\d)(?=[A-Za-z0-9]*[A-Za-z])[A-Za-z0-9]{15}(?:[A-Za-z0-9]{3})?"
+                            r"|[A-Z][A-Z]{2,}(?:_[A-Z]{2,})+|j-[A-Za-z0-9][A-Za-z0-9-]{5,})\b")
+
+
+def clip_words(text, limit):
+    """Cut at a word, never inside one: 'Strategy in Fintech (2 hours…', not '(2 hours maximu'."""
+    text = text_of(text)
+    if len(text) <= limit:
+        return text
+    cut = text[: max(0, limit - 1)]
+    space = cut.rfind(" ")
+    if space > limit * 0.6:
+        cut = cut[:space]
+    return cut.rstrip(" ,;:&-(") + "…"
+
+
+def main_error(ctx):
+    """The error the card at the top shows (hero_layout = error): the message's first line, on one line, cut at a word at
+    MAIN_ERROR_CHARS. Its 'Label : value' facts go in the same card, under a thin line. Blank when there is no message."""
+    return clip_words(re.sub(r"\s+", " ", text_of(ctx.details["headline"] or ctx.error_plain)).strip(), MAIN_ERROR_CHARS)
+
+
+def error_message_html(text, sev):
+    """The error message, escaped, with its ids and codes in small monospace tags so they stand out and copy cleanly."""
+    tag = ('<span style="font-family:{m};font-size:14px;font-weight:600;background:#FFFFFF;border:1px solid {l};'
+           'border-radius:4px;padding:0 5px;white-space:nowrap">{{}}</span>').format(m=MONO, l=sev["line"])
+    return ERROR_TOKEN_RE.sub(lambda m: tag.format(m.group(0)), esc(text))
+
+
+def error_card(ctx):
+    """The error, as a card that reads as an error at a glance: a tinted box with a thick bar down its left side, a small
+    "!" badge and the label "Error message", the codes, the message (larger than the text around it, its ids in tags) and,
+    under a thin line, the message's facts (Total Records, Records Failed, SFDC Job Id, ...)."""
+    sev = ctx.sev
+    error = main_error(ctx)
+    codes = "".join(chip(esc(code), sev["ink"], "#FFFFFF", sev["line"]) for code, _ in ctx.codes.most_common(4))
+    message = (error_message_html(error, sev) if error else
+               '<span style="color:{}">No error message was passed to the error recipe.</span>'.format(MUTED))
+    facts = ""
+    if ctx.details["facts"]:
+        rows = kv_rows([(label, mono(clip(value, 400)) if not NUMBER_RE.match(value)
+                         else '<b>{}</b>'.format(esc(fmt_int(to_int(NUMBER_RE.match(value).group(1))))))
+                        for label, value in ctx.details["facts"]], label_width=170)
+        extra = "".join('<div style="font:13px/1.6 {};color:{};margin-top:6px">{}</div>'.format(FONT, TEXT, esc(clip(x, 500)))
+                        for x in ctx.details["extra"][:6])
+        facts = '<div style="margin-top:12px;padding-top:6px;border-top:1px solid {}">{}{}</div>'.format(
+            sev["line"], rows, extra)
+    return (
+        '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" '
+        'style="margin:22px 0 14px;border-collapse:separate"><tr>'
+        '<td class="hv-err" bgcolor="{soft}" style="background:{soft};border:1px solid {line};border-left:5px solid {c};'
+        'border-radius:10px;padding:16px 20px">'
+        '<div style="margin:0 0 10px;line-height:1">'
+        '<span style="display:inline-block;width:20px;height:20px;border-radius:10px;background:{c};color:#FFFFFF;'
+        'font:800 13px/20px {f};text-align:center;vertical-align:middle">!</span>'
+        '<span style="display:inline-block;vertical-align:middle;margin-left:8px;font:800 12px/1.2 {f};letter-spacing:.1em;'
+        'text-transform:uppercase;color:{ink}">Error message</span></div>'
+        '{codes}'
+        '<div class="emsg" style="font:600 17px/1.55 {f};color:{text};word-break:break-word">{message}</div>'
+        '{facts}'
+        '</td></tr></table>'
+    ).format(soft=sev["soft"], line=sev["line"], c=sev["color"], f=FONT, ink=sev["ink"],
+             codes='<div style="margin:0 0 6px;line-height:1">{}</div>'.format(codes) if codes else "",
+             text=INK, message=message, facts=facts)
+
+
+def hero_logos(ctx, logo):
+    """The Coursera logo, then the team logo after a thin divider (only when team_logo_url is set)."""
+    cfg = ctx.cfg
+    if not safe_url(cfg["team_logo_url"]):
+        return logo
+    return ('<table role="presentation" cellpadding="0" cellspacing="0" border="0"><tr>'
+            '<td valign="middle">{logo}</td>'
+            '<td valign="middle" style="padding:0 14px"><div style="width:1px;height:26px;background:{line};'
+            'font-size:0;line-height:0">&nbsp;</div></td>'
+            '<td valign="middle"><img src="{team}" alt="{alt}" height="30" '
+            'style="height:30px;width:auto;display:block;border:0"></td></tr></table>').format(
+        logo=logo, line=LINE, team=esc(cfg["team_logo_url"]), alt=esc(cfg["team_name"] or "Team"))
+
+
+def hero_error_first(ctx, banner_row, logo, right, intro_row):
+    """hero_layout = error (the default since 2.1.0): the error card comes first (error_card), then the recipe name in
+    quieter grey text, then the one-line summary. The pills that used to open the email come later, in the status section
+    ("At a glance")."""
+    sev = ctx.sev
+    summary = plain(ctx.story["headline"])
+    repeats = not summary or summary.rstrip("…").strip().lower() in ctx.error_plain.lower()
+    summary_div = "" if repeats else '<div style="font:15px/1.55 {};color:{};margin:10px 0 0">{}</div>'.format(
+        FONT, TEXT, rich(ctx.story["headline"]))
+    return (
+        '<tr><td bgcolor="{c}" style="height:6px;line-height:6px;font-size:0;background:{c}">&nbsp;</td></tr>'
+        '{banner}'
+        '<tr><td class="px" style="padding:24px 32px 8px">'
+        '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0"><tr>'
+        '<td align="left" valign="middle">{logos}</td>'
+        '<td align="right" valign="middle" style="line-height:1">{right}</td>'
+        '</tr></table>'
+        '{card}'
+        '<div style="font:14px/1.5 {f};color:{m};word-break:break-word">Recipe: {recipe}</div>'
+        '{summary}'
+        '</td></tr>'
+        '{intro_row}'
+    ).format(c=sev["color"], banner=banner_row, logos=hero_logos(ctx, logo), right=right, card=error_card(ctx),
+             f=FONT, m=MUTED, recipe=esc(ctx.recipe_name), summary=summary_div, intro_row=intro_row)
+
+
+def sec_status(ctx):
+    """hero_layout = error: the pills that used to open the email (priority, retry, kind of error, repeats, records,
+    time), after the error and the failed records. The other layouts have them in the header, so this is empty there."""
+    if ctx.cfg["hero_layout"] != "error":
+        return ""
+    pills, _ = hero_pills(ctx)
+    return section(heading(ctx, "status") + '<div style="line-height:1">{}</div>'.format("".join(pills)), top=0, bottom=18)
+
+
+def sec_hero(ctx):
+    sev, env, cfg = ctx.sev, ctx.env, ctx.cfg
+    banner_row = error_banner(ctx) if cfg["error_banner"] else ""
+    label, icon = category_info(ctx.category, ctx.rules)
+    if cfg["logo_url"] and safe_url(cfg["logo_url"]):
+        logo = '<img src="{}" alt="Coursera" height="30" style="height:30px;width:auto;display:block;border:0">'.format(
+            esc(cfg["logo_url"]))
+    else:
+        logo = '<span style="font:800 22px/1 {};color:{};letter-spacing:-.02em">coursera</span>'.format(
+            FONT, cfg["brand_color"])
+    right = ""
+    if env["label"]:
+        right += pill(esc(env["label"].upper()), env["chip_text"], env["chip"])
+    # the error reference (#signature) is not in the header: it is in the footer and in the technical details
+    pills, shown = hero_pills(ctx)
     headline = plain(ctx.story["headline"])
     repeats_error = "error" in shown and headline.rstrip("…").strip().lower() in ctx.error_plain.lower()
     headline_div = "" if repeats_error else (        # a one-line error is already in the error box right below
@@ -3138,6 +3333,8 @@ def sec_hero(ctx):
     intro_row = ('<tr><td class="px" style="padding:10px 32px {pb}px"><div style="border-top:1px solid {l};padding-top:{pt}px;'
                  'font:15px/1.65 {f};color:{t}">{i}</div></td></tr>').format(
         pb=24 if intro else 4, pt=18 if intro else 0, l=LINE, f=FONT, t=TEXT, i=intro)
+    if cfg["hero_layout"] == "error":
+        return hero_error_first(ctx, banner_row, logo, right, intro_row)
     if cfg["hero_layout"] != "classic":
         # Coursera logo, then the team logo after a thin divider (only when team_logo_url is set).
         logos = logo
@@ -3306,6 +3503,8 @@ def sec_signals(ctx):
 def sec_error(ctx):
     sev, cfg = ctx.sev, ctx.cfg
     details = ctx.details
+    if cfg["hero_layout"] == "error" and "hero" in ctx.sections:
+        return error_details_box(ctx)
     codes = "".join(chip(esc(code), sev["ink"], "#FFFFFF", sev["line"]) for code, _ in ctx.codes.most_common(4))
     if not ctx.error_plain:
         body = '<div style="font:14px/1.6 {};color:{}">No error message was passed to the error recipe.</div>'.format(
@@ -3330,6 +3529,27 @@ def sec_error(ctx):
         soft=sev["soft"], line=sev["line"], c=sev["color"],
         codes='<div style="margin:0 0 6px;line-height:1">{}</div>'.format(codes) if codes else "", body=body)
     return section(heading(ctx, "error") + box)
+
+
+def error_details_box(ctx):
+    """Under an error-first header the error card already shows the message and its facts, so this box is only for a
+    message the card had to cut (or one with more lines than its first): it is shown here whole, in a quiet grey box."""
+    sev, cfg, details = ctx.sev, ctx.cfg, ctx.details
+    if not ctx.error_plain or details["facts"]:
+        return ""
+    else:
+        if re.sub(r"\s+", " ", ctx.error_plain).strip() == main_error(ctx):
+            return ""
+        raw = ctx.error_raw
+        truncated = len(raw) > cfg["max_error_chars"]
+        shown = sanitize_html(raw[: cfg["max_error_chars"]]) if "<" in raw else esc(raw[: cfg["max_error_chars"]])
+        body = ('<div style="font:13px/1.6 {m};color:{ink};white-space:pre-wrap;word-break:break-word">{s}</div>{t}').format(
+            m=MONO, ink=INK, s=shown, t='<div style="font:12px {};color:{};margin-top:8px">… truncated, full text in the job.</div>'
+            .format(FONT, MUTED) if truncated else "")
+        key = "error_full"
+    box = ('<div class="hv-card" style="background:{soft};border:1px solid {line};border-radius:10px;padding:14px 18px">'
+           '{body}</div>').format(soft=SOFT, line=LINE, body=body)
+    return section(heading(ctx, key) + box)
 
 
 def cell_html(cell, col_index, ctx, is_id, is_err, dup_values):
@@ -3787,7 +4007,8 @@ def card_width(ctx):
 
 def render_new(ctx, max_rows):
     cfg, env = ctx.cfg, ctx.env
-    builders = {"hero": sec_hero, "kpis": sec_kpis, "flow": sec_flow, "story": sec_story, "signals": sec_signals,
+    builders = {"hero": sec_hero, "status": sec_status, "kpis": sec_kpis, "flow": sec_flow, "story": sec_story,
+                "signals": sec_signals,
                 "error": sec_error, "records": lambda c: sec_records(c, max_rows), "history": sec_history,
                 "job": sec_job, "details": sec_details, "actions": sec_actions}
     parts, rendered = [], []
@@ -3826,7 +4047,728 @@ def render_new(ctx, max_rows):
         '</td></tr></table><!--[if mso]></td></tr></table><![endif]--></td></tr></table></body></html>'
     ).format(title=esc(ctx.subject), css=CSS, hover=hover, frame=env["frame"], pre=esc(ctx.preheader), sp=spacer, w=width,
              ribbon=ribbon, body=body, foot=footer(ctx))
+    if cfg["palette"] == "blue":
+        html = blue_palette(html)
     return html, rendered
+
+
+# palette = blue (the default since 2.1.0): the new look in Coursera blue, light blue and grey only. Every colour of the
+# finished email is moved into that family by what it was for, keeping how light it was, so a section added later follows
+# without its own rule:
+#   greys, white, the navy text and anything already blue    stay as they are
+#   red, orange, yellow, purple ("look at this")               blue: #0056D2 for text, bars and dots, light blues for fills
+#   green, teal ("this is fine")                               grey: slate text, light grey fills
+# A failed job square turns blue and a clean one grey, so the two still differ; every status also says it in words.
+# palette = severity keeps the 2.0 colours (red / orange / yellow by priority, green for success).
+COURSERA_BLUE = "#0056D2"
+BLUE_SHADES = ((0.95, "#EEF4FF"), (0.88, "#E1ECFF"), (0.75, "#C7DAFA"), (0.0, COURSERA_BLUE))
+GREY_SHADES = ((0.95, "#F1F5F9"), (0.85, "#E2E8F0"), (0.6, "#CBD5E1"), (0.35, "#94A3B8"), (0.0, "#475569"))
+HEX_COLOUR_RE = re.compile(r"#([0-9A-Fa-f]{6})(?![0-9A-Fa-f])")      # not the 8-character #e30fd65b reference
+
+
+def blue_shade(colour):
+    """One colour of the email in the blue palette (see above)."""
+    value = hex6(colour)
+    if not value:
+        return colour
+    r, g, b = (int(value[i:i + 2], 16) / 255.0 for i in (0, 2, 4))
+    hue, light, sat = colorsys.rgb_to_hls(r, g, b)
+    hue *= 360
+    if sat < 0.12 or 190 <= hue <= 250:
+        return colour
+    for floor, shade in (GREY_SHADES if 70 <= hue < 190 else BLUE_SHADES):
+        if light >= floor:
+            return shade
+    return colour
+
+
+def blue_palette(html):
+    return HEX_COLOUR_RE.sub(lambda m: blue_shade(m.group(0)), html)
+
+
+# -------------------------------------------------------------------- calm look
+#
+# look = calm, the default since 2.1.0. Made from two reviews of the 27 Nov 2026 Customer Pulse alert: the old email gave
+# everything the same weight and put the job button on the fourth printed page. This one is one column of about 640 px on
+# very light surfaces, with three colour families: slate for text, one blue for actions, one muted red for the error. No
+# emoji, pills, banners, charts or hover effects.
+# The first screen answers, in this order: what failed (a big headline), whether the run stopped or finished with record
+# errors, the real error (the code from the failed rows or the error file, not the recipe's wrapper text), the counts,
+# whether it will be retried, who owns it, the next step, and the button to the job. Below it, in smaller text: one line of
+# history with its scope spelled out, the AI's suggested cause labelled as a guess, the failed records, the technical details.
+# The lookups are the same as the `new` look's (the Slack step reads them through alert_json); only the drawing differs.
+
+C_BG, C_SURFACE, C_INK, C_TEXT = "#F5F7FA", "#FFFFFF", "#172033", "#475569"
+C_LINE, C_BLUE, C_RED, C_RED_SOFT = "#E2E8F0", "#1D4ED8", "#B42318", "#FFF4F2"
+CALM_COLORS = (C_BG, C_SURFACE, C_INK, C_TEXT, C_LINE, C_BLUE, C_RED, C_RED_SOFT)
+CALM_WIDTH, CALM_WIDTH_PER_COLUMN = 640, 120
+# The parts of the calm email in their order. hide_sections takes the same names as the new look (error, actions, history,
+# story, records, details); the header always shows.
+CALM_PARTS = ("hero", "error", "actions", "history", "story", "records", "details")
+CALM_SUBJECT = "[{ENV}][{state}] {headline}"
+CALM_CSS = """
+body{margin:0;padding:0;-webkit-text-size-adjust:100%;-ms-text-size-adjust:100%}
+table{border-collapse:collapse;mso-table-lspace:0;mso-table-rspace:0}
+a{color:#1D4ED8}
+@media only screen and (max-width:640px){
+ .cpx{padding-left:18px!important;padding-right:18px!important}
+ .couter{padding:8px 0!important}
+ .ch1{font-size:20px!important}
+ .cbtn{display:block!important;text-align:center!important;margin:0 0 12px!important}
+ .crc{padding:6px!important;font-size:12px!important}
+}
+"""
+
+# What the common Salesforce error codes mean, in one plain sentence. Shown under the code in the error box. config_json
+# "code_meanings" adds codes or replaces these.
+CODE_MEANINGS = {
+    "DUPLICATE_VALUE": "A value that must be unique is already used, by another record in the target or by another row in the same load.",
+    "DUPLICATE_EXTERNAL_ID": "The external ID used for the upsert matches more than one record in the target.",
+    "DUPLICATES_DETECTED": "A duplicate rule in Salesforce blocked the record.",
+    "REQUIRED_FIELD_MISSING": "A field the target requires was empty.",
+    "FIELD_CUSTOM_VALIDATION_EXCEPTION": "A validation rule in Salesforce rejected the record.",
+    "FIELD_INTEGRITY_EXCEPTION": "A value breaks a rule about related data, such as a lookup filter.",
+    "INVALID_CROSS_REFERENCE_KEY": "A lookup value points to a record that does not exist or cannot be used.",
+    "INVALID_FIELD": "The request names a field that does not exist or that the integration user cannot see.",
+    "INVALID_FIELD_FOR_INSERT_UPDATE": "The request writes to a field that cannot be written.",
+    "INVALID_TYPE_ON_FIELD_IN_RECORD": "A value has the wrong type for its field.",
+    "INVALID_OR_NULL_FOR_RESTRICTED_PICKLIST": "A value is not one of the picklist's allowed values.",
+    "INVALID_EMAIL_ADDRESS": "An email field holds an address that is not valid.",
+    "STRING_TOO_LONG": "A text value is longer than its field allows.",
+    "NUMBER_OUTSIDE_VALID_RANGE": "A number is outside the range its field allows.",
+    "MALFORMED_ID": "An ID value is not a valid Salesforce ID.",
+    "ENTITY_IS_DELETED": "The record being changed or referred to has been deleted.",
+    "UNABLE_TO_LOCK_ROW": "Another process was changing the same record at that moment; a retry usually works.",
+    "CANNOT_UPDATE_CONVERTED_LEAD": "The lead was already converted and can no longer be changed.",
+    "CANNOT_INSERT_UPDATE_ACTIVATE_ENTITY": "Automation in Salesforce (a trigger, flow or process) failed while saving the record.",
+    "INSUFFICIENT_ACCESS_OR_READONLY": "The integration user is not allowed to change this record.",
+    "INSUFFICIENT_ACCESS_ON_CROSS_REFERENCE_ENTITY": "The integration user is not allowed to use a related record.",
+    "INVALID_SESSION_ID": "The Salesforce session is invalid or has expired.",
+    "REQUEST_LIMIT_EXCEEDED": "The Salesforce org reached an API limit.",
+}
+# A code as Salesforce writes it at the start of an error ("DUPLICATE_VALUE:duplicate value found: ..."): the colon is what
+# tells it apart from a value in a data column of the error file (a picklist value such as CLOSED_WON).
+FILE_CODE_RE = re.compile(r"\b([A-Z][A-Z]{2,}(?:_[A-Z]{2,})+)\s*:\s*([^\"\r\n|]{0,240})")
+FILE_SCAN_CHARS = 200000
+
+
+def calm_parts(cfg):
+    """The parts of the calm email, less what hide_sections names (the unknown names are already warned about)."""
+    hidden = set()
+    for part in re.split(r"[,\s;|]+", text_of(cfg["hide_sections"]).lower()):
+        if part:
+            head = part.partition(".")[0]
+            hidden.add(SECTION_ALIASES.get(head, head))
+    return [p for p in CALM_PARTS if p == "hero" or p not in hidden]
+
+
+def recipe_profile(ctx):
+    """The integration's short name, owner, response time and business impact. The step's inputs win, then config_json
+    "recipes", keyed by recipe id or recipe name ({"72781561": {"name": ..., "owner": ..., "respond_within": ...,
+    "impact": ...}}, or just the owner as a string). Blank when nobody has said: the email never guesses an owner."""
+    cfg = ctx.cfg
+    table = ctx.extra.get("recipes") if isinstance(ctx.extra.get("recipes"), dict) else {}
+    entry = table.get(ctx.recipe_id) or table.get(ctx.recipe_name) or {}
+    if not isinstance(entry, dict):
+        entry = {"owner": entry}
+
+    def pick(key, setting):
+        return text_of(cfg[setting]).strip() or text_of(entry.get(key)).strip()
+    return {"name": pick("name", "integration_name"), "owner": pick("owner", "owner"),
+            "respond": pick("respond_within", "respond_within"), "impact": pick("impact", "business_impact")}
+
+
+def failed_count(ctx):
+    """Records that failed: the error message's count, else the rows of the failed-records table; None when neither."""
+    if ctx.failed is not None:
+        return ctx.failed
+    return ctx.rec["count"] or None
+
+
+def object_name(ctx):
+    """'Customer Pulse' from the error message, or 'Customer Pulse' from Customer_Pulse__c."""
+    name = re.sub(r"__c$", "", text_of(ctx.object_label).strip()).replace("_", " ")
+    return re.sub(r"\s+records?$", "", re.sub(r"\s+", " ", name), flags=re.I).strip()
+
+
+def calm_headline(ctx):
+    """The failure as the headline: '57 Customer Pulse records failed to sync to SFDC Enterprise'. Without record counts:
+    '<integration> failed: <kind of error>'."""
+    failed = failed_count(ctx)
+    if failed:
+        obj = object_name(ctx)
+        whole = failed > 1 and ctx.total is not None and ctx.total == failed
+        text = "{}{} {}{} failed to sync".format("All " if whole else "", fmt_int(failed), (obj + " ") if obj else "",
+                                                  "record" if failed == 1 else "records")
+        return text + (" to " + ctx.target_label if ctx.target_label else "")
+    label, _ = category_info(ctx.category, ctx.rules)
+    return "{} failed: {}".format(recipe_profile(ctx)["name"] or ctx.recipe_name, label[:1].lower() + label[1:])
+
+
+def failed_step(ctx):
+    """Where the run failed, when the caller's error handler or the job says so: 'Line 12 · Salesforce › upsert_sobject'."""
+    app = app_label(ctx.errored_app, ctx.extra.get("app_names")) if ctx.errored_app else ""
+    action = " › ".join(x for x in (app, ctx.errored_action) if x)
+    given = " · ".join(x for x in ("Line {}".format(ctx.step) if ctx.step else "", action) if x)
+    if given:
+        return given
+    line = ctx.job_info["failed_line"] if ctx.job_info and ctx.job_info.get("failed_line") else None
+    if line:
+        return "Line {} · {} › {}".format(line["number"], app_label(line["adapter"]), line["action"])
+    return ""
+
+
+def calm_outcome(ctx):
+    """One sentence that says whether the run stopped or finished with record errors."""
+    failed = failed_count(ctx)
+    if failed:
+        counts = ("{} of {} records".format(fmt_int(failed), fmt_int(ctx.total)) if ctx.total
+                  else plural(failed, "record"))
+        if ctx.job_info and ctx.job_info["status"] == "failed":
+            return "The run stopped with an error; {} failed.".format(counts)
+        return "The run completed with record errors: {} did not reach {}.".format(
+            counts, ctx.target_label or "the target system")
+    step = failed_step(ctx)
+    return "The run stopped at {}.".format(step) if step else ""
+
+
+def calm_evidence(ctx):
+    """The real error behind a batch wrapper: up to three error codes with how often they appear, one example message and
+    what the first code means. From the failed rows when the caller passed them, else from the error file's text, else from
+    the error message. A count is said with its scope ('of the failed records', 'in the error file')."""
+    out = {"codes": [], "scope": "", "sample": "", "meaning": "", "category": ""}
+    rec = ctx.rec
+    if rec["codes"]:
+        out["codes"], out["scope"] = rec["codes"].most_common(3), "of the failed records"
+        top = out["codes"][0][0]
+        for row in ctx.rows:
+            value = text_of(row[rec["err_col"]]["value"]) if rec["err_col"] else ""
+            if top in value:
+                out["sample"] = value
+                break
+    else:
+        text = plain(text_of(ctx.inp.get("file_content")))[:FILE_SCAN_CHARS]
+        found, samples = Counter(), {}
+        for match in FILE_CODE_RE.finditer(text):
+            found[match.group(1)] += 1
+            samples.setdefault(match.group(1), match.group(0))
+        if found:
+            out["codes"], out["scope"] = found.most_common(3), "in the error file"
+            out["sample"] = samples[out["codes"][0][0]]
+        elif ctx.codes:
+            out["codes"] = [(code, 0) for code, _ in ctx.codes.most_common(3)]
+    if out["codes"]:
+        meanings = dict(CODE_MEANINGS)
+        if isinstance(ctx.extra.get("code_meanings"), dict):
+            meanings.update({text_of(k): text_of(v) for k, v in ctx.extra["code_meanings"].items()})
+        out["meaning"] = meanings.get(out["codes"][0][0], "")
+    sample = re.sub(r"\s+", " ", out["sample"]).strip()
+    if out["codes"]:                                   # the code is right above it
+        sample = re.sub(r"^" + re.escape(out["codes"][0][0]) + r"\s*:\s*", "", sample)
+    sample = re.sub(r"\s*:?\s*-{2,}\s*$", "", sample)        # Salesforce's trailing ':--'
+    out["sample"] = mask_emails(clip(sample, 220))
+    out["category"] = classify(out["codes"][0][0] + ": " + sample, ctx.rules) if out["codes"] else ""
+    return out
+
+
+def calm_retry(ctx):
+    """Will it be retried, as (headline, why). The full reason is in the technical details."""
+    state, _, head, detail = retry_status(ctx)
+    d, rep = ctx.decision, ctx.repeat
+    if rep["enqueued"]:
+        return "Retrying automatically", ("as job " + rep["job_id"]) if rep["job_id"] else ""
+    if rep["attempted"]:
+        return "Automatic retry could not start", "needs a person"
+    if head == "Retry failed again":
+        return "Will not retry again", "this run was already a retry"
+    if d["reprocessable"]:
+        return "Will not retry", clip(rep["skipped"] or "the retry was not started", 120)
+    if d["source"] == "off":
+        return "Will not retry", "automatic retry is switched off"
+    if d["source"] == "none":
+        return "Will not retry", "no automatic decision was available"
+    who = DECISION_SOURCES.get(d["source"], d["source"])
+    return "Will not retry", "a re-run would not fix it" + (" ({})".format(who) if who else "")
+
+
+def no_vendor(text):
+    """The email says AI, never the vendor (the decision's reason names Azure when it gave no answer)."""
+    return re.sub(r"\bAzure\b", "the AI", re.sub(r"^Azure\b", "The AI", text_of(text)))
+
+
+def calm_next_step(ctx):
+    """One next step that follows from what is known; the data fix itself is left to whoever reads the errors."""
+    if ctx.repeat["enqueued"]:
+        return "Nothing yet: a retry is running. Another alert follows if it fails again."
+    if failed_count(ctx):
+        where = "failed records" if (ctx.error_file_url or ctx.rows) else "job's failed records"
+        return "Read the errors in the {}, correct what they point to, then reprocess only those records.".format(where)
+    steps = playbook_story(ctx)["steps"]
+    return steps[0] if steps else "Open the job and check the failing step's input and output."
+
+
+def calm_recurrence(ctx):
+    """One sentence of history with its scope spelled out."""
+    h = ctx.history
+    if not h:
+        return ""
+    if not h["same"]:
+        text = "First time this kind of error has been logged for this recipe in the last {} days.".format(h["days"])
+    else:
+        def times(n):
+            return "once" if n == 1 else "{} times".format(fmt_int(n))
+        text = ("This recipe logged this kind of error {} in the last 7 days and {} in the last {} days, both counting "
+                "this one. First logged on {}.").format(times(h["week_total"]), times(h["same"] + 1), h["days"],
+                                                       short_day(h["first_seen"]))
+    if ctx.cross:
+        text += " {} other {} logged the same error in the last {} days.".format(
+            len(ctx.cross), "recipe" if len(ctx.cross) == 1 else "recipes", ctx.cfg["cross_recipe_days"])
+    return text
+
+
+def calm_counts(ctx):
+    """'9,894 attempted · 9,837 succeeded · 57 failed' as (text, html); blank without counts."""
+    failed = failed_count(ctx)
+    if not failed:
+        return "", ""
+    parts = []
+    if ctx.total:
+        parts.append("{} attempted".format(fmt_int(ctx.total)))
+        if ctx.total >= failed:
+            parts.append("{} succeeded".format(fmt_int(ctx.total - failed)))
+    bad = "{} failed".format(fmt_int(failed))
+    text = " · ".join(parts + [bad])
+    html = " · ".join([esc(p) for p in parts] + ['<b style="color:{}">{}</b>'.format(C_RED, esc(bad))])
+    return text, html
+
+
+def calm_when(ctx):
+    return ctx.cfg["error_time"] or short_when(ctx.now)
+
+
+def calm_owner(profile):
+    if not profile["owner"]:
+        return ""
+    return profile["owner"] + (" · respond within " + profile["respond"] if profile["respond"] else "")
+
+
+def calm_links(ctx):
+    """The primary link and up to two secondary ones, as (label, url) pairs."""
+    runbook = safe_url((ctx.extra.get("runbooks") or {}).get(ctx.category)) or safe_url(ctx.cfg["runbook_url"])
+    primary = ("View failed job", ctx.job_url) if ctx.job_url else None
+    secondary = [(label, url) for label, url in (("Failed records" if failed_count(ctx) else "Error file", ctx.error_file_url),
+                                                 ("Troubleshooting guide", runbook)) if url]
+    if len(secondary) < 2 and ctx.recipe_url:
+        secondary.append(("Open recipe", ctx.recipe_url))
+    if not primary and secondary:
+        primary, secondary = secondary[0], secondary[1:]
+    return primary, secondary[:2]
+
+
+def calm_story(ctx, ev=None):
+    """The suggested cause and checks, labelled by where they come from: (title, causes, checks). Without the AI it is the
+    playbook of the kind of error the evidence shows (DUPLICATE_VALUE in the error file: duplicate record, not the generic
+    partial batch failure), said as common causes, not as this error's cause."""
+    s, ev = ctx.story, ev or calm_evidence(ctx)
+    nxt = calm_next_step(ctx)
+    if s["source"] == "ai":
+        title = "Suggested cause · from AI, not verified"
+        causes = [s["causes"][0] if s["causes"] else s["technical"]]
+        steps = s["steps"]
+    else:
+        category = ev["category"] if ev["category"] not in ("", "unknown", "partial_batch") else ctx.category
+        story = s if category == ctx.category else playbook_story(ctx, category)
+        label, _ = category_info(category, ctx.rules)
+        title = "Common causes of {}{}".format(label[:1].lower() + label[1:],
+                                               " · AI analysis unavailable" if ctx.ai_error else "")
+        causes = story["causes"][:2]
+        steps = story["steps"]
+    causes = [c for c in causes if text_of(c).strip(" .")]
+    return title, causes, [x for x in steps if x.strip().rstrip(".") != nxt.strip().rstrip(".")][:3]
+
+
+def calm_rich(text):
+    """Escaped text with `code` as plain monospace and **bold** as bold: no tinted boxes."""
+    out = esc(text)
+    out = re.sub(r"`([^`]{1,120})`", lambda m: '<span style="font-family:{}">{}</span>'.format(MONO, m.group(1)), out)
+    return re.sub(r"\*\*([^*]{1,200})\*\*", r"<b>\1</b>", out)
+
+
+def c_row(body, top=0, bottom=20):
+    return '<tr><td class="cpx" style="padding:{}px 28px {}px">{}</td></tr>'.format(top, bottom, body)
+
+
+def c_title(text):
+    return '<div style="font:700 14px/1.4 {};color:{};margin:0 0 6px">{}</div>'.format(FONT, C_INK, esc(text))
+
+
+def c_pairs(pairs, size=15, label_size=14):
+    """label | value rows; the label column is only as wide as its labels."""
+    pairs = [(label, html) for label, html in pairs if html]
+    if not pairs:
+        return ""
+    rows = "".join(
+        '<tr><td valign="top" width="1%" style="width:1%;white-space:nowrap;padding:3px 16px 3px 0;font:{ls}px/1.5 {f};'
+        'color:{t}">{l}</td><td valign="top" style="padding:3px 0;font:{s}px/1.5 {f};color:{i};word-break:break-word">{v}</td>'
+        '</tr>'.format(ls=label_size, s=size, f=FONT, t=C_TEXT, i=C_INK, l=esc(label), v=html) for label, html in pairs)
+    return '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">{}</table>'.format(rows)
+
+
+def c_link(label, url):
+    url = safe_url(url)
+    if not url:
+        return esc(label)
+    return '<a href="{}" target="_blank" style="color:{};text-decoration:underline">{}</a>'.format(esc(url), C_BLUE, esc(label))
+
+
+def c_mono(text):
+    return '<span style="font-family:{};font-size:13px;word-break:break-all">{}</span>'.format(MONO, esc(text))
+
+
+def calm_hero(ctx, profile):
+    """The top line, the headline, the recipe name and whether the run stopped or finished with record errors."""
+    label, _ = category_info(ctx.category, ctx.rules)
+    sev = ctx.priority
+    meta = [esc(ctx.env["label"].upper())] if ctx.env["label"] else []
+    meta.append(esc(label))
+    priority = esc(ctx.sev["label"]) + " priority"
+    meta.append('<span style="color:{};font-weight:700">{}</span>'.format(C_RED, priority) if sev == "CRITICAL" else priority)
+    headline = calm_headline(ctx)
+    under = ctx.recipe_name
+    if profile["name"] and profile["name"] not in headline and profile["name"] != ctx.recipe_name:
+        under = profile["name"] + " · " + ctx.recipe_name
+    if under in headline:
+        under = ""
+    outcome = calm_outcome(ctx)
+    return c_row(
+        '<div style="font:600 13px/1.5 {f};color:{t}">{meta}</div>'
+        '<h1 class="ch1" style="margin:8px 0 4px;font:700 24px/1.3 {f};color:{i};word-break:break-word">{h}</h1>'
+        '{under}{outcome}'.format(
+            f=FONT, t=C_TEXT, meta=" &middot; ".join(meta), i=C_INK, h=esc(headline),
+            under='<div style="font:14px/1.5 {};color:{};word-break:break-word">{}</div>'.format(FONT, C_TEXT, esc(under))
+            if under else "",
+            outcome='<div style="margin-top:12px;font:16px/1.5 {};color:{}">{}</div>'.format(FONT, C_INK, esc(outcome))
+            if outcome else ""),
+        top=26, bottom=16)
+
+
+def calm_error(ctx, ev):
+    """The one highlighted block: the real error, what it means, an example and the failed step."""
+    critical = ctx.priority == "CRITICAL"
+    parts = []
+    if ev["codes"]:
+        for index, (code, count) in enumerate(ev["codes"]):
+            scope = (" · {}× {}".format(fmt_int(count), ev["scope"]) if count and ev["scope"] == "in the error file"
+                     else " · {} {}".format(fmt_int(count), ev["scope"]) if count and ev["scope"] else "")
+            parts.append('<div style="font:700 {sz}px/1.45 {m};color:{i};word-break:break-word;margin-top:{mt}px">{c}'
+                         '<span style="font:400 14px/1.45 {f};color:{t}">{s}</span></div>'.format(
+                             sz=16 if index == 0 else 14, m=MONO, i=C_INK, mt=0 if index == 0 else 2, c=esc(code), f=FONT,
+                             t=C_TEXT, s=esc(scope)))
+        if ev["meaning"]:
+            parts.append('<div style="margin-top:6px;font:15px/1.5 {};color:{}">{}</div>'.format(FONT, C_INK, esc(ev["meaning"])))
+        if ev["sample"]:
+            parts.append('<div style="margin-top:8px;font:13px/1.5 {};color:{}">Example: <span style="font-family:{};'
+                         'word-break:break-word">{}</span></div>'.format(FONT, C_TEXT, MONO, esc(ev["sample"])))
+    else:
+        message = ctx.details["headline"] if failed_count(ctx) else ctx.error_plain
+        if not message:
+            message = "No error message was passed to the error recipe."
+        parts.append('<div style="font:600 16px/1.5 {};color:{};white-space:pre-wrap;word-break:break-word">{}</div>'.format(
+            FONT, C_INK, esc(clip(message, 600))))
+        if failed_count(ctx):
+            parts.append('<div style="margin-top:6px;font:14px/1.5 {};color:{}">This message does not say why. Each record\'s '
+                         'own error is in the failed records.</div>'.format(FONT, C_TEXT))
+    step = failed_step(ctx) if failed_count(ctx) else ""      # without counts the outcome line already names the step
+    if step:
+        parts.append('<div style="margin-top:8px;font:14px/1.5 {};color:{}">Failed step: {}</div>'.format(FONT, C_TEXT, esc(step)))
+    block = ('<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0"><tr>'
+             '<td bgcolor="{bg}" style="background:{bg};border-left:{bw}px solid {r};border-radius:0 6px 6px 0;padding:14px 16px">'
+             '<div style="font:700 12px/1.4 {f};letter-spacing:.06em;text-transform:uppercase;color:{r};margin:0 0 6px">Error</div>'
+             '{body}</td></tr></table>').format(bg=C_RED_SOFT, bw=4 if critical else 3, r=C_RED, f=FONT, body="".join(parts))
+    return c_row(block, bottom=16)
+
+
+def calm_summary(ctx, profile):
+    """Counts, impact, retry, owner, time, then the next step."""
+    _, counts = calm_counts(ctx)
+    head, why = calm_retry(ctx)
+    retry = "<b>{}</b>{}".format(esc(head), '<span style="color:{}"> · {}</span>'.format(C_TEXT, esc(why)) if why else "")
+    pairs = [("Records", counts), ("Impact", esc(profile["impact"])), ("Auto retry", retry),
+             ("Owner", esc(calm_owner(profile))), ("Occurred", esc(calm_when(ctx)))]
+    nxt = '<div style="margin-top:12px;font:15px/1.5 {};color:{}"><b>Next step:</b> {}</div>'.format(
+        FONT, C_INK, esc(calm_next_step(ctx)))
+    return c_row(c_pairs(pairs) + nxt, bottom=4)
+
+
+def calm_actions(ctx):
+    primary, secondary = calm_links(ctx)
+    if not primary:
+        return ""
+    out = ('<a class="cbtn" href="{}" target="_blank" style="display:inline-block;margin:0 16px 10px 0;padding:11px 20px;'
+           'background:{b};border:1px solid {b};border-radius:6px;font:600 15px/1.2 {f};color:#FFFFFF;text-decoration:none">'
+           '{}</a>').format(esc(primary[1]), esc(primary[0]), b=C_BLUE, f=FONT)
+    out += "".join('<a class="cbtn" href="{}" target="_blank" style="display:inline-block;margin:0 16px 10px 0;padding:11px 0;'
+                   'font:600 15px/1.2 {f};color:{b};text-decoration:underline">{}</a>'.format(esc(url), esc(label), f=FONT, b=C_BLUE)
+                   for label, url in secondary)
+    return c_row('<div style="line-height:1">{}</div>'.format(out), top=14, bottom=16)
+
+
+def calm_divider():
+    return ('<tr><td class="cpx" style="padding:4px 28px 20px"><div style="border-top:1px solid {};font-size:0;line-height:0">'
+            '&nbsp;</div></td></tr>').format(C_LINE)
+
+
+def calm_history(ctx):
+    text = calm_recurrence(ctx)
+    if not text:
+        return ""
+    return c_row('<div style="font:14px/1.6 {};color:{}"><b style="color:{}">History:</b> {}</div>'.format(
+        FONT, C_TEXT, C_INK, esc(text)))
+
+
+def calm_story_html(ctx, ev):
+    title, causes, checks = calm_story(ctx, ev)
+    if not (causes or checks):
+        return ""
+    body = c_title(title)
+    if len(causes) == 1:
+        body += '<div style="font:14px/1.6 {};color:{}">{}</div>'.format(FONT, C_INK, calm_rich(causes[0]))
+    else:
+        body += "".join('<div style="font:14px/1.6 {};color:{};padding-left:18px;text-indent:-18px">&bull;&nbsp;&nbsp;{}</div>'
+                        .format(FONT, C_INK, calm_rich(c)) for c in causes)
+    if checks:
+        body += '<div style="margin:8px 0 2px;font:600 14px/1.5 {};color:{}">Checks</div>'.format(FONT, C_INK)
+        body += "".join('<div style="font:14px/1.6 {};color:{};padding-left:18px;text-indent:-18px">{}.&nbsp; {}</div>'.format(
+            FONT, C_INK, i + 1, calm_rich(step)) for i, step in enumerate(checks))
+    return c_row(body)
+
+
+def calm_records(ctx, max_rows):
+    if not ctx.cols or not ctx.rows:
+        return ""
+    rec, shown, count = ctx.rec, ctx.rows[:max_rows], ctx.rec["count"]
+    head = "".join('<th class="crc" align="left" style="padding:8px 10px;background:{};border-bottom:1px solid {};'
+                   'font:600 13px/1.4 {};color:{};text-align:left">{}</th>'.format(C_BG, C_LINE, FONT, C_INK, esc(c["name"]))
+                   for c in ctx.cols)
+    body = []
+    for row in shown:
+        cells = []
+        for c in ctx.cols:
+            cell = row[c["i"]]
+            value = esc(cell["value"])
+            if c["i"] in rec["id_cols"]:
+                value = c_mono(cell["value"])
+            dups = rec["duplicates"].get(c["i"]) or {}
+            if cell["value"].strip() in dups:
+                value += ' <span style="color:{}">(×{})</span>'.format(C_TEXT, dups[cell["value"].strip()])
+            if safe_url(cell["url"]):
+                value = '<a href="{}" target="_blank" style="color:{}">{}</a>'.format(esc(safe_url(cell["url"])), C_BLUE, value)
+            cells.append('<td class="crc" valign="top" style="padding:8px 10px;border-bottom:1px solid {};font:13px/1.5 {};'
+                         'color:{};word-break:break-word">{}</td>'.format(C_LINE, FONT, C_INK, value))
+        body.append("<tr>{}</tr>".format("".join(cells)))
+    note = ""
+    if len(shown) < count:
+        note = '<div style="margin-top:6px;font:13px/1.5 {};color:{}">Showing the first {} of {}{}.</div>'.format(
+            FONT, C_TEXT, len(shown), fmt_int(count), "; all of them are in the failed records file" if ctx.error_file_url else "")
+    table = ('<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" '
+             'style="border:1px solid {}"><tr>{}</tr>{}</table>').format(C_LINE, head, "".join(body))
+    title = "Failed records ({})".format(fmt_int(count))
+    return c_row(c_title(title) + table + note)
+
+
+def calm_details(ctx, ev):
+    """Everything an engineer may need to copy, in one column of small text."""
+    muted = lambda html: '<span style="color:{}">{}</span>'.format(C_TEXT, html)
+    pairs = []
+    if ctx.recipe_name or ctx.recipe_id:
+        pairs.append(("Recipe", c_link(ctx.recipe_name, ctx.recipe_url) +
+                      (muted(" · ID " + esc(ctx.recipe_id)) if ctx.recipe_id else "")))
+    master, handle = ctx.master, ctx.job_handle
+    if master and handle and master != handle:
+        pairs.append(("Job", c_link(handle, ctx.job_url or job_page(ctx, master, handle))))
+        pairs.append(("Parent job", c_link(master, job_page(ctx, master))))
+    elif handle or master:
+        pairs.append(("Job", c_link(handle or master, ctx.job_url or job_page(ctx, handle or master))))
+    job = ctx.job_info
+    if job and job["status"] in ("succeeded", "success", "completed", "failed"):
+        note = " · the recipe's error handler caught the error" if job["status"] != "failed" else ""
+        pairs.append(("Workato status", esc(job["status"]) + muted(esc(note) + " (when this alert was sent)")))
+    flow = " → ".join(x for x in (
+        " › ".join(y for y in (ctx.source_label, ctx.source_obj) if y),
+        " › ".join(y for y in (ctx.target_label, ctx.target_obj) if y)) if x)
+    pairs.append(("Flow", esc(flow)))
+    if ev["codes"] or not failed_count(ctx):
+        wrapper = ctx.details["headline"] if ctx.details["facts"] else ctx.error_plain
+        if wrapper and (ev["codes"] or len(wrapper) > 600):
+            pairs.append(("Reported message", esc(clip(wrapper, ctx.cfg["max_error_chars"]))))
+    for label, value in ctx.details["facts"]:
+        if not NUMBER_RE.match(value):
+            pairs.append((clip(label, 40), c_mono(clip(value, 400))))
+    for line in ctx.details["extra"][:4]:
+        pairs.append(("Note", esc(clip(line, 400))))
+    _, _, _, detail = retry_status(ctx)
+    detail = re.sub(r"^Needs a fix\.\s*", "", no_vendor(detail))
+    who = DECISION_SOURCES.get(ctx.decision["source"], "")
+    pairs.append(("Retry decision", esc(detail) + (muted(" · decided by " + esc(who)) if who else "")))
+    retries = ctx.retry_count if ctx.retry_count is not None else (job or {}).get("retry_count")
+    if retries is not None:
+        pairs.append(("Retries so far", fmt_int(retries)))
+    status = ctx.table_row.get("status", "") if ctx.table_row else ""
+    if status:
+        log = ""
+        if ctx.history is not None and ctx.cfg["data_table_id"]:
+            log = " · " + c_link("error log", "{}/data_tables/{}".format(ctx.app_host, urllib_parse.quote(ctx.cfg["data_table_id"])))
+        pairs.append(("Logged as", esc(status) + log))
+    recipe = ctx.recipe_info
+    if recipe and (recipe["version"] or recipe["updated_at"]):
+        pairs.append(("Recipe version", esc(" · ".join(x for x in (
+            "v{}".format(recipe["version"]) if recipe["version"] else "",
+            "changed " + rel_age(recipe["updated_at"], ctx.now) if recipe["updated_at"] else "") if x))))
+    if ctx.developer:
+        pairs.append(("Recipe author", c_link(ctx.developer["name"] or ctx.developer["email"],
+                                              "mailto:" + ctx.developer["email"])))
+    if ctx.file_name:
+        pairs.append(("File", c_mono(ctx.file_name)))
+    extra = [c_link(text_of(b["label"]), b["url"]) for b in (ctx.extra.get("buttons") or [])
+             if isinstance(b, dict) and safe_url(b.get("url")) and b.get("label")]
+    if extra:
+        pairs.append(("Links", " · ".join(extra)))
+    pairs.append(("Reference", muted(c_mono("#" + ctx.signature + " · " + ctx.category))))
+    return c_row(c_title("Technical details") + c_pairs(pairs, size=13, label_size=13), bottom=24)
+
+
+def calm_footer(ctx):
+    cfg = ctx.cfg
+    links = []
+    for label, key in (("ServiceNow", "servicenow_url"), ("Slack", "slack_url")):
+        if safe_url(cfg[key]):
+            links.append(c_link(label, cfg[key]))
+    if cfg["alert_email"]:
+        links.append(c_link("Email", "mailto:{}?subject={}".format(
+            cfg["alert_email"], urllib_parse.quote("Error in recipe " + ctx.recipe_name))))
+    team = esc(cfg["team_name"]) if cfg["team_name"] else ""
+    first = " &middot; ".join(x for x in ([team] if team else []) + links)
+    return ('<tr><td style="padding:16px 12px 0;font:12px/1.6 {f};color:{t};text-align:center">{first}'
+            '<div>Automated alert from Workato integration monitoring · error_v2 {v} · ref #{sig}</div></td></tr>').format(
+        f=FONT, t=C_TEXT, first="<div>{}</div>".format(first) if first else "", v=VERSION, sig=esc(ctx.signature))
+
+
+def calm_width(ctx):
+    if ctx.cfg["max_width"]:
+        return ctx.cfg["max_width"]
+    shown = len(ctx.cols) if (ctx.cols and ctx.rows and "records" in ctx.calm_parts) else 0
+    return CALM_WIDTH + CALM_WIDTH_PER_COLUMN * max(0, shown - 3)
+
+
+def render_calm(ctx, max_rows):
+    """The calm email. Returns (html, parts rendered)."""
+    profile, ev = recipe_profile(ctx), calm_evidence(ctx)
+    parts = ctx.calm_parts
+    built = [("hero", calm_hero(ctx, profile)),
+             ("error", calm_error(ctx, ev) if "error" in parts else ""),
+             ("summary", calm_summary(ctx, profile)),
+             ("actions", calm_actions(ctx) if "actions" in parts else "")]
+    below = [("history", calm_history(ctx) if "history" in parts else ""),
+             ("story", calm_story_html(ctx, ev) if "story" in parts else ""),
+             ("records", calm_records(ctx, max_rows) if "records" in parts else ""),
+             ("details", calm_details(ctx, ev) if "details" in parts else "")]
+    below = [(name, html) for name, html in below if html]
+    body = "".join(html for _, html in built)
+    if below:
+        body += calm_divider() + "".join(html for _, html in below)
+    else:
+        body += c_row("", bottom=8)
+    rendered = [name for name, html in built + below if html and name != "summary"]
+    width = calm_width(ctx)
+    html = (
+        '<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8">'
+        '<meta name="viewport" content="width=device-width, initial-scale=1">'
+        '<meta name="color-scheme" content="light"><meta name="supported-color-schemes" content="light">'
+        '<title>{title}</title><style>{css}</style></head>'
+        '<body style="margin:0;padding:0;background:{bg}">'
+        '<div style="display:none;max-height:0;overflow:hidden;mso-hide:all;opacity:0;color:transparent">{pre}{sp}</div>'
+        '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" bgcolor="{bg}" style="background:{bg}">'
+        '<tr><td class="couter" align="center" style="padding:24px 12px">'
+        '<!--[if mso]><table role="presentation" width="{w}" align="center" cellpadding="0" cellspacing="0" border="0"><tr><td><![endif]-->'
+        '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="max-width:{w}px">'
+        '<tr><td bgcolor="{s}" style="background:{s};border:1px solid {l};border-radius:8px">'
+        '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">{body}</table></td></tr>'
+        '{foot}</table><!--[if mso]></td></tr></table><![endif]--></td></tr></table></body></html>'
+    ).format(title=esc(ctx.calm_subject), css=CALM_CSS, bg=C_BG, pre=esc(ctx.preheader), sp="&zwnj;&nbsp;" * 60, w=width,
+             s=C_SURFACE, l=C_LINE, body=body, foot=calm_footer(ctx))
+    return html, rendered
+
+
+def build_preheader_calm(ctx):
+    """The inbox preview: counts, the error code, the retry verdict and the owner, in that order."""
+    ev, profile = calm_evidence(ctx), recipe_profile(ctx)
+    failed = failed_count(ctx)
+    parts = []
+    if failed:
+        parts.append("{} of {} records failed".format(fmt_int(failed), fmt_int(ctx.total)) if ctx.total
+                     else plural(failed, "record") + " failed")
+    else:
+        parts.append(category_info(ctx.category, ctx.rules)[0])
+    if ev["codes"]:
+        parts.append(ev["codes"][0][0])
+    parts.append(calm_retry(ctx)[0].lower())
+    if profile["owner"]:
+        parts.append("owner: " + profile["owner"])
+    text = " · ".join(parts)
+    return clip(text[:1].upper() + text[1:], 150)
+
+
+def build_text_calm(ctx):
+    """The plain-text body in the calm email's order."""
+    profile, ev = recipe_profile(ctx), calm_evidence(ctx)
+    label, _ = category_info(ctx.category, ctx.rules)
+    lines = [" · ".join(x for x in (ctx.env["label"].upper(), label, ctx.sev["label"] + " priority") if x),
+             calm_headline(ctx), "Recipe: " + ctx.recipe_name]
+    outcome = calm_outcome(ctx)
+    if outcome:
+        lines.append(outcome)
+    lines.append("")
+    if ev["codes"]:
+        lines.append("Error: " + ", ".join("{} ({} {})".format(c, n, ev["scope"]) if n and ev["scope"] else c
+                                           for c, n in ev["codes"]))
+        if ev["meaning"]:
+            lines.append("Meaning: " + ev["meaning"])
+        if ev["sample"]:
+            lines.append("Example: " + ev["sample"])
+    else:
+        lines.append("Error: " + (clip(ctx.details["headline"] if failed_count(ctx) else ctx.error_plain, 1500) or "(none)"))
+    step = failed_step(ctx)
+    if step:
+        lines.append("Failed step: " + step)
+    lines.append("")
+    counts, _ = calm_counts(ctx)
+    head, why = calm_retry(ctx)
+    for key, value in (("Records", counts), ("Impact", profile["impact"]), ("Auto retry", head + (" - " + why if why else "")),
+                       ("Owner", calm_owner(profile)), ("Occurred", calm_when(ctx))):
+        if value:
+            lines.append("{}: {}".format(key, value))
+    lines.append("Next step: " + calm_next_step(ctx))
+    lines.append("")
+    primary, secondary = calm_links(ctx)
+    for label_, url in ([primary] if primary else []) + secondary:
+        lines.append("{}: {}".format(label_, url))
+    history = calm_recurrence(ctx)
+    if history:
+        lines += ["", "History: " + history]
+    title, causes, checks = calm_story(ctx, ev)
+    if causes or checks:
+        lines += ["", title + ":"]
+        lines.extend("  - " + c.replace("`", "") for c in causes)
+        lines.extend("  {}. {}".format(i + 1, x.replace("`", "")) for i, x in enumerate(checks))
+    if ctx.rows:
+        lines += ["", "Failed records: {}".format(ctx.rec["count"])]
+    lines += ["", "Technical details"]
+    if ctx.recipe_url:
+        lines.append("Recipe: {} ({})".format(ctx.recipe_name, ctx.recipe_url))
+    if ctx.job_handle or ctx.master:
+        lines.append("Job: " + (ctx.job_handle or ctx.master))
+    lines.append("Reference: #{} · {}".format(ctx.signature, ctx.category))
+    return "\n".join(lines)
 
 
 # --------------------------------------------------------------------- old look
@@ -4293,7 +5235,22 @@ def build_subject(ctx, look):
               "category": label, "category_icon": icon, "occurrence": occurrence, "recurring": recurring,
               "failed": fmt_int(ctx.failed) if ctx.failed is not None else "",
               "total": fmt_int(ctx.total) if ctx.total is not None else "", "signature": ctx.signature}
-    subject = fill(ctx.cfg["subject_format"], values)
+    template = ctx.cfg["subject_format"]
+    if look == "calm":
+        # [PROD][Action required] 57 Customer Pulse records failed to sync to SFDC Enterprise. A subject_format the recipe
+        # set itself still wins, and may use {headline} {state} {owner} too.
+        if ctx.repeat["enqueued"]:
+            state = "Retrying"
+        elif ctx.repeat["attempted"] or retry_status(ctx)[2] == "Retry failed again":
+            state = "Retry failed"
+        else:
+            state = "Action required"
+        values.update({"headline": calm_headline(ctx), "state": state, "owner": recipe_profile(ctx)["owner"]})
+        if template == SUBJECT_FORMAT:
+            template = CALM_SUBJECT
+    subject = fill(template, values)
+    if look == "calm":
+        subject = re.sub(r"\[\s*\]", "", subject)            # no env: "[][Action required]" -> "[Action required]"
     subject = re.sub(r"\s{2,}", " ", subject).strip()
     subject = re.sub(r"^\|\s*|\s*\|\s*\|", " | ", subject).strip(" |")
     return subject or ctx.subject_in
@@ -4508,12 +5465,29 @@ def alert_facts(ctx):
     return facts
 
 
-def build_email(ctx, result, warnings, new_look):
-    """Everything only an email needs: the signals, the tiles and the html in the chosen look."""
+def build_email(ctx, result, warnings, look):
+    """Everything only an email needs: the signals, the tiles and the html in the chosen look (calm, new or old)."""
     cfg = ctx.cfg
     ctx.signals = build_signals(ctx)
     ctx.tiles = build_tiles(ctx)
-    if new_look:
+    if look == "calm":
+        ctx.subject = build_subject(ctx, "new")          # what alert_json (and so the Slack step) has always carried
+        ctx.calm_subject = build_subject(ctx, "calm")
+        ctx.preheader = build_preheader_calm(ctx)
+        max_rows = cfg["max_table_rows"]
+        html, rendered = render_calm(ctx, max_rows)
+        limit = cfg["html_limit_kb"] * 1024
+        while len(html.encode("utf-8")) > limit and max_rows > 5:
+            max_rows = max(5, max_rows // 2)
+            html, rendered = render_calm(ctx, max_rows)
+        if len(html.encode("utf-8")) > limit:
+            warnings.append("html is {} KB, over html_limit_kb; Gmail may clip it".format(
+                len(html.encode("utf-8")) // 1024))
+        elif max_rows < cfg["max_table_rows"] and ctx.rec["count"] > max_rows:
+            warnings.append("records table cut to {} rows to stay under {} KB".format(max_rows, cfg["html_limit_kb"]))
+        result.update({"html": html, "look_used": "calm", "sections_rendered": rendered,
+                       "subject": ctx.calm_subject, "preheader": ctx.preheader, "text_body": build_text_calm(ctx)})
+    elif look == "new":
         ctx.subject = build_subject(ctx, "new")
         ctx.preheader = build_preheader(ctx)
         max_rows = cfg["max_table_rows"]
@@ -4533,7 +5507,9 @@ def build_email(ctx, result, warnings, new_look):
         result.update({"html": render_old(ctx), "look_used": "old", "sections_rendered": [],
                        "subject": build_subject(ctx, "old"),
                        "preheader": clip("Error in {}: {}".format(ctx.recipe_name, ctx.error_plain), 150)})
-    result.update({"text_body": build_text(ctx), "ok": True})
+    if look != "calm":
+        result["text_body"] = build_text(ctx)
+    result["ok"] = True
     fill_outputs(result, ctx)
     try:                                     # for the error_slack step; a failure here never touches the email
         result["alert_json"] = json.dumps(alert_facts(ctx), ensure_ascii=False, default=str)
@@ -4560,10 +5536,16 @@ def main(input):
         now = current_time(cfg, tz)
         ctx = build_context(inp, cfg, now)
         ctx.old_error_time = old_error_time(now, cfg["error_time"])
-        new_look = cfg["look"] == "new"
+        look = cfg["look"]
+        # calm reads exactly what the new look reads (its sections decide the lookups, the signals and the tiles, which the
+        # Slack step gets through alert_json); it only draws a different email from them.
+        new_look = look in ("new", "calm")
         ctx.sections = resolve_sections(cfg, warnings) if new_look else []
         ctx.hide_subs = cfg.get("hide_subs", set())
         ctx.sections_wanted = set(ctx.sections)
+        ctx.calm_parts = calm_parts(cfg) if look == "calm" else []
+        if "details" in ctx.calm_parts:
+            ctx.sections_wanted.add("details")          # the recipe author (show_developer) is in the calm details
         # A call that asked for deferral (frequency / error_limit) is only logged: no email goes out from here, so skip
         # what only the email needs (history, job and recipe lookups, the html). The reprocess decision and the master
         # job id are still worked out, because the logged row needs them.
@@ -4613,11 +5595,11 @@ def main(input):
         write_row(ctx, result, warnings, hard_deadline)    # first, before the email is built: the log must not depend on it
 
         if light:
-            ctx.subject = build_subject(ctx, "new" if new_look else "old")
+            ctx.subject = build_subject(ctx, look)
             result.update({"html": "", "subject": ctx.subject, "look_used": "log_only", "sections_rendered": [], "ok": True})
             fill_outputs(result, ctx)
         else:
-            build_email(ctx, result, warnings, new_look)
+            build_email(ctx, result, warnings, look)
     except Exception as exc:  # noqa: BLE001 - the alert must still go out
         result["error"] = "{}: {}".format(type(exc).__name__, clip(str(exc), 300))
         try:

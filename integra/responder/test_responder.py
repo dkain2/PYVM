@@ -1726,7 +1726,7 @@ class NaturalLength(unittest.TestCase):
         self.assertEqual(self.task(), self.task(length_note=False))
 
     def test_note_names_the_label_and_the_override(self):
-        for phrase in ("Short answer:", "keep it short", "complete answer"):
+        for phrase in ("Short answer:", "one or two sentences", "investigation history"):
             self.assertIn(phrase, r.LENGTH_NOTE)
 
     def test_input_and_ask(self):
@@ -1739,7 +1739,7 @@ class NaturalLength(unittest.TestCase):
 
 
 class CheckBeforeAnswering(unittest.TestCase):
-    """A question about a recipe is answered from a fresh read, never from the thread so far."""
+    """Check only the evidence needed for the question."""
 
     def task(self, **kw):
         return r.task_instructions(dict(KnowledgeBaseNote.ROW, forge_state="{}"), "why?", **kw)
@@ -1754,7 +1754,7 @@ class CheckBeforeAnswering(unittest.TestCase):
         self.assertEqual(self.task(), self.task(check_note=False))
 
     def test_note_names_what_to_do(self):
-        for phrase in ("follow-up", "read the real thing", "not answered by asking for an example",
+        for phrase in ("facts already verified", "most relevant recipe first", "current status",
                        "recent failed jobs"):
             self.assertIn(phrase, r.CHECK_NOTE)
 
@@ -1810,6 +1810,143 @@ class EmojiMarks(unittest.TestCase):
         on, off = base.run_ask("SNAP why?"), base.run_ask("SNAP why?", emoji_note="off")
         self.assertIn("emoji_note: " + r.EMOJI_NOTE, on["task_instructions"])
         self.assertNotIn("emoji_note", off["task_instructions"])
+
+
+class TableEmojis(unittest.TestCase):
+    """A Slack table cell never turns :name: into an emoji: headers lose them, cells render them."""
+
+    # The job-health table a genie really sent (headers ":table: Table", ":workato_recipe: Recipe").
+    JOBS = ("Job health:\n\n"
+            "| :workato_recipe: Recipe | Last run | Status |\n|---|---|---|\n"
+            "| [Course] Sync - SCH | 2026-11-26 23:33 UTC | :white_check_mark: Succeeded |\n"
+            "| EDS→Partnership Sync - SCH | 2026-11-27 05:00:30 UTC | :x: Failed |")
+
+    def table(self, text, mode):
+        tables = []
+        r.to_mrkdwn(text, tables, keep_markdown=True)
+        return r.table_emojis(tables, mode)[0]
+
+    @staticmethod
+    def cell_text(cell):
+        if cell["type"] == "raw_text":
+            return cell["text"]
+        return "".join(e.get("text", ":{}:".format(e.get("name")))
+                       for s in cell["elements"] for e in s["elements"])
+
+    @staticmethod
+    def emojis(cell):
+        return [e["name"] for s in cell.get("elements", []) for e in s["elements"]
+                if e["type"] == "emoji"]
+
+    def test_mode(self):
+        self.assertEqual([r.table_emoji_mode(v) for v in ("strip", " OFF ", "render", "", None, "x")],
+                         ["strip", "off", "render", "render", "render", "render"])
+
+    def test_render_header_has_no_emoji_and_cells_show_real_ones(self):
+        table = self.table(self.JOBS, "render")
+        header, first, second = table["rows"]
+        self.assertEqual([self.cell_text(c) for c in header], ["Recipe", "Last run", "Status"])
+        self.assertEqual([self.emojis(c) for c in header], [[], [], []])
+        self.assertEqual(self.emojis(first[2]), ["white_check_mark"])
+        self.assertEqual(self.emojis(second[2]), ["x"])
+        self.assertEqual(self.cell_text(first[2]), ":white_check_mark: Succeeded")
+        self.assertNotIn(":white_check_mark:", json.dumps(first[2]))   # no :name: left as text
+        self.assertEqual(header[0]["elements"][0]["elements"][0].get("style"), {"bold": True})
+
+    def test_times_arrows_and_links_are_left_alone(self):
+        table = self.table(self.JOBS, "strip")
+        self.assertEqual(table["rows"][2][1], {"type": "raw_text", "text": "2026-11-27 05:00:30 UTC"})
+        self.assertEqual(self.cell_text(table["rows"][2][0]), "EDS→Partnership Sync - SCH")
+        self.assertEqual(table["rows"][1][0], {"type": "raw_text", "text": "[Course] Sync - SCH"})
+
+    def test_strip_takes_every_emoji_out(self):
+        table = self.table(self.JOBS, "strip")
+        self.assertNotIn('"emoji"', json.dumps(table))
+        self.assertEqual(table["rows"][1][2], {"type": "raw_text", "text": "Succeeded"})
+        self.assertEqual(table["rows"][2][2], {"type": "raw_text", "text": "Failed"})
+
+    def test_strip_keeps_a_cell_that_was_only_an_emoji_as_words(self):
+        table = self.table("| Check | Ok |\n|---|---|\n| a | :white_check_mark: |", "strip")
+        self.assertEqual(table["rows"][1][1], {"type": "raw_text", "text": "white check mark"})
+
+    def test_off_and_no_emoji_give_back_the_same_blocks(self):
+        tables = []
+        r.to_mrkdwn(self.JOBS, tables, keep_markdown=True)
+        self.assertIs(r.table_emojis(tables, "off"), tables)
+        plain = []
+        r.to_mrkdwn(NARROW_TABLE, plain)
+        self.assertEqual(r.table_emojis(plain, "render"), plain)
+        self.assertEqual(r.table_emojis(plain, "strip"), plain)
+
+    def test_code_is_never_touched(self):
+        table = self.table("| a | b |\n|---|---|\n| `:x:` | `10:30:45` |", "render")
+        self.assertEqual(self.emojis(table["rows"][1][0]), [])
+        self.assertIn(":x:", json.dumps(table["rows"][1][0]))
+
+    def test_emoji_characters_leave_the_header_only(self):
+        table = self.table("| \U0001F4CB Table | Used by |\n|---|---|\n| ✅ Done | x |", "render")
+        self.assertEqual(self.cell_text(table["rows"][0][0]), "Table")
+        self.assertEqual(table["rows"][1][0], {"type": "raw_text", "text": "✅ Done"})
+
+    def test_a_header_that_is_only_an_emoji_keeps_it_shown(self):
+        table = self.table("| :job: | Name |\n|---|---|\n| 1 | x |", "render")
+        self.assertEqual(self.emojis(table["rows"][0][0]), ["job"])
+
+    def test_emoji_in_the_middle_of_bold_text_keeps_the_bold(self):
+        table = self.table("| a | b |\n|---|---|\n| **:x: Failed** | y |", "render")
+        elements = table["rows"][1][0]["elements"][0]["elements"]
+        self.assertEqual(elements, [{"type": "emoji", "name": "x"},
+                                    {"type": "text", "text": " Failed", "style": {"bold": True}}])
+
+    class FakeSlack(r.Slack):
+        """Rejects any message with an emoji element when `reject_emoji` is set."""
+        def __init__(self, reject_emoji=False):
+            r.Slack.__init__(self, "x", dry_run=False)
+            self.reject_emoji, self.sent = reject_emoji, []
+
+        def _get(self, method, params):
+            return {"ok": True, "permalink": ""}
+
+        def _call(self, method, payload):
+            self.last = payload
+            if self.reject_emoji and '"type": "emoji"' in json.dumps(payload):
+                self.errors.append("slack.{}: invalid_blocks".format(method))
+                return None
+            self.sent.append((method, payload))
+            return {"ok": True, "ts": "1.2"}
+
+    def run_reply(self, reject_emoji=False, **extra):
+        slack = self.FakeSlack(reject_emoji)
+        result = {"channel": "C1", "reply_thread_ts": "1.0", "warnings": [], "dm_sent": []}
+        r.reply(dict({"genie_response": self.JOBS, "genie_name": "SNAP", "thinking_ts": "1.1"}, **extra),
+                FakeTable(), slack, result)
+        return slack, result
+
+    def test_reply_renders_by_default_in_every_look(self):
+        for extra in ({}, {"answer_layout": "card"}, {"look": "old"}):
+            slack, result = self.run_reply(**extra)
+            payload = slack.sent[0][1]
+            sent = json.dumps([b for b in payload.get("blocks") or payload["attachments"][0]["blocks"]
+                               if b["type"] == "table"])
+            self.assertIn('"name": "white_check_mark"', sent)
+            self.assertNotIn("workato_recipe", sent)
+            self.assertFalse([w for w in result["warnings"] if "rejected" in w])
+
+    def test_reply_off_is_the_old_behaviour(self):
+        slack, _ = self.run_reply(table_emoji="off")
+        self.assertIn(":workato_recipe: Recipe", json.dumps(slack.sent[0][1]))
+
+    def test_rejected_emojis_are_resent_without_them_in_the_same_look(self):
+        slack, result = self.run_reply(reject_emoji=True)
+        self.assertTrue(result["posted"])
+        self.assertEqual(slack.errors, [])
+        payload = slack.sent[0][1]
+        self.assertNotIn('"emoji"', json.dumps(payload))
+        self.assertIn("blocks", payload)                               # still the new look's blocks
+        self.assertIn("context_actions", json.dumps(payload))          # buttons kept
+        warning, = [w for w in result["warnings"] if "rejected" in w]
+        self.assertIn("no emojis in the table", warning)
+        self.assertNotIn("old look", warning)
 
 
 class NoOffersYouCannotKeep(unittest.TestCase):
@@ -1971,6 +2108,40 @@ class KeywordOnlyStartsThread(unittest.TestCase):
         result = self.ask(table, text="and why?", thread_ts="5.5", message_ts="7.7")
         self.assertTrue(result["is_followup"])
         self.assertEqual(result["conversation_id"], "conv-9")
+
+    def test_posted_answer_is_given_to_the_same_asker_and_reviewers(self):
+        answer = "Course reads from `eds.course`."
+        question = "What are the source tables?"
+        table = self.AskTable([self.GENIE])
+        with patch.object(r, "Table", return_value=table), patch.object(
+            r, "Slack", return_value=ReplyFallback.FakeSlack()
+        ):
+            reply = r.main({"action": "reply", "dry_run": "true", "channel": "C1", "thread_ts": "5.5",
+                            "user_id": "U9", "keyword": "SNAP", "genie_name": "snap",
+                            "conversation_id": "conv-9", "question": question, "genie_response": answer})
+        self.assertTrue(reply["conversation_saved"])
+        saved, = self.saved(table)
+        self.assertEqual(r.genie_state(saved)["published_turn"]["answer"], answer)
+
+        table = self.AskTable([self.GENIE, saved])
+        follow = self.ask(table, text="Match these to Salesforce objects", thread_ts="5.5")
+        self.assertIn("published_turn: ", follow["task_instructions"])
+        self.assertIn(answer, follow["task_instructions"])
+        reviewed = r.main({"action": "review_prepare", "question": follow["question"],
+                            "task_instructions": follow["task_instructions"],
+                            "genie_response": "I need to verify the target objects.\n[[REVIEW_NEEDED]]"})
+        self.assertIn(answer, reviewed["review_prompt"])
+        other_user = self.ask(table, user_id="U8", text="Match these", thread_ts="5.5")
+        self.assertNotIn("published_turn: ", other_user["task_instructions"])
+
+        with patch.object(r, "Table", return_value=table), patch.object(
+            r, "Slack", return_value=ReplyFallback.FakeSlack()
+        ):
+            r.main({"action": "reply", "dry_run": "true", "channel": "C1", "thread_ts": "5.5",
+                    "user_id": "U9", "keyword": "SNAP", "genie_name": "snap", "owner_lookup": "stored",
+                    "conversation_id": "conv-9", "question": "Which target?",
+                    "genie_response": "I could not verify the target. [[NEEDS_HUMAN]]"})
+        self.assertEqual(r.genie_state(self.saved(table)[-1])["published_turn"]["answer"], answer)
 
     def test_an_existing_thread_row_is_not_overwritten(self):
         table = self.AskTable([self.GENIE, {"record_key": "conv:C1:5.5", "id": "conv-9"}])
@@ -2544,6 +2715,267 @@ class MaintenanceAlerts(unittest.TestCase):
         self.assertEqual(out["message_ts"], "dry-run")
         self.assertFalse(out["developer_notified"])
         self.assertEqual(slack.calls, [])
+
+
+class GenieReviewActions(unittest.TestCase):
+    QUESTION = "Which EDS table does the Course sync query?"
+    INITIAL = "The sync reads SQL from a Workato Data Table."
+    TABLE_ID = "11111111-1111-4111-8111-111111111111"
+    CONTEXT = {"question": QUESTION, "task_instructions": "Use the registered projects.",
+               "projects_json": '[{"id":9}]', "workato_api_token": "workato-test-token"}
+
+    def prepare(self, answer=INITIAL + "\n\n[[REVIEW_NEEDED]]", token=""):
+        return r.main(dict(self.CONTEXT, action="review_prepare", genie_response=answer, workato_api_token=token))
+
+    def advance(self, previous, response):
+        return r.main(dict(self.CONTEXT, action="review_advance",
+                           review_state_json=previous["review_state_json"],
+                           genie_response=json.dumps(response)))
+
+    def test_360_view_keeps_sections_and_charts_with_one_focused_review(self):
+        question = "Can you give me a 360° view of this sync?"
+        prior = {"question": "Which objects sync?", "answer":
+                 "| EDS source | Salesforce object |\n|---|---|\n"
+                 "| `prod.gold.course` | `Course__c` |\n"
+                 "| `prod.gold.term` | `Term__c` |\n"
+                 "| `prod.gold_base.track` | `Track__c` |"}
+        task = r.task_instructions({}, question, length_note=True, published_turn=prior)
+        self.assertIn("overview_note: ", task)
+        self.assertNotIn("length_note: ", task)
+        draft = ("**Flow**\nDatabricks → Workato → Salesforce.\n\n"
+                 "**Sources and targets**\n`prod.gold.course` loads `Course__c`.\n\n"
+                 "**Operations**\nThe scheduler splits records into bulk upsert batches.")
+        inputs = dict(self.CONTEXT, question=question, task_instructions=task)
+        with patch.object(r, "_review_table_api") as api:
+            first = r.main(dict(inputs, action="review_prepare", genie_response=draft + "\n\n[[REVIEW_NEEDED]]"))
+            self.assertTrue(first["continue_review"])
+            self.assertIn("return the whole report", first["review_prompt"])
+            final = r.main(dict(inputs, action="review_advance", review_state_json=first["review_state_json"],
+                                genie_response=json.dumps({
+                                    "answer": "The sync runs a scheduled bulk upsert.",
+                                    "finding": "The bulk load uses the configured external ID.",
+                                    "score": 88, "grounded": True,
+                                    "missing": "recent job history", "needs_data_table": True,
+                                })))
+        api.assert_not_called()
+        self.assertFalse(final["continue_review"])
+        prose, charts = r.extract_charts(final["review_answer"], str)
+        self.assertIn(draft, prose)
+        self.assertIn("configured external ID", prose)
+        self.assertNotIn("[[NEEDS_HUMAN]]", prose)
+        chart, = charts
+        self.assertEqual(chart["chart"]["series"][0]["data"],
+                         [{"label": "prod.gold", "value": 2}, {"label": "prod.gold_base", "value": 1}])
+        text_only = dict(inputs, question=question + " Text only, please.")
+        result = r.main(dict(text_only, action="review_prepare", genie_response=draft))
+        self.assertFalse(result["continue_review"])
+        self.assertNotIn("```slack-chart", result["review_answer"])
+
+    def test_complete_answer_skips_review_and_table_discovery(self):
+        answer = "Course uses these EDS tables:\n\n- `eds.course`\n- `eds.course_config`."
+        with patch.object(r, "_review_table_api") as api:
+            first = self.prepare(answer, self.CONTEXT["workato_api_token"])
+        self.assertFalse(first["continue_review"])
+        self.assertEqual(first["review_prompt"], "")
+        self.assertEqual(first["review_answer"], answer)
+        api.assert_not_called()
+
+    def test_complete_overview_with_optional_caveat_skips_review(self):
+        answer = ("EDS sends the configured records to Salesforce through the scheduled sync.\n\n"
+                  "I couldn't verify the schedule's time zone.")
+        with patch.object(r, "_review_table_api") as api:
+            first = self.prepare(answer, self.CONTEXT["workato_api_token"])
+        self.assertFalse(first["continue_review"])
+        self.assertEqual(first["review_answer"], answer)
+        api.assert_not_called()
+
+    def test_unverified_first_answer_reviews_but_verified_zero_does_not(self):
+        first = self.prepare("I couldn't verify which EDS table the Course sync uses.")
+        self.assertTrue(first["continue_review"])
+        self.assertIn("I couldn't verify", first["review_prompt"])
+        self.assertFalse(self.prepare("I couldn't find any failed jobs.")["continue_review"])
+        self.assertFalse(self.prepare("Which run should I check?")["continue_review"])
+
+    def test_named_table_can_skip_the_assessment_call(self):
+        name = "Course Config"
+        table = {"id": self.TABLE_ID, "numeric_id": 71, "name": name, "project_id": 9,
+                 "schema": [{"name": "Object"}, {"name": "Count Query"}]}
+        rows = {"schema": [[], table["schema"]], "data": [[[], ["Course", "SELECT * FROM eds.courses"]]]}
+        with patch.object(r, "_review_table_api", side_effect=[{"data": [table]}, {"data": table}, rows]) as api:
+            first = self.prepare("The query is stored in Workato.\r\n[[REVIEW_TABLE: " + name + "]]",
+                                 self.CONTEXT["workato_api_token"])
+            self.assertIn("table_schema", first["review_prompt"])
+            self.assertNotIn("REVIEW_TABLE", first["review_answer"])
+            self.assertEqual(json.loads(first["review_state_json"])["stage"], "query")
+            self.assertEqual(api.call_count, 2)
+            self.assertEqual(api.call_args_list[1].args[0], r.REVIEW_TABLE_SCHEMA_URL.format(self.TABLE_ID))
+            plan = self.advance(first, {"query": {"select": ["Object", "Count Query"], "limit": 1}})
+            self.assertIn("eds.courses", plan["review_prompt"])
+            final = self.advance(plan, {"answer": "Course uses `eds.courses`.", "score": 96, "grounded": True})
+            self.assertFalse(final["continue_review"])
+            self.assertEqual(final["review_answer"], "Course uses `eds.courses`.")
+            self.assertEqual(json.loads(final["review_state_json"])["attempt"], 2)
+            self.assertEqual(api.call_count, 3)
+
+    def test_review_actions_fetch_schema_and_return_evidence_without_posting_slack(self):
+        schema = {"data": {"id": self.TABLE_ID, "folder_id": 44, "name": "EDS config",
+                           "schema": [{"name": "Object"}, {"name": "Query"}, {"name": "API key"}]}}
+        rows = {"schema": [[], [{"name": "Object"}, {"name": "Query"}]],
+                "data": [[[], ["Course", "SELECT id FROM eds.course_config"]]]}
+        with patch.object(r, "Slack") as slack, patch.object(
+            r, "_review_table_api", side_effect=[schema, {"project_id": 9}, rows]
+        ) as table_api:
+            first = self.prepare()
+            self.assertTrue(first["ok"])
+            self.assertIn(self.QUESTION, first["review_prompt"])
+            schema_review = self.advance(first, {"answer": self.INITIAL, "score": 60, "grounded": True,
+                                                 "needs_data_table": True, "table_id": self.TABLE_ID})
+            self.assertIn("Query", schema_review["review_prompt"])
+            self.assertNotIn("API key", schema_review["review_prompt"])
+            invalid = self.advance(schema_review, {"query": {"select": ["API key"]}})
+            self.assertIn("must select named columns", invalid["review_prompt"])
+            self.assertEqual(table_api.call_count, 2)
+            query = {"select": ["Object", "Query"], "where": {"Object": {"$eq": "Course"}}, "limit": 5}
+            evidence = self.advance(schema_review, {"query": query})
+            table_api.assert_called_with(r.TABLE_QUERY_URL.format(self.TABLE_ID),
+                                         self.CONTEXT["workato_api_token"], query)
+            self.assertIn("eds.course_config", evidence["review_prompt"])
+            final_answer = "Course sync uses `eds.course_config`."
+            final = self.advance(evidence, {"answer": final_answer, "score": 95, "grounded": True})
+            self.assertFalse(final["continue_review"])
+            self.assertEqual(final["review_answer"], final_answer)
+            slack.assert_not_called()
+
+    def test_review_actions_stop_at_budget_and_preserve_refusals(self):
+        state = self.prepare()
+        answer = (
+            "<analysis>These are private review notes.</analysis>\n"
+            + self.INITIAL + "\n\nHere is the complete history of the investigation."
+        )
+        with patch.object(r, "_review_table_api", return_value={"data": []}):
+            for _ in range(3):
+                state = self.advance(state, {"answer": answer, "score": 75, "grounded": True,
+                                             "finding": self.INITIAL, "missing": "Source table unverified.",
+                                             "retry_prompt": "Internal next check"})
+        self.assertFalse(state["continue_review"])
+        self.assertEqual(state["review_score"], 75)
+        self.assertEqual(state["review_answer"], "I couldn’t verify the full answer. " + self.INITIAL
+                         + "\n\n[[NEEDS_HUMAN]]")
+        refusal = self.prepare("I can't help with that here. [[BLOCKED]]")
+        self.assertFalse(refusal["continue_review"])
+        self.assertIn("[[BLOCKED]]", refusal["review_answer"])
+
+    def test_resolves_named_table_by_catalog_and_uses_actual_column_names(self):
+        name = "Common Properties Data Table - PL"
+        catalog = {"data": [{"name": name, "id": self.TABLE_ID, "numeric_id": 62020, "project_id": 9},
+                            {"name": "Unrelated table", "id": "22222222-2222-4222-8222-222222222222",
+                             "numeric_id": 62021, "project_id": 99}]}
+        columns = [{"name": "Object"}, {"name": "Count Query"}, {"name": "Query"}, {"name": "API key"}]
+        schema = {"data": {"id": self.TABLE_ID, "name": name, "schema": columns}}
+        response_schema = [[], columns[:3]]
+        sample = {"schema": response_schema, "data": [[[], ["Sample object", None, "Sample SQL"]]]}
+        result = {"schema": response_schema, "data": [[[], [
+            "Course", None, "SELECT id FROM eds.course_config",
+        ]]]}
+        token = self.CONTEXT["workato_api_token"]
+        with patch.object(r, "_review_table_api", side_effect=[catalog, schema, sample, result]) as api:
+            first = self.prepare(self.INITIAL + "\n\n[[REVIEW_NEEDED]]", token)
+            self.assertIn(name, first["review_prompt"])
+            self.assertNotIn("Unrelated table", first["review_prompt"])
+            second = self.advance(first, {"answer": self.INITIAL, "score": 55, "grounded": True,
+                                          "needs_data_table": True, "table_name": name})
+            self.assertIn("Count Query", second["review_prompt"])
+            self.assertIn("sample_shape", second["review_prompt"])
+            self.assertNotIn("Sample SQL", second["review_prompt"])
+            self.assertNotIn("API key", second["review_prompt"])
+            self.assertEqual(api.call_args_list[1].args, (r.REVIEW_TABLE_SCHEMA_URL.format(self.TABLE_ID), token))
+            self.assertNotIn("62020", first["review_prompt"])
+            self.assertEqual(api.call_args_list[2].args[2]["limit"], 1)
+            query = {"select": ["Object", "Count Query", "Query"], "where": {"Object": {"$eq": "Course"}}}
+            evidence = self.advance(second, {"query": query})
+            self.assertIn("eds.course_config", evidence["review_prompt"])
+            final = self.advance(evidence, {"answer": "Course uses `eds.course_config`.\n\n"
+                                                     "I inspected the recipe, then ran several checks.",
+                                           "score": 95, "grounded": True})
+            self.assertEqual(final["review_answer"], "Course uses `eds.course_config`.")
+            self.assertFalse(final["continue_review"])
+
+    def test_numeric_table_reference_resolves_to_uuid_before_schema_lookup(self):
+        entry = {"id": self.TABLE_ID, "numeric_id": 62020, "name": "Course Config", "project_id": 9,
+                 "schema": [{"name": "Object"}]}
+        review = {"needs_data_table": True, "table_id": 62020}
+        with patch.object(r, "_review_table_api", side_effect=[{"data": [entry]}, {"data": entry}]) as api:
+            resolved = self.advance(self.prepare(), review)
+        self.assertIn("table_schema", resolved["review_prompt"])
+        self.assertEqual(api.call_args_list[1].args[0], r.REVIEW_TABLE_SCHEMA_URL.format(self.TABLE_ID))
+        with patch.object(r, "_review_table_api", return_value={"data": []}) as api:
+            unresolved = self.advance(self.prepare(), review)
+        self.assertIn("did not resolve to a UUID", unresolved["review_prompt"])
+        self.assertTrue(api.call_args.args[0].startswith(r.REVIEW_TABLES_URL + "?"))
+        api.assert_called_once()
+
+    def test_linked_cross_project_table_uses_only_verified_recipe_filters(self):
+        table_ref = {"id": self.TABLE_ID, "numeric_id": 62020, "name": "Shared Config", "project_id": 99}
+        column = {"name": "Key", "field_id": "key_field"}
+        schema = {"data": dict(table_ref, schema=[column, {"name": "Query", "field_id": "query_field"}])}
+        step = {"provider": "workato_db_table", "name": "get_records",
+                "input": {"table_id": "62020",
+                          "filters": [{"field_id": "key_field", "op_default": "eq", "value_default": "Course"}]}}
+        task = '<genie_context>\nrecipes: [{"id":123,"name":"Course Sync"}]\n</genie_context>\n\n<question>\n'
+        inputs = dict(self.CONTEXT, task_instructions=task, action="review_prepare",
+                      genie_response="The mapping is in SQL stored in `Shared Config`.\n[[NEEDS_HUMAN]]")
+        catalog = {"data": [table_ref]}
+        record = {"schema": [[], [{"name": "Query"}]], "data": [[[], ["SELECT id FROM eds.course"]]]}
+        recipe = {"project_id": 9, "code": json.dumps({"block": [step]})}
+        with patch.object(r, "_review_table_api", side_effect=[catalog, recipe, schema, record]) as api:
+            prepared = r.main(inputs)
+            self.assertIn("table_schema", prepared["review_prompt"])
+            self.assertNotIn("scope_filters", prepared["review_prompt"])
+            evidence = self.advance(prepared, {"query": {"select": ["Query"], "where": {}, "limit": 10}})
+            self.assertIn("eds.course", evidence["review_prompt"])
+            self.assertEqual(api.call_args.args[2]["where"], {"Key": {"$eq": "Course"}})
+        with patch.object(r, "_review_table_api", side_effect=[catalog, dict(recipe, project_id=99)]) as api:
+            denied = r.main(inputs)
+            self.assertEqual(json.loads(denied["review_state_json"])["stage"], "assess")
+            self.assertNotIn("table_schema", denied["review_prompt"])
+            self.assertEqual(api.call_count, 2)
+
+    def test_reviewed_mapping_keeps_the_rows_after_the_intro(self):
+        header = "| Source | Salesforce object |\n|---|---|\n"
+        mapping = header + "\n".join("| `eds.source_{0}_{1}` | `Target_{0}__c` |".format(i, "x" * 56)
+                                    for i in range(8))
+        review = self.advance(self.prepare(), {"answer": "The verified mappings are below.\n\n" + mapping
+                                               + "\n\nI ran several checks.", "score": 95, "grounded": True})
+        self.assertFalse(review["continue_review"])
+        self.assertIn(mapping, review["review_answer"])
+        self.assertNotIn("I ran several checks", review["review_answer"])
+
+    def test_source_mapping_resolves_named_recipe_filters_without_genie_naming_table(self):
+        table_ref = {"id": self.TABLE_ID, "numeric_id": 62020, "name": "Shared Config", "project_id": 99}
+        columns = [{"name": name, "field_id": name} for name in ("Key", "Object", "Query", "Count Query")]
+        schema = {"data": dict(table_ref, schema=columns)}
+        step = {"provider": "workato_db_table", "name": "get_records",
+                "input": {"table_id": "62020",
+                          "filters": [{"field_id": "Key", "op_default": "eq", "value_default": "Course"}]}}
+        recipe = {"project_id": 9, "code": json.dumps({"block": [step]})}
+        sql = "SELECT * FROM prod.eds.course AS c WHERE c.name = 'text from a field';"
+        count = "SELECT count(*) FROM `prod`.`eds`.`course`"
+        rows = {"schema": [[], columns[1:]], "data": [[[], ["Course__c", sql, count]]]}
+        task = '<genie_context>\nrecipes: [{"id":123,"name":"Course Sync"}]\n</genie_context>\n\n<question>\n'
+        input = dict(self.CONTEXT, task_instructions=task, action="review_prepare",
+                     question="Which EDS tables sync to Salesforce, and what are the Salesforce object names?",
+                     genie_response="The mappings are in stored SQL.\n[[NEEDS_HUMAN]]")
+        with patch.object(r, "_review_table_api", side_effect=[recipe, {"data": [table_ref]}, schema, rows]) as api:
+            resolved = r.main(input)
+        self.assertFalse(resolved["continue_review"])
+        self.assertIn("| `prod.eds.course` | `Course__c` |", resolved["review_answer"])
+        self.assertEqual(api.call_args.args[2]["where"], {"Key": {"$eq": "Course"}})
+
+    def test_complex_sql_does_not_yield_a_one_source_mapping(self):
+        for sql in ("SELECT * FROM prod.eds.course c, prod.eds.program p",
+                    "SELECT * FROM prod.eds.course JOIN prod.eds.program ON 1=1",
+                    "SELECT * FROM prod.eds.course; SELECT * FROM prod.eds.program"):
+            self.assertEqual(r._single_stored_source(sql), "")
 
 
 if __name__ == "__main__":

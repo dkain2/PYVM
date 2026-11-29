@@ -22,7 +22,7 @@ THE STEPS (each one is a Slack message in the setup thread)
                  The same loop finds each project's owner (see project_owner)
                  and stores {name, mention} on the project, so the genie is
                  handed who to tag with every question and needs no skill
-    3. details   genie name, keyword, channel, and what the genie should do
+    3. details   genie name, keyword, Slack channels, and what the genie should do
                                                          -> Next
     4. kb        attach a knowledge base? A name, a description and when the
                  genie should use it (the two texts are saved together as
@@ -62,10 +62,9 @@ THE STEPS (each one is a Slack message in the setup thread)
                  and then the genie itself
                  through the Workato API (a genie is created stopped, and AIRO
                  MCP has no tool to start one). It also makes sure the Slack app
-                 is in the genie's channel: the responder only sees a channel's
-                 messages while the app is a member, so a genie in a new channel
-                 answers with no change to any recipe. (An app joins public
-                 channels itself; a private one has to invite it.)
+                 is in each selected channel. The first is the primary channel and
+                 the others link to the same genie. An app joins public channels
+                 itself; a private one has to invite it.
 MANAGING SKILLS LATER (the manage card)
     Add skills      copies the genie's row into a run row (key draft:add<timestamp>) and
                     starts the same Integra loop on it in mode add_skills: plan only what the
@@ -888,16 +887,16 @@ class Slack(object):
             return ""
         info, info_code = self._try("conversations.info", {"channel": channel})
         if not info:
-            # Can't tell (no channels:read / groups:read, or a private channel the app
-            # can't see). Don't claim the app is missing: it usually is a member, and a
-            # false warning on every Confirm is worse than a silent one.
-            self.errors.append("slack.conversations.info: {} (membership not checked)".format(info_code))
+            if info_code == "channel_not_found":
+                return "the Slack app cannot see this channel"
+            # Without scope or a working API response, membership is unknown.
+            self.errors.append("slack.conversations.info for {}: {} (membership not checked)".format(channel, info_code))
             return ""
         found = info.get("channel") or {}
-        if found.get("is_member") or found.get("is_private"):
-            return ""                   # Slack only shows a private channel to its members
         if found.get("is_archived"):
             return "the channel is archived"
+        if found.get("is_member") or found.get("is_private"):
+            return ""                   # Slack only shows a private channel to its members
         joined, code = self._try("conversations.join", {"channel": channel})
         if joined:
             return ""
@@ -1165,7 +1164,8 @@ def skill_mode_block(selected):
     options = [{"text": {"type": "plain_text", "text": label},
                 "description": {"type": "plain_text", "text": about}, "value": value}
                for value, label, about in SKILL_MODES]
-    initial = next((o for o in options if o["value"] == selected), options[0])
+    mode = skill_mode({"skill_mode": selected}, default=SKILLS_NONE)
+    initial = next(option for option in options if option["value"] == mode)
     return {"type": "input", "block_id": "gc_skill_mode",
             "label": {"type": "plain_text", "text": "Which skills should Integra create?"},
             "element": {"type": "radio_buttons", "action_id": "gc_skill_mode_select",
@@ -1173,11 +1173,13 @@ def skill_mode_block(selected):
 
 
 def details_blocks(key, values, error=""):
-    channel = {"type": "conversations_select", "action_id": "gc_channel_select",
-               "placeholder": {"type": "plain_text", "text": "Pick a channel"},
+    channel = {"type": "multi_conversations_select", "action_id": "gc_channel_select",
+               "placeholder": {"type": "plain_text", "text": "Pick Slack channels"},
                "filter": {"include": ["public", "private"], "exclude_bot_users": True}}
-    if values.get("channel"):
-        channel["initial_conversation"] = values["channel"]
+    channels = values.get("channels", [values.get("channel")])
+    initial = channel_ids(channels)
+    if initial:
+        channel["initial_conversations"] = initial
     # An input block, like the text fields: full width. As a section accessory
     # the picker is squeezed into a narrow column and the name is cut off.
     return [
@@ -1188,7 +1190,9 @@ def details_blocks(key, values, error=""):
         _text_input("gc_keyword", "Trigger keyword", "one word, e.g. SFNS",
                     values.get("invoke_keyword")),
         {"type": "input", "block_id": "gc_channel",
-         "label": {"type": "plain_text", "text": "Channel"}, "element": channel},
+         "label": {"type": "plain_text", "text": "Slack channels"},
+         "hint": {"type": "plain_text", "text": "The first selected channel becomes the primary channel."},
+         "element": channel},
         _text_input("gc_purpose", "What should this genie do?",
                     "Who it helps, which records it looks up, and what questions it answers",
                     values.get("genie_purpose"), multiline=True),
@@ -1628,6 +1632,19 @@ def _mention(row):
     return "<@{}> ".format(creator) if creator else ""
 
 
+def confirm_channel_field(row):
+    channels = setup_channels(row)
+    label = "Channels ({})".format(len(channels)) if len(channels) > 1 else "Channel"
+    return {"type": "mrkdwn", "text": "*{}*\n{}".format(label, channel_mentions(channels) or "_none_")}
+
+
+def confirm_hint(row):
+    kb = integra_state(row).get("kb") or {}
+    destination = "the selected channels" if len(setup_channels(row)) > 1 else "the channel"
+    return "Confirm {}starts the genie and its skill recipes, adds this app to {} and switches it on there.".format(
+        "attaches the knowledge base, " if kb.get("id") else "", destination)
+
+
 def confirm_message(key, row):
     """(blocks, attachments). The summary goes in a coloured attachment, split
     into small blocks: Slack folds one long section behind "Show more", so no
@@ -1640,7 +1657,7 @@ def confirm_message(key, row):
                                                                  row.get("genie_name"))
              if handle else "*Genie*\n{}".format(row.get("genie_name"))},
             {"type": "mrkdwn", "text": "*Keyword*\n`{}`".format(row.get("invoke_keyword"))},
-            {"type": "mrkdwn", "text": "*Channel*\n<#{}>".format(row.get("channel"))},
+            confirm_channel_field(row),
             {"type": "mrkdwn", "text": "*Persona*\n{}".format(persona)},
         ]},
     ]
@@ -1669,10 +1686,7 @@ def confirm_message(key, row):
                                ":x: {} ({})".format(_text(e.get("name"), 60),
                                                     _text(e.get("reason") or "", 100))
                                for e in failed))}})
-    summary.append({"type": "context", "elements": [{"type": "mrkdwn", "text":
-                    "Confirm {}starts the genie and its skill recipes, adds this app to the "
-                    "channel and switches it on there.".format(
-                        "attaches the knowledge base, " if kb.get("id") else "")}]})
+    summary.append({"type": "context", "elements": [{"type": "mrkdwn", "text": confirm_hint(row)}]})
 
     blocks = [
         # The mention is what notifies the creator: Integra can take minutes,
@@ -1780,7 +1794,6 @@ def confirm_message_table(key, row):
     block can't go in an attachment, so everything is in the message and attachments is None."""
     persona = PERSONA_BY_KEY.get(row.get("persona"), {}).get("label", row.get("persona"))
     handle = row.get("id") or ""
-    kb = integra_state(row).get("kb") or {}
     blocks = [
         # The mention is what notifies the creator: Integra can take minutes,
         # and editing a message never notifies anyone, only a new post does.
@@ -1792,14 +1805,11 @@ def confirm_message_table(key, row):
                                                                  row.get("genie_name"))
              if handle else "*Genie*\n{}".format(row.get("genie_name"))},
             {"type": "mrkdwn", "text": "*Keyword*\n`{}`".format(row.get("invoke_keyword"))},
-            {"type": "mrkdwn", "text": "*Channel*\n<#{}>".format(row.get("channel"))},
+            confirm_channel_field(row),
             {"type": "mrkdwn", "text": "*Persona*\n{}".format(persona)},
         ]},
         summary_table(row),
-        {"type": "context", "elements": [{"type": "mrkdwn", "text":
-         "Confirm {}starts the genie and its skill recipes, adds this app to the "
-         "channel and switches it on there.".format(
-             "attaches the knowledge base, " if kb.get("id") else "")}]},
+        {"type": "context", "elements": [{"type": "mrkdwn", "text": confirm_hint(row)}]},
         _progress("confirm"),
         {"type": "actions", "elements": [
             _submit(ACTION_CONFIRM, key, "Confirm"),
@@ -1965,6 +1975,10 @@ def doc_state(doc):
 def manage_blocks(key, row, docs, note=""):
     """The manage card: what the genie is, what its knowledge base holds and when it was last
     synced, with the things a person can do."""
+    def heading(label, level):
+        return {"type": "header", "level": level,
+                "text": {"type": "plain_text", "text": _text(label, 150)}}
+
     def button(action, label, emoji, style=None):
         element = {"type": "button", "action_id": action, "value": key,
                    "text": {"type": "plain_text", "text": ":{}: {}".format(emoji, label), "emoji": True},
@@ -2017,15 +2031,24 @@ def manage_blocks(key, row, docs, note=""):
         lifecycle_actions = [button(ACTION_RESUME, "Resume genie", "green-triangle") if paused else
                              button(ACTION_PAUSE, "Pause genie", "pause_button"),
                              button(ACTION_DELETE, "Delete genie", "blob-trash", "danger")]
-    blocks = [
-        {"type": "section", "text": {"type": "mrkdwn", "text":
-         "*Manage {}*  ·  keyword `{}`  ·  primary channel <#{}>{}".format(
-             genie_link(row), row.get("invoke_keyword"), row.get("channel"),
-             "  ·  :double_vertical_bar: *paused*" if paused else "")}},
-        {"type": "section", "text": {"type": "mrkdwn", "text":
-         "*Description*\n{}\n*Projects ({})*\n{}\n*Skills ({})*\n{}\n*Knowledge base*\n{}".format(
-             purpose or "_none_", len(projects), project_links(projects), len(skills), _names(skills, 8), kb_line)}},
-    ]
+    blocks = [heading(row.get("genie_name") or "Genie", 1)]
+    details = []
+    if row.get("invoke_keyword"):
+        details.append("Keyword `{}`".format(row["invoke_keyword"]))
+    if row.get("channel"):
+        details.append("Primary channel <#{}>".format(row["channel"]))
+    if paused:
+        details.append(":double_vertical_bar: *paused*")
+    if row.get("id"):
+        details.append(_link(GENIE_URL.format(row["id"]), "Open in Workato"))
+    if details:
+        blocks.append({"type": "context", "elements": [{"type": "mrkdwn", "text": "  ·  ".join(details)}]})
+    for label, body in (("Description", purpose or "_none_"),
+                        ("Projects ({})".format(len(projects)), project_links(projects)),
+                        ("Skills ({})".format(len(skills)), _names(skills, 8)),
+                        ("Knowledge Base", kb_line)):
+        blocks.append(heading(label, 2))
+        blocks.extend(done_blocks(body))
     if note:
         blocks.append({"type": "context", "elements": [{"type": "mrkdwn", "text": note}]})
     # Slack collapses long rows behind a "+ more" button. Give each group its own row.
@@ -2631,16 +2654,33 @@ def integra_state(row):
     return state if isinstance(state, dict) else {}
 
 
+def channel_ids(values):
+    if not isinstance(values, (list, tuple)):
+        return []
+    return list(dict.fromkeys(channel for channel in values
+                              if isinstance(channel, str) and re.fullmatch(r"[CG][A-Z0-9]+", channel)))
+
+
+def setup_channels(row):
+    """The draft's primary channel followed by its additional destinations."""
+    return channel_ids([row.get("channel")] + channel_ids(integra_state(row).get("additional_channels")))
+
+
+def channel_mentions(channels):
+    shown = ", ".join("<#{}>".format(channel) for channel in channels[:SUMMARY_LIST_MAX])
+    extra = len(channels) - SUMMARY_LIST_MAX
+    return shown + (" and {} more".format(extra) if extra > 0 else "")
+
+
 def clear_integra_retry(state):
     for key in ("retry_count", "retry_error", "retry_create", "resume_genie_id"):
         state.pop(key, None)
 
 
-def skill_mode(state):
-    """What the person asked for on the details step: every planned skill, pick from a list,
-    or none at all."""
+def skill_mode(state, default=SKILLS_ALL):
+    """Read the selected mode. Older builds without a saved mode default to all skills."""
     mode = state.get("skill_mode")
-    return mode if mode in (SKILLS_PICK, SKILLS_NONE) else SKILLS_ALL
+    return mode if mode in (SKILLS_ALL, SKILLS_PICK, SKILLS_NONE) else default
 
 
 def wanted(state):
@@ -2746,6 +2786,14 @@ def channel_genies(table, channel, include_paused, keyword=""):
         genies.extend(row for row in parents if (row.get("id"), row.get("invoke_keyword")) in links
                       and row.get("record_key") not in local_keys)
     return sorted(genies, key=lambda row: row.get("status") != STATUS_ACTIVE), error
+
+
+def channel_with_keyword(table, channels, keyword):
+    for channel in channels:
+        genies, error = channel_genies(table, channel, include_paused=True, keyword=keyword)
+        if genies or error:
+            return channel, error
+    return "", None
 
 
 def handle_start(ctx):
@@ -2923,8 +2971,9 @@ def handle_projects(ctx):
 
     ctx.save(row, dict(project_fields(ctx, chosen), status=STATUS_PROJECTS))
 
-    ctx.post("Name it and pick a channel",
-             details_blocks(ctx.key, {"channel": row.get("channel")}))
+    ctx.post("Name it and pick channels", details_blocks(ctx.key, {
+        "channels": setup_channels(row), "skill_mode": integra_state(row).get("skill_mode"),
+    }))
     ctx.done(":white_check_mark: *Projects:* {}\n{} recipes · {} lookup tables · "
              "{} data tables".format(project_links(chosen, len(chosen)),
                                      ctx.counts["recipes"], ctx.counts["lookup_tables"],
@@ -2949,7 +2998,7 @@ LIVE_STATUSES = (STATUS_ACTIVE, STATUS_DETAILS, STATUS_KB, STATUS_KB_ATTACHING, 
                  STATUS_BUILT, STATUS_BUILD_FAILED)     # a genie that exists or is being built
 
 
-def duplicate_errors(ctx, row, name, keyword, channel):
+def duplicate_errors(ctx, row, name, keyword, channels):
     """Why this name or keyword can't be used: another genie already has it, in any channel.
     Cancelled and unfinished (not yet named) setups don't count, nor does this setup itself."""
     rows, error = ctx.table.search({"record_type": {"$eq": RECORD_TYPE}}, 500)
@@ -2967,16 +3016,18 @@ def duplicate_errors(ctx, row, name, keyword, channel):
             keyword_error = ("`{}` is already the keyword of *{}* in {}. Pick another keyword."
                              .format(keyword, other.get("genie_name") or "another genie", where))
     if not keyword_error:
-        genies, error = channel_genies(ctx.table, channel, include_paused=True, keyword=keyword)
+        channel, error = channel_with_keyword(ctx.table, channels, keyword)
         if error:
             ctx.warnings.append(error)
-        if genies:
+        elif channel:
             keyword_error = "`{}` is already used by a genie in <#{}>. Pick another keyword.".format(keyword, channel)
     return [e for e in (name_error, keyword_error) if e]
 
 
 def handle_details(ctx):
     row = ctx.load(ctx.click["key"])
+    if row.get("status") == STATUS_BUILT:
+        raise StepError("The genie is ready to confirm. Use its Confirm card to finish setup.")
     step = already_running(ctx, row)
     if step:
         return step
@@ -2984,32 +3035,37 @@ def handle_details(ctx):
     raw_name = _state(state, "gc_name", "gc_name_input").get("value")
     raw_keyword = _state(state, "gc_keyword", "gc_keyword_input").get("value")
     raw_purpose = _state(state, "gc_purpose", "gc_purpose_input").get("value")
-    channel = (_state(state, "gc_channel", "gc_channel_select").get("selected_conversation")
-               or row.get("channel") or "")
-    mode = (_state(state, "gc_skill_mode", "gc_skill_mode_select").get("selected_option") or {}
-            ).get("value") or skill_mode(integra_state(row))
-    entered = {"genie_name": raw_name, "invoke_keyword": raw_keyword, "channel": channel,
+    selection = _state(state, "gc_channel", "gc_channel_select")
+    channels = setup_channels(row)
+    if "selected_conversations" in selection:
+        channels = channel_ids(selection["selected_conversations"])
+    elif selection.get("selected_conversation"):
+        channels = channel_ids([selection["selected_conversation"]])  # details cards posted before multi-select
+    outline = integra_state(row)
+    selected_mode = (_state(state, "gc_skill_mode", "gc_skill_mode_select").get("selected_option") or {}).get("value")
+    mode = skill_mode({"skill_mode": selected_mode or outline.get("skill_mode")}, default=SKILLS_NONE)
+    entered = {"genie_name": raw_name, "invoke_keyword": raw_keyword, "channels": channels,
                "genie_purpose": raw_purpose, "skill_mode": mode}
 
     name, name_error = check_name(raw_name)
     keyword, keyword_error = check_keyword(raw_keyword)
     purpose, purpose_error = check_purpose(raw_purpose)
     errors = [e for e in (name_error, keyword_error, purpose_error) if e]
-    if not channel:
-        errors.append("Pick a channel.")
+    if not channels:
+        errors.append("Pick at least one Slack channel.")
     if not errors:
-        errors.extend(duplicate_errors(ctx, row, name, keyword, channel))
+        errors.extend(duplicate_errors(ctx, row, name, keyword, channels))
     if errors:
         message = " ".join(errors)
         ctx.rerender(message, details_blocks(ctx.key, entered, message))
         return "details"
 
-    fields = {"genie_name": name, "invoke_keyword": keyword, "channel": channel,
+    fields = {"genie_name": name, "invoke_keyword": keyword, "channel": channels[0],
               "genie_purpose": purpose, "status": STATUS_DETAILS,
-              "forge_state": dict(integra_state(row), skill_mode=mode)}
+              "forge_state": dict(outline, skill_mode=mode, additional_channels=channels[1:])}
     ctx.save(row, fields)
     ctx.post("Attach a knowledge base?", kb_blocks(ctx.key, {}, docs=ctx.kb_docs()))
-    ctx.done(":white_check_mark: *{}* · keyword `{}` · <#{}>".format(name, keyword, channel))
+    ctx.done(":white_check_mark: *{}* · keyword `{}` · {}".format(name, keyword, channel_mentions(channels)))
     return "kb"
 
 
@@ -3279,6 +3335,15 @@ def handle_channels(ctx):
     return show_channel_picker(ctx, shareable_genie(ctx))
 
 
+def ensure_channel_link(ctx, row, channel):
+    key = "genie_channel:{}:{}".format(row["id"], channel)
+    if ctx.load(key, required=False) is None:
+        # The original row's status controls answering in every linked channel.
+        ctx.save(None, {"record_type": GENIE_CHANNEL_TYPE, "record_key": key,
+                        "id": row["id"], "channel": channel, "status": STATUS_ACTIVE,
+                        "invoke_keyword": row["invoke_keyword"], "created_at": now_iso()})
+
+
 def handle_channels_save(ctx):
     row = shareable_genie(ctx)
     picked = _state(ctx.click["state"], "gc_channel_picker", "gc_channel_pick").get("selected_option") or {}
@@ -3299,11 +3364,7 @@ def handle_channels_save(ctx):
     if genies:
         message = "`{}` is already used by another genie in <#{}>.".format(keyword, channel)
         return channel_message(ctx, message, done_blocks(message))
-    # The link stays active while the original genie's status controls answering.
-    ctx.save(None, {"record_type": GENIE_CHANNEL_TYPE,
-                    "record_key": "genie_channel:{}:{}".format(row["id"], channel),
-                    "id": row["id"], "channel": channel, "status": STATUS_ACTIVE,
-                    "invoke_keyword": keyword, "created_at": now_iso()})
+    ensure_channel_link(ctx, row, channel)
     try:
         ctx.audit(row, "genie linked to channel " + channel)
     except StepError as exc:
@@ -4097,31 +4158,46 @@ def post_confirm(ctx, text, row):
 
 def handle_confirm(ctx):
     row = ctx.load(ctx.click["key"])
-    final_key = "{}:{}".format(row.get("invoke_keyword"), row.get("channel"))
-    taken = ctx.load(final_key, required=False)
-    if not taken:
-        taken, error = channel_genies(ctx.table, row.get("channel"), include_paused=True,
-                                      keyword=row.get("invoke_keyword"))
+    channels = setup_channels(row)
+    keyword = row.get("invoke_keyword")
+    if row.get("status") != STATUS_BUILT or not row.get("id") or not channels or not keyword:
+        raise StepError("This genie is not ready to confirm.")
+    final_key = "{}:{}".format(keyword, channels[0])
+    if ctx.load(final_key, required=False):
+        conflict = channels[0]
+    else:
+        conflict, error = channel_with_keyword(ctx.table, channels, keyword)
         if error:
-            raise StepError(error)
-    if taken:
+            raise StepError("Could not check <#{}> for `{}`: {}".format(conflict, keyword, error))
+    if conflict:
         raise StepError("`{}` was taken in <#{}> while you were setting up. Type "
-                        "recipeconfig to start again with another keyword."
-                        .format(row.get("invoke_keyword"), row.get("channel")))
+                        "recipeconfig to start again with another keyword.".format(keyword, conflict))
+    # Stage links first. They resolve only once the primary row is active; a failed
+    # write leaves the draft confirmable and the next click reuses the saved links.
+    for channel in channels[1:]:
+        ensure_channel_link(ctx, row, channel)
+
     # Skills are recipes: a stopped one fails every call. Start them first.
     started, failed = ctx.start_recipes(_load_list(row.get("skills")))
     ctx.result["recipes_started"] = started
     # ...the knowledge base, if one was made, onto the genie before it starts...
-    kb = integra_state(row).get("kb") or {}
+    state = dict(integra_state(row))
+    kb = state.get("kb") or {}
     kb_error = ctx.attach_kb(row.get("id"), kb) if kb.get("id") else ""
     ctx.result.update({"kb_id": kb.get("id", ""), "kb_name": kb.get("name", "")})
     # ...then the genie. Not starting it must not lose the setup: say so and carry on.
     genie_error = ctx.start_genie(row.get("id"))
-    # ...and the app into the genie's channel, so its messages reach the responder.
-    member_error = ctx.slack.join(row.get("channel"))
+    # ...and the app into each selected channel, so its messages reach the responder.
+    member_errors = []
+    for channel in channels:
+        error = ctx.slack.join(channel)
+        if error:
+            member_errors.append((channel, error))
+            ctx.warnings.append("Slack channel {}: {}".format(channel, error))
     persona = PERSONA_BY_KEY.get(row.get("persona")) or {}
+    state.pop("additional_channels", None)
     ctx.save(row, {"record_key": final_key, "status": STATUS_ACTIVE,
-                   "system_prompt": persona.get("instructions", "")})
+                   "system_prompt": persona.get("instructions", ""), "forge_state": state})
     ctx.result["record_key"] = final_key
     note = ""
     if failed:
@@ -4136,22 +4212,24 @@ def handle_confirm(ctx):
                                                   GENIE_URL.format(row.get("id"))))
     elif kb.get("id"):
         note += "\n:books: Knowledge base {} is attached.".format(kb_link(kb))
-    if member_error:
+    if member_errors:
         bot = ctx.slack.bot_user_id()
-        note += ("\n:warning: I'm not in <#{}> yet, so I can't see questions there: {}. Invite {} "
-                 "to that channel (type `/invite` there and pick it), then ask `{}`.".format(
-                     row.get("channel"), member_error, "<@{}>".format(bot) if bot else "this app",
-                     row.get("invoke_keyword")))
+        issues = ["• <#{}> — {}".format(channel, _text(error, 120))
+                  for channel, error in member_errors[:SUMMARY_LIST_MAX]]
+        if len(member_errors) > SUMMARY_LIST_MAX:
+            issues.append("… and {} more".format(len(member_errors) - SUMMARY_LIST_MAX))
+        note += ("\n:warning: The Slack app couldn't join these channels:\n{}\n"
+                 "For a private channel, use `/invite` to add {}.".format(
+                     "\n".join(issues), "<@{}>".format(bot) if bot else "this app"))
+    destinations = channel_mentions(channels)
     if genie_error:
         ctx.done(":warning: *{}* is set up, but its genie isn't running: {}\nOpen <{}|the genie> "
                  "and click Start (the API client's role needs the Genies Start/Stop privilege), "
-                 "then type `{}` in <#{}>.{}".format(
-                     genie_link(row), genie_error, GENIE_URL.format(row.get("id")),
-                     row.get("invoke_keyword"), row.get("channel"), note))
+                 "then type `{}` in {}.{}".format(
+                     genie_link(row), genie_error, GENIE_URL.format(row.get("id")), keyword, destinations, note))
         return "active"
-    ctx.done(":tada: *{}* is live. Type `{}` in <#{}> to ask it anything about {}.{}"
-             .format(genie_link(row), row.get("invoke_keyword"), row.get("channel"),
-                     project_links(row.get("workato_projects")), note))
+    ctx.done(":tada: *{}* is live. Type `{}` in {} to ask it anything about {}.{}"
+             .format(genie_link(row), keyword, destinations, project_links(row.get("workato_projects")), note))
     return "active"
 
 
@@ -4598,7 +4676,7 @@ class Context(object):
         state.pop("retry_error", None)
         if not fresh and state["job"] == JOB_GENIE and not state.get("add_to"):
             state["retry_create"] = True
-        for kept in ("kb", "skill_mode", "add_to", "existing"):
+        for kept in ("kb", "skill_mode", "additional_channels", "add_to", "existing"):
             if previous.get(kept):      # set before Integra starts; a fresh start keeps them
                 state[kept] = previous[kept]
         if (skill_mode(state) == SKILLS_NONE and not state.get("add_to")

@@ -503,21 +503,84 @@
   },
   {
     "control_type": "select",
+    "label": "AI (on / off)",
+    "name": "ai",
+    "type": "string",
+    "optional": true,
+    "pick_list": [
+      [
+        "On (default)",
+        "on"
+      ],
+      [
+        "Off",
+        "off"
+      ]
+    ],
+    "hint": "Blank = on: Azure OpenAI writes the explanation and decides whether a re-run would help (needs the Azure key). Off = no AI at all: Azure is never called, the email has no AI text (the built-in playbook explains the error), and with Retry decision by = Azure only nothing is retried automatically. Rules only still retries temporary errors without AI.",
+    "toggle_hint": "Select from list",
+    "toggle_field": {
+      "control_type": "text",
+      "label": "AI (on / off)",
+      "name": "ai",
+      "type": "string",
+      "optional": true,
+      "toggle_hint": "Use custom value"
+    }
+  },
+  {
+    "control_type": "select",
     "label": "Look",
     "name": "look",
     "type": "string",
     "optional": true,
     "pick_list": [
       [
-        "New look (default)",
+        "New (default)",
         "new"
+      ],
+      [
+        "Calm (one quiet column)",
+        "calm"
       ],
       [
         "Old look (current email)",
         "old"
       ]
     ],
-    "hint": "Blank = new look. Old = current_email.html + moustache table."
+    "hint": "Blank = new: the main error first as the title, the recipe name in grey under it, then error details, failed records, the pills (At a glance), what happened, history and buttons; set its header with Header layout and its colours with Palette. calm = one quiet column with the failure headline, counts and the job button first. old = current_email.html + moustache table."
+  },
+  {
+    "control_type": "text",
+    "label": "Integration name",
+    "name": "integration_name",
+    "type": "string",
+    "optional": true,
+    "hint": "Optional short name people know the integration by, e.g. Customer Pulse sync. Calm look: used in the headline when there are no record counts. Also per recipe in config_json recipes (see Owner)."
+  },
+  {
+    "control_type": "text",
+    "label": "Owner",
+    "name": "owner",
+    "type": "string",
+    "optional": true,
+    "hint": "Optional team or person who responds to this alert. Shown next to the counts in the calm look; left out when blank (the email never guesses an owner). Per recipe: config_json {\"recipes\": {\"72781561\": {\"name\": \"Customer Pulse sync\", \"owner\": \"IT Integration Solutions\", \"respond_within\": \"1 business day\", \"impact\": \"...\"}}}, keyed by recipe id or recipe name. These inputs win over it."
+  },
+  {
+    "control_type": "text",
+    "label": "Respond within",
+    "name": "respond_within",
+    "type": "string",
+    "optional": true,
+    "hint": "Optional response expectation shown after the owner, e.g. 1 business day."
+  },
+  {
+    "control_type": "text",
+    "label": "Business impact",
+    "name": "business_impact",
+    "type": "string",
+    "optional": true,
+    "hint": "Optional one sentence on what the failure blocks for the business, e.g. Renewal dashboards miss these contracts until fixed. Calm look: shown as Impact next to the counts; left out when blank."
   },
   {
     "control_type": "select",
@@ -527,15 +590,46 @@
     "optional": true,
     "pick_list": [
       [
-        "New (default)",
-        "new"
+        "Error first (default)",
+        "error"
+      ],
+      [
+        "Pills first (2.0 header)",
+        "pills"
       ],
       [
         "Classic (previous header)",
         "classic"
       ]
     ],
-    "hint": "Blank = new: Coursera + team logo, then one row of pills (priority, retry verdict, category, repeats, records, time), then the recipe name. Classic = the previous header: plain-text priority line, pills under the headline, one logo. Only used when Look = new."
+    "hint": "Blank = error: the main error is the title of the email, a size larger, with its error codes above it and the recipe name under it in grey; the pills (priority, retry, kind of error, repeats, records, time) come later in the 'At a glance' section, after the error and the failed records. pills (or new) = the 2.0 header: logos, the row of pills, then the recipe name as the title. classic = plain-text priority line, pills under the headline, one logo. Only used when Look = new."
+  },
+  {
+    "control_type": "select",
+    "label": "Palette",
+    "name": "palette",
+    "type": "string",
+    "optional": true,
+    "pick_list": [
+      [
+        "Blue (default)",
+        "blue"
+      ],
+      [
+        "Severity colours (2.0)",
+        "severity"
+      ]
+    ],
+    "hint": "Blank = blue: the new look in Coursera blue, light blue and grey only (red, orange and yellow become blue, green becomes grey; every status is still written in words). severity = the 2.0 colours: red, orange or yellow by priority, green for success. Only used when Look = new.",
+    "toggle_hint": "Select from list",
+    "toggle_field": {
+      "control_type": "text",
+      "label": "Palette",
+      "name": "palette",
+      "type": "string",
+      "optional": true,
+      "toggle_hint": "Use custom value"
+    }
   },
   {
     "control_type": "select",
@@ -553,7 +647,7 @@
         "no"
       ]
     ],
-    "hint": "Blank = yes. A red strip with a cross and 'Error alert' at the very top of the email, so it reads as an error at a glance. No = leave it out.",
+    "hint": "Blank = yes. A red strip with a cross and 'Error alert' at the very top of the email, so it reads as an error at a glance. No = leave it out. Not used by the calm look.",
     "toggle_hint": "Select from list",
     "toggle_field": {
       "control_type": "text",
@@ -580,7 +674,7 @@
         "no"
       ]
     ],
-    "hint": "Blank = yes. Built into the email (no w3.css needed): cards lift with a soft shadow, table rows tint with a blue bar, pills, buttons, chart bars and job squares react under the mouse. They show wherever the mail client allows hover styles; on phones there is no hover, so nothing changes there. No = leave the effects out.",
+    "hint": "Blank = yes. Built into the email (no w3.css needed): cards lift with a soft shadow, table rows tint with a blue bar, pills, buttons, chart bars and job squares react under the mouse. They show wherever the mail client allows hover styles; on phones there is no hover, so nothing changes there. No = leave the effects out. Not used by the calm look (it has no hover effects).",
     "toggle_hint": "Select from list",
     "toggle_field": {
       "control_type": "text",
@@ -619,7 +713,7 @@
         "full"
       ]
     ],
-    "hint": "Blank = standard. How much the email shows. brief: hero,error,records,actions; standard: hero,error,records,story,signals,history,actions; full: hero,error,records,flow,kpis,story,signals,history,job,details,actions. Map it from priority in the recipe, e.g. Critical = full, Medium = brief. Then add or remove sections with the inputs below."
+    "hint": "Blank = standard. How much the email shows. brief: hero,error,records,actions; standard: hero,error,records,story,signals,history,actions; full: hero,error,records,flow,kpis,story,signals,history,job,details,actions. Map it from priority in the recipe, e.g. Critical = full, Medium = brief. Then add or remove sections with the inputs below. Used by the new look; the calm look always has the same parts (hide them with Hide sections)."
   },
   {
     "control_type": "text",
@@ -635,7 +729,7 @@
     "name": "sections",
     "type": "string",
     "optional": true,
-    "hint": "Optional. Replaces the whole list (ignores Detail level): comma-separated, in the order you want. Names: hero = header: priority, recipe name, one-line headline, pills, greeting; error = the error message (facts such as Total Records are laid out as a small table); records = the failed records table, with error-code counts; flow = Source > Workato step > Target, with the failing hop marked; kpis = thin number tiles under it: records processed, failed, success rate, retries, runs with errors, retry success; story = what happened: in plain words, under the hood, likely cause, next steps; signals = things worth knowing: reprocessable?, retry result, recipe changed recently, same error elsewhere; history = failure history of this recipe: trend, 30-day chart, recent similar failures, most common errors; job = Workato job and recipe: status, duration, slowest step, recipe state, last jobs; details = technical details: failure, Workato ids (links), systems, handling; actions = buttons: view job, open recipe, error file, runbook, error log. Also accepted: buttons = actions, links = actions, technical = details, tech = details, message = error, pipeline = flow, header = hero, trend = history, workato = job, tiles = kpis, table = records, rows = records, insights = signals, summary = story, explanation = story."
+    "hint": "Optional. Replaces the whole list (ignores Detail level): comma-separated, in the order you want. Names: hero = header: priority, recipe name, one-line headline, pills, greeting; error = the error message (facts such as Total Records are laid out as a small table); records = the failed records table, with error-code counts; status = at a glance: the pills (priority, retry, kind of error, repeats, records, time); only with header layout error; flow = Source > Workato step > Target, with the failing hop marked; kpis = thin number tiles under it: records processed, failed, success rate, retries, runs with errors, retry success; story = what happened: in plain words, under the hood, likely cause, next steps; signals = things worth knowing: reprocessable?, retry result, recipe changed recently, same error elsewhere; history = failure history of this recipe: trend, 30-day chart, recent similar failures, most common errors; job = Workato job and recipe: status, duration, slowest step, recipe state, last jobs; details = technical details: failure, Workato ids (links), systems, handling; actions = buttons: view job, open recipe, error file, runbook, error log. Also accepted: pills = status, glance = status, buttons = actions, links = actions, technical = details, tech = details, message = error, pipeline = flow, header = hero, trend = history, workato = job, tiles = kpis, table = records, rows = records, insights = signals, summary = story, explanation = story. Used by the new look only."
   },
   {
     "control_type": "text",
@@ -643,7 +737,7 @@
     "name": "show_sections",
     "type": "string",
     "optional": true,
-    "hint": "Comma-separated sections to ADD to the Detail level, e.g. kpis,details. Names: hero = header: priority, recipe name, one-line headline, pills, greeting; error = the error message (facts such as Total Records are laid out as a small table); records = the failed records table, with error-code counts; flow = Source > Workato step > Target, with the failing hop marked; kpis = thin number tiles under it: records processed, failed, success rate, retries, runs with errors, retry success; story = what happened: in plain words, under the hood, likely cause, next steps; signals = things worth knowing: reprocessable?, retry result, recipe changed recently, same error elsewhere; history = failure history of this recipe: trend, 30-day chart, recent similar failures, most common errors; job = Workato job and recipe: status, duration, slowest step, recipe state, last jobs; details = technical details: failure, Workato ids (links), systems, handling; actions = buttons: view job, open recipe, error file, runbook, error log. Also accepted: buttons = actions, links = actions, technical = details, tech = details, message = error, pipeline = flow, header = hero, trend = history, workato = job, tiles = kpis, table = records, rows = records, insights = signals, summary = story, explanation = story."
+    "hint": "Comma-separated sections to ADD to the Detail level, e.g. kpis,details. Names: hero = header: priority, recipe name, one-line headline, pills, greeting; error = the error message (facts such as Total Records are laid out as a small table); records = the failed records table, with error-code counts; status = at a glance: the pills (priority, retry, kind of error, repeats, records, time); only with header layout error; flow = Source > Workato step > Target, with the failing hop marked; kpis = thin number tiles under it: records processed, failed, success rate, retries, runs with errors, retry success; story = what happened: in plain words, under the hood, likely cause, next steps; signals = things worth knowing: reprocessable?, retry result, recipe changed recently, same error elsewhere; history = failure history of this recipe: trend, 30-day chart, recent similar failures, most common errors; job = Workato job and recipe: status, duration, slowest step, recipe state, last jobs; details = technical details: failure, Workato ids (links), systems, handling; actions = buttons: view job, open recipe, error file, runbook, error log. Also accepted: pills = status, glance = status, buttons = actions, links = actions, technical = details, tech = details, message = error, pipeline = flow, header = hero, trend = history, workato = job, tiles = kpis, table = records, rows = records, insights = signals, summary = story, explanation = story. Used by the new look only."
   },
   {
     "control_type": "text",
@@ -651,7 +745,7 @@
     "name": "hide_sections",
     "type": "string",
     "optional": true,
-    "hint": "Comma-separated sections to REMOVE, e.g. history,signals. Names: hero = header: priority, recipe name, one-line headline, pills, greeting; error = the error message (facts such as Total Records are laid out as a small table); records = the failed records table, with error-code counts; flow = Source > Workato step > Target, with the failing hop marked; kpis = thin number tiles under it: records processed, failed, success rate, retries, runs with errors, retry success; story = what happened: in plain words, under the hood, likely cause, next steps; signals = things worth knowing: reprocessable?, retry result, recipe changed recently, same error elsewhere; history = failure history of this recipe: trend, 30-day chart, recent similar failures, most common errors; job = Workato job and recipe: status, duration, slowest step, recipe state, last jobs; details = technical details: failure, Workato ids (links), systems, handling; actions = buttons: view job, open recipe, error file, runbook, error log. Parts you can hide on their own: story.causes, story.steps, history.chart, history.recent, history.common, job.recent, details.failure, details.workato, details.systems, details.handling. Example: story.steps,history.chart. Also accepted: buttons = actions, links = actions, technical = details, tech = details, message = error, pipeline = flow, header = hero, trend = history, workato = job, tiles = kpis, table = records, rows = records, insights = signals, summary = story, explanation = story."
+    "hint": "Comma-separated sections to REMOVE, e.g. history,signals. Names: hero = header: priority, recipe name, one-line headline, pills, greeting; error = the error message (facts such as Total Records are laid out as a small table); records = the failed records table, with error-code counts; status = at a glance: the pills (priority, retry, kind of error, repeats, records, time); only with header layout error; flow = Source > Workato step > Target, with the failing hop marked; kpis = thin number tiles under it: records processed, failed, success rate, retries, runs with errors, retry success; story = what happened: in plain words, under the hood, likely cause, next steps; signals = things worth knowing: reprocessable?, retry result, recipe changed recently, same error elsewhere; history = failure history of this recipe: trend, 30-day chart, recent similar failures, most common errors; job = Workato job and recipe: status, duration, slowest step, recipe state, last jobs; details = technical details: failure, Workato ids (links), systems, handling; actions = buttons: view job, open recipe, error file, runbook, error log. Parts you can hide on their own: story.causes, story.steps, history.chart, history.recent, history.common, job.recent, details.failure, details.workato, details.systems, details.handling. Example: story.steps,history.chart. Also accepted: pills = status, glance = status, buttons = actions, links = actions, technical = details, tech = details, message = error, pipeline = flow, header = hero, trend = history, workato = job, tiles = kpis, table = records, rows = records, insights = signals, summary = story, explanation = story. Calm look: hide error, actions, history, story, records or details (the header always shows)."
   },
   {
     "control_type": "text",
@@ -659,7 +753,7 @@
     "name": "subject_format",
     "type": "string",
     "optional": true,
-    "hint": "Default {emoji} {env} | {subject} (same as today). Also: {recipe} {priority} {category} {recurring} {occurrence} {failed} {total} {signature}"
+    "hint": "Default {emoji} {env} | {subject} (same as today). Also: {recipe} {priority} {category} {recurring} {occurrence} {failed} {total} {signature}. Calm look: blank or the default gives [{ENV}][{state}] {headline}, e.g. [PROD][Action required] 57 Customer Pulse records failed to sync to SFDC Enterprise; a format you set wins and may also use {headline} {state} {owner}."
   },
   {
     "control_type": "select",
@@ -720,7 +814,7 @@
     "optional": true,
     "parse_output": "integer_conversion",
     "render_input": "integer_conversion",
-    "hint": "Blank = auto: 800, and wider when the failed-records table has 4 or 5 columns (920 / 1,040), so the columns keep room. A number (480 to 1,200) fixes it. The card is fluid, so a phone still shows it at full width."
+    "hint": "Blank = auto: 800, and wider when the failed-records table has 4 or 5 columns (920 / 1,040), so the columns keep room. A number (480 to 1,200) fixes it. The card is fluid, so a phone still shows it at full width. Calm look: 640, and 120 more per records-table column after the third."
   },
   {
     "control_type": "text",
@@ -1023,33 +1117,6 @@
       "control_type": "text",
       "label": "Show developer",
       "name": "show_developer",
-      "type": "string",
-      "optional": true,
-      "toggle_hint": "Use custom value"
-    }
-  },
-  {
-    "control_type": "select",
-    "label": "Use Azure OpenAI",
-    "name": "ai",
-    "type": "string",
-    "optional": true,
-    "pick_list": [
-      [
-        "Yes",
-        "yes"
-      ],
-      [
-        "No",
-        "no"
-      ]
-    ],
-    "hint": "Blank = yes (when the key is set)",
-    "toggle_hint": "Select from list",
-    "toggle_field": {
-      "control_type": "text",
-      "label": "Use Azure OpenAI",
-      "name": "ai",
       "type": "string",
       "optional": true,
       "toggle_hint": "Use custom value"

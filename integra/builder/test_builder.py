@@ -107,6 +107,10 @@ class Stub(object):
 # No skills
 # ---------------------------------------------------------------------------
 check("details step offers No skills", builder.SKILLS_NONE in [m[0] for m in builder.SKILL_MODES])
+check("details selects No skills by default and preserves explicit choices",
+      [builder.skill_mode_block(mode)["element"]["initial_option"]["value"]
+       for mode in (None, builder.SKILLS_ALL, builder.SKILLS_PICK)] ==
+      [builder.SKILLS_NONE, builder.SKILLS_ALL, builder.SKILLS_PICK])
 check("skill_mode reads none", builder.skill_mode({"skill_mode": "none"}) == builder.SKILLS_NONE
       and builder.skill_mode({}) == builder.SKILLS_ALL
       and builder.skill_mode({"skill_mode": "pick"}) == builder.SKILLS_PICK)
@@ -998,6 +1002,147 @@ def check_channel_sharing():
 check_channel_sharing()
 
 
+def check_multi_channel_setup():
+    draft_key = "draft:7.1"
+    destinations = ["C2", "C3", "G4"]
+    rows = {draft_key: dict(GENIE, record_key=draft_key, record_type=builder.RECORD_TYPE,
+                           setup_thread_ts="7.1", status=builder.STATUS_PROJECTS, id="", channel="C1")}
+    writes, requests = [], []
+    failed_link = ""
+
+    def find(table, key):
+        row = rows.get(key)
+        return (dict(row) if row else None), None
+
+    def search(table, where, limit=100):
+        filters = {key: test for clause in where.get("$and", [where]) for key, test in clause.items()}
+        return [dict(row) for row in rows.values()
+                if all(row.get(key) in test.get("$in", [test.get("$eq")]) for key, test in filters.items())][:limit], None
+
+    def save(table, row, fields):
+        key = fields["record_key"]
+        if key == failed_link:
+            table.errors.append("table.save HTTP 503")
+            return False
+        if row and row.get("record_key") != key:
+            rows.pop(row["record_key"], None)
+        rows[key] = {name: builder.to_column(value) if isinstance(value, (dict, list)) else value
+                     for name, value in fields.items()}
+        writes.append(key)
+        return True
+
+    def request(url, headers, payload=None, method="GET"):
+        requests.append((url, payload))
+        if url.endswith("/conversations.info"):
+            channel = payload["channel"]
+            if channel == "G4":
+                return {"ok": False, "error": "channel_not_found"}, None
+            return {"ok": True, "channel": {"is_member": channel == "C2"}}, None
+        if url.endswith("/auth.test"):
+            return {"ok": True, "user_id": "UAPP"}, None
+        return {"ok": True, "success": True, "state": "running", "ts": "7.2"}, None
+
+    def click(action, selection=None, skills=None, **result_fields):
+        payload = {"actions": [{"action_id": action, "value": draft_key}], "user": {"id": "U1"},
+                   "channel": {"id": "C1"}, "message": {"ts": "7.3", "thread_ts": "7.1"}}
+        if selection is not None:
+            payload["state"] = {"values": {
+                "gc_channel": {"gc_channel_select": selection},
+                "gc_name": {"gc_name_input": {"value": "Multi-channel support"}},
+                "gc_keyword": {"gc_keyword_input": {"value": "MULTI"}},
+                "gc_purpose": {"gc_purpose_input": {"value": "Help the support team investigate order sync jobs."}},
+            }}
+            if skills is not None:
+                payload["state"]["values"]["gc_skill_mode"] = {"gc_skill_mode_select": {
+                    "selected_option": {"value": skills}}}
+        return builder.main(dict({"payload_json": payload, "folder_mode": "shared", "forge_folder_id": "21"},
+                                 **result_fields))
+
+    picker = next(block["element"] for block in builder.details_blocks(draft_key, {"channel": "C1"})
+                  if block.get("block_id") == "gc_channel")
+    check("setup shows a native public/private multi-select with the origin preselected",
+          picker["type"] == "multi_conversations_select" and picker["initial_conversations"] == ["C1"]
+          and picker["filter"]["include"] == ["public", "private"])
+
+    with patch.object(builder.Table, "find", find), patch.object(builder.Table, "search", search), \
+            patch.object(builder.Table, "save", save), patch.object(builder, "_request", request):
+        out = click(builder.ACTION_DETAILS, {"selected_conversations": []})
+        check("setup requires a channel when the user clears the multi-select",
+              out["step"] == "details" and "Pick at least one Slack channel" in out["field_error"]
+              and "initial_conversations" not in out["blocks_json"] and not writes, out)
+
+        conflict_key = "MULTI:C3"
+        rows[conflict_key] = dict(GENIE, record_key=conflict_key, record_type=builder.RECORD_TYPE,
+                                  status=builder.STATUS_PAUSED, channel="C3", invoke_keyword="MULTI", id="gin-other")
+        picks = {"selected_conversations": destinations + ["C3"]}
+        out = click(builder.ACTION_DETAILS, picks)
+        check("setup checks a secondary channel for conflicts and preserves the full selection",
+              out["step"] == "details" and "<#C3>" in out["field_error"] and not writes
+              and '"initial_conversations": ["C2", "C3", "G4"]' in out["blocks_json"], out)
+        del rows[conflict_key]
+
+        out = click(builder.ACTION_DETAILS, {"selected_conversation": "C1"})
+        check("older single-channel setup cards can still be submitted",
+              out["ok"] and out["step"] == "kb" and builder.setup_channels(rows[draft_key]) == ["C1"], out)
+        check("submitting details without skill selection state saves No skills",
+              builder.skill_mode(builder.integra_state(rows[draft_key])) == builder.SKILLS_NONE)
+        out = click(builder.ACTION_DETAILS, picks, skills=builder.SKILLS_ALL)
+        check("submitting an explicit All skills choice overrides the default",
+              out["ok"] and builder.skill_mode(builder.integra_state(rows[draft_key])) == builder.SKILLS_ALL, out)
+        out = click(builder.ACTION_DETAILS, picks, skills=builder.SKILLS_NONE)
+        check("setup saves the first channel as primary and keeps the other choices once each",
+              out["ok"] and out["step"] == "kb" and rows[draft_key]["channel"] == "C2"
+              and builder.setup_channels(rows[draft_key]) == destinations, out)
+
+        out = click(builder.ACTION_KB_SKIP)
+        check("starting the build preserves all selected channels",
+              out["call_forge"] and out["forge_job"] == builder.JOB_GENIE
+              and builder.setup_channels(rows[draft_key]) == destinations, out)
+        out = click(builder.ACTION_INTEGRA_RESULT, forge_status="success", forge_genie_id="gin-multi")
+        confirm_blocks = json.dumps(next((payload["blocks"] for url, payload in reversed(requests)
+                                          if url.endswith("/chat.postMessage")), []))
+        check("the confirm card lists every selected destination",
+              out["ok"] and out["step"] == "confirm" and "Channels (3)" in confirm_blocks
+              and all("<#{}>".format(channel) in confirm_blocks for channel in destinations), confirm_blocks)
+
+        rows[conflict_key] = dict(GENIE, record_key=conflict_key, record_type=builder.RECORD_TYPE,
+                                  status=builder.STATUS_ACTIVE, channel="C3", invoke_keyword="MULTI", id="gin-other")
+        before = len(writes)
+        out = click(builder.ACTION_CONFIRM)
+        check("Confirm rechecks secondary channels before writing links",
+              not out["ok"] and "was taken in <#C3>" in out["error"] and len(writes) == before, out)
+        del rows[conflict_key]
+
+        first_link = "genie_channel:gin-multi:C3"
+        failed_link = "genie_channel:gin-multi:G4"
+        out = click(builder.ACTION_CONFIRM)
+        targets, error = builder.channel_genies(builder.Table("fixture"), "C3", include_paused=True)
+        check("a failed link write leaves the draft confirmable and the staged links inactive",
+              not out["ok"] and "HTTP 503" in out["error"] and first_link in rows
+              and rows[draft_key]["status"] == builder.STATUS_BUILT and not targets and not error, out)
+        out = click(builder.ACTION_DETAILS, {"selected_conversations": ["C1"]})
+        check("a stale details click cannot replace destinations after confirmation has started",
+              not out["ok"] and builder.setup_channels(rows[draft_key]) == destinations, out)
+
+        failed_link = ""
+        out = click(builder.ACTION_CONFIRM)
+        expected_key = "MULTI:C2"
+        resolved = [builder.channel_genies(builder.Table("fixture"), channel, include_paused=True)[0]
+                    for channel in destinations]
+        check("retrying Confirm reuses the staged link and registers one genie in all selected channels",
+              out["ok"] and out["step"] == "active" and out["record_key"] == expected_key
+              and writes.count(first_link) == 1
+              and all([row["record_key"] for row in found] == [expected_key] for found in resolved)
+              and sum(url == builder.GENIE_START_URL.format("gin-multi") for url, _ in requests) == 1, out)
+        check("Confirm checks Slack membership per destination and shows a private-channel invitation",
+              [payload["channel"] for url, payload in requests if url.endswith("/conversations.info")] == destinations
+              and [payload["channel"] for url, payload in requests if url.endswith("/conversations.join")] == ["C3"]
+              and "<#G4>" in out["blocks_json"] and "/invite" in out["blocks_json"], out)
+
+
+check_multi_channel_setup()
+
+
 def check_manage_projects():
     key = "SNAP:C1"
     first = {"id": "1", "folder_id": 101, "name": "Orders", "owner": {"name": "Order owner", "mention": "<@U2>"}}
@@ -1165,6 +1310,15 @@ check("Delete is a red button", delete_btn.get("style") == "danger")
 full_genie = dict(LIVE, forge_state={"kb": KB_ID}, workato_projects=[{"id": 1, "name": "Orders"}],
                   skills=[{"handle": "skl-1", "name": "Look up orders"}])
 full_manage = builder.manage_blocks("SNAP:C1", full_genie, [{"file_name": "Orders guide"}])
+check("Manage uses a large genie title and separate section headings",
+      [(block["level"], block["text"]["text"]) for block in full_manage if block["type"] == "header"] == [
+          (1, full_genie["genie_name"]), (2, "Description"), (2, "Projects (1)"), (2, "Skills (1)"),
+          (2, "Knowledge Base"),
+      ])
+check("Manage keeps the keyword, channel and Workato link under the title",
+      full_manage[1]["type"] == "context"
+      and all(text in full_manage[1]["elements"][0]["text"]
+              for text in ("Keyword `SNAP`", "Primary channel <#C1>", builder.GENIE_URL.format(full_genie["id"]))))
 action_rows = [block["elements"] for block in full_manage if block["type"] == "actions"]
 check("Manage groups all available controls into rows of at most three buttons",
       [[element["action_id"] for element in row] for row in action_rows] == [

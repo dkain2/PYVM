@@ -24,6 +24,21 @@ DESIGN NOTES
     * Everything between parsing and posting is a pure function, so the streak
       state machine is testable without Slack or Workato.
 
+A MESSAGE THAT FILLS IN SEVERAL DAYS ("isteps 8474 on 19th Nov", one line a day)
+    Each day is saved as its own day. Input `catchup_note` (on | off, blank = on): on tells the
+    reply's writer the amount is N days added together, with the dates and the best single day,
+    and a reply that still calls the total one day is written once more, then swapped for the
+    plain line (a warning says so). off is the old behaviour: the total alone, which the model
+    read as one day ("160k steps in one day"). Output catchup_days: how many days the message
+    covered (0 for an ordinary one-day log). Tests: test_spotter.py.
+
+A REACTION FOR A BIG DAY (AMOUNT_REACTIONS)
+    On top of the activity emoji and the one occasion emoji (both unchanged), a post that takes
+    a day past a line gets that line's emoji: isteps 10k :salute-jb:, 15k :mountie-salute:,
+    20k :salute:, 25k :faint: (the highest line crossed only). Other activities are one line
+    each in AMOUNT_REACTIONS. Input `amount_reactions` (on | off, blank = on); off adds nothing.
+    Output amount_reaction: the emoji added, "" for none.
+
 Input and output schemas: spotter_input_schema.json / spotter_output_schema.json
 """
 
@@ -4593,10 +4608,131 @@ def session_standing(count, personal_best, average, is_record):
             "Warm and low-key, no hype".format(best))
 
 
-def compose(llm, ctx):
-    """The celebratory line. Falls back to a template if the model is unavailable."""
+# >>> catch-up logs
+# A message can fill in several days at once, one line a day ("isteps 8474 on 19th Nov",
+# "isteps 10262 on 20th Nov", ...). Each day is saved as its own day, but the reply was written
+# about the days ADDED TOGETHER: the model was told "They just logged: 160,058 steps" beside
+# "personal best for a single day", and wrote "160k steps in one day" for nine days of 8-25k.
+# `catchup_note` (on | off, blank = CATCHUP_NOTE_DEFAULT):
+#   on   the writer is told the total covers N separate days, which days, the best single day
+#        and the daily average; and a reply that still puts the total in one day is written
+#        once more, then replaced by the plain line (see claims_one_day).
+#   off  the old behaviour: the total alone, as one amount.
+# A one-day log reads exactly the same either way.
+CATCHUP_NOTE_MODES = ("on", "off")
+CATCHUP_NOTE_DEFAULT = "on"
+
+# Said of a catch-up's total, these put it in one day. Only counted right beside the total (see
+# claims_one_day), so "25,507 in a single day on the 23rd, and 160k across the nine" is left alone.
+ONE_DAY_CLAIM = (r"\b(?:in (?:just |only )?(?:one|a|a single|1) (?:day|go|sitting|session)"
+                 r"|single[- ]day|one[- ]day|in 24 hours|today alone)\b")
+# What may stand between the total and those words: spaces, a colon or a dash, never a comma
+# or a full stop, which start another thought.
+_CLAIM_GAP = r"[ \t:\u2013\u2014-]+"
+
+
+def catchup_note_mode(value):
+    """"on" or "off": the `catchup_note` input, blank = CATCHUP_NOTE_DEFAULT."""
+    value = str(value or "").strip().lower()
+    return value if value in CATCHUP_NOTE_MODES else CATCHUP_NOTE_DEFAULT
+
+
+def short_date(day):
+    """"19 Nov" for a date (or an ISO string)."""
+    day = as_date(day)
+    return "{} {}".format(day.day, day.strftime("%b")) if day else ""
+
+
+def catchup_of(item):
+    """What the writer must know about a log that fills in several days, or None for a log of
+    one day. `item` is one entry of `logged` (per_day holds the message's own days)."""
+    by_day = {}
+    for entry in item.get("per_day") or []:
+        day = as_date(entry.get("day"))
+        if day:
+            by_day[day] = by_day.get(day, 0) + int(entry.get("count") or 0)
+    if len(by_day) < 2:
+        return None
+    key = item["keyword"]
+    days = sorted(by_day)
+    best_on = max(days, key=lambda d: (by_day[d], d))
+    total = sum(by_day.values())
+    return {"keyword": key, "activity": item["activity"], "days": len(days),
+            "total": total, "total_text": session_text(key, total),
+            "span": "{} to {}".format(short_date(days[0]), short_date(days[-1])),
+            "best": session_text(key, by_day[best_on]), "best_on": short_date(best_on),
+            "average": session_text(key, int(round(float(total) / len(days))))}
+
+
+def catchup_line(c):
+    """One line for the writer: '160,058 steps over 9 days (19 Nov to 27 Nov); best ...'."""
+    return ("{activity}: {total_text} over {days} separate days ({span}); best single day "
+            "{best} on {best_on}; about {average} a day".format(**c))
+
+
+def logged_summary_days(logged, catchups):
+    """logged_summary, with every activity that covers several days saying how many."""
+    days = {c["keyword"]: c["days"] for c in catchups}
+    phrases = [logged_phrase(item) + (" over {} days".format(days[item["keyword"]])
+                                      if item["keyword"] in days else "")
+               for item in logged]
+    if len(phrases) < 3:
+        return " + ".join(phrases)
+    return "{} + {}".format(", ".join(phrases[:-1]), phrases[-1])
+
+
+def catchup_facts(c, standing):
+    """The facts that change when the lead activity covers several days. `standing` is how the
+    best of those days sits against their own history (session_standing)."""
+    return {"logged": "{} over {} days ({})".format(c["total_text"], c["days"], c["span"]),
+            "this_session_vs_their_own_history": "the best of these days, {} on {}: {}".format(
+                c["best"], c["best_on"], standing or "no history to compare against yet"),
+            "best_single_day": "{} on {}".format(c["best"], c["best_on"]),
+            "average_per_day": c["average"]}
+
+
+def _total_forms(c):
+    """The ways a reply may write a catch-up's total: 160,058 / 160058 / 160k / 160.1k ..."""
+    total = c["total"]
+    forms = {"{:,}".format(total), str(total), c["total_text"].lower()}
+    if total >= 1000:
+        k = total / 1000.0
+        for n in {int(k), int(round(k)), int(math.ceil(k))}:
+            forms.update({"{}k".format(n), "{} thousand".format(n), "{:,},000".format(n)})
+        forms.add("{:.1f}k".format(k))
+    return forms
+
+
+def claims_one_day(text, catchups):
+    """True when the reply puts a catch-up's total in one day: "160k steps in one day",
+    "160,058 steps today", "In a single day: 160k". The words must sit right beside the total,
+    up to four words after it ("today" one word after) or three before it."""
+    text = str(text or "")
+    for c in catchups:
+        total = "(?:{})".format("|".join(
+            r"(?<![\d.,]){}(?![\d])".format(re.escape(f))
+            for f in sorted(_total_forms(c), key=len, reverse=True)))
+        word = r"[\w'’]+"
+        patterns = (
+            total + r"(?:{0}{1}){{0,4}}?{0}(?:{2})".format(_CLAIM_GAP, word, ONE_DAY_CLAIM),
+            total + r"(?:{0}{1})?{0}today\b".format(_CLAIM_GAP, word),
+            r"(?:{2})(?:{0}{1}){{0,3}}?{0}".format(_CLAIM_GAP, word, ONE_DAY_CLAIM) + total,
+        )
+        if any(re.search(p, text, re.I) for p in patterns):
+            return True
+    return False
+# <<< catch-up logs
+
+
+def compose(llm, ctx, notes=None):
+    """The celebratory line. Falls back to a template if the model is unavailable.
+
+    ctx["catchup"] (see catchup_of) lists the activities whose amount is several days added
+    together: the writer is told so, and a reply that still calls the total one day is written
+    once more, then replaced by the template. `notes` (a list) is told when that happens."""
     scenario = SCENARIOS.get(ctx["outcome"], SCENARIOS["continuing"])
     brief = scenario["brief"].format(**ctx["facts"])
+    catchups = ctx.get("catchup") or []
 
     facts = ctx["facts"]
     lines = ["Write the message for <@{}>.".format(ctx["user_id"]),
@@ -4605,8 +4741,17 @@ def compose(llm, ctx):
                  facts.get("logged_summary") or "{} of {}".format(
                      facts.get("logged", ""), facts.get("activity", ""))),
              "Occasion: {}".format(scenario["lead"].format(**ctx["facts"])),
-             "How to handle it: {}".format(brief),
-             "",
+             "How to handle it: {}".format(brief)]
+    if catchups:
+        lines += ["",
+                  "This one message fills in several separate days, one line per day. Each "
+                  "amount below is those days ADDED TOGETHER, never one day's amount:"]
+        lines += ["  " + catchup_line(c) for c in catchups]
+        lines.append("Never say or suggest that a total was done in one day, in one go or "
+                     "today. A record or personal best named below belongs to the best single "
+                     "day, not to the total. React to the run of days, how steady they were, "
+                     "or the best day.")
+    lines += ["",
              "Tone for this activity, follow it exactly:",
              ctx["tone"],
              "",
@@ -4626,6 +4771,18 @@ def compose(llm, ctx):
               "", "Two lines maximum. No emoji."]
 
     reply = llm.chat(COMPOSE_SYSTEM, "\n".join(lines), temperature=1.0, max_tokens=180)
+    if reply and catchups and claims_one_day(reply, catchups):
+        # Told plainly and still wrong: one more try, then the plain line.
+        first = reply
+        lines += ["", "Your last draft was: {}".format(tidy_prose(first)),
+                  "It put a total of several days into one day. Write it again."]
+        reply = llm.chat(COMPOSE_SYSTEM, "\n".join(lines), temperature=1.0, max_tokens=180)
+        if reply and claims_one_day(reply, catchups):
+            reply = None
+        if notes is not None:
+            notes.append("reply called a {}-day total one day ({!r}): {}".format(
+                catchups[0]["days"], tidy_prose(first)[:120],
+                "written again" if reply else "plain line sent instead"))
     if not reply:
         return with_response_emoji(fallback_line(ctx), ctx.get("keyword")), False
 
@@ -4716,6 +4873,12 @@ def fallback_line(ctx):
     }
     templates = quiet_templates if quiet else templates
     template = templates.get(ctx["outcome"], templates["continuing"])
+    # A catch-up of several days (see catchup_of): its amount is said as days added together.
+    catchup = next((c for c in ctx.get("catchup") or [] if c["keyword"] == keyword), None)
+    if catchup and ctx["outcome"] in ("continuing", "backfill"):
+        return "{} caught up on {} days of {}: {} in all. Day {}. {}".format(
+            who, catchup["days"], str(name).lower(), catchup["total_text"],
+            facts.get("current_streak", ""), ":lotus:" if quiet else ":white_check_mark:")
     return template.format(who=who, name=name, amount=amount,
                            name_lower=str(name).lower(),
                            streak=facts.get("current_streak", ""),
@@ -5156,6 +5319,54 @@ def occasion_reaction(occasion, taken, rng=random):
     """A reaction name drawn at random from the occasion's pool, "" if there is nothing to add."""
     pool = [n for n in OCCASION_REACTIONS.get(occasion, ()) if n not in taken]
     return rng.choice(pool) if pool else ""
+
+
+# >>> amount reactions
+# One more reaction, on top of the activity emoji and the occasion one above (both unchanged):
+# a mark for the size of a day, when this post takes a day past a line. Per activity, as
+# (line, emoji name) pairs, smallest line first, in the activity's own unit (steps; seconds of
+# plank; minutes of yoga...). Only the highest line crossed gets its emoji, so a 26k day gets
+# :faint: alone, not all four.
+#
+# "Crossed" is by this post: the day's total before it was under the line and after it is at or
+# over it. The day's total includes earlier posts the same day, so 6k in the morning and 6k at
+# night gets :salute-jb: on the second post, and a later +1k (13k) gets nothing new. In a
+# message that fills in several days, the biggest line any of its days crossed counts.
+#
+# To add an activity, add a line here: "IPUSHUP": ((50, "muscle"), (100, "100")). Names carry
+# no colons; a custom one must be in slack_emojis/emojis.json (test_spotter.py checks).
+# The `amount_reactions` input: on | off, blank = on; off adds nothing (the old behaviour).
+AMOUNT_REACTIONS = {
+    "ISTEPS": ((10000, "salute-jb"), (15000, "mountie-salute"), (20000, "salute"),
+               (25000, "faint")),
+}
+AMOUNT_REACTIONS_MODES = ("on", "off")
+AMOUNT_REACTIONS_DEFAULT = "on"
+
+
+def amount_reactions_mode(value):
+    """"on" or "off": the `amount_reactions` input, blank = AMOUNT_REACTIONS_DEFAULT."""
+    value = str(value or "").strip().lower()
+    return value if value in AMOUNT_REACTIONS_MODES else AMOUNT_REACTIONS_DEFAULT
+
+
+def amount_reaction(keyword, days, rules=None):
+    """The emoji for the highest line any day crossed in this post, "" for none.
+
+    days: [(before, after)] per day of the post, the day's total before this post and after
+    it (see day_moves). rules: the activity's (line, emoji) pairs, AMOUNT_REACTIONS by default.
+    """
+    rules = AMOUNT_REACTIONS.get(keyword, ()) if rules is None else rules
+    crossed = [(line, name) for line, name in rules
+               for before, after in days if before < line <= after]
+    return max(crossed)[1] if crossed else ""
+
+
+def day_moves(events):
+    """[(before, after)] of each day a post touched, from fold_entries' events: what the day
+    held before this post and what it holds now."""
+    return [(int(e["day_total"]) - int(e["count"]), int(e["day_total"])) for e in events]
+# <<< amount reactions
 
 
 # Which outcome leads the message when one post logs several activities.
@@ -5800,6 +6011,12 @@ def main(input):
     # "thread" (a reply under the log that cleared it) or "off". Off is still settled, recorded
     # and reported (weekly_cleared); nobody is told.
     weekly_where = weekly_place(input.get("announce_weekly"))
+    # A message filling in several days: the reply says it is several days, not one (see
+    # catchup_of). on | off, blank = on; off writes the reply from the total alone, as before.
+    catchup_note = catchup_note_mode(input.get("catchup_note")) == "on"
+    # The extra reaction for a day past a line, e.g. 10k steps (see AMOUNT_REACTIONS).
+    # on | off, blank = on; off adds nothing, as before.
+    amount_marks = amount_reactions_mode(input.get("amount_reactions")) == "on"
     # Name and timezone always come from users.info -- one source of truth, and
     # the timezone stays correct across DST without anyone updating a field.
     user_name = user_id
@@ -5807,7 +6024,7 @@ def main(input):
     result = {
         "ok": False, "error": "", "detected": [], "logged": [], "needs_count": [],
         "outcome": "", "scenario": "", "records_broken": [],
-        "thread_text": "", "channel_text": "",
+        "thread_text": "", "channel_text": "", "catchup_days": 0, "amount_reaction": "",
         "posted_thread": False, "posted_channel": False,
         "llm_calls": 0, "llm_used": False, "skipped_duplicate": False,
         "tier_basis": TIER_BASIS, "warnings": [],
@@ -6157,6 +6374,8 @@ def main(input):
             "chase": nudge, "lifetime_total": new_total, "standing": standing,
             "active_days": len(unique_days(fields.get("heatmap_dates"))),
             "logged_on": today.isoformat(),
+            # Each day's total before and after this post, for AMOUNT_REACTIONS.
+            "_day_moves": day_moves(events),
             "records": records, "channel_best": best, "was_new": not row,
             "channel_total": channel_after, "channel_crossed": crossed,
             "journey_arrived": arrived[-1][2][0] if arrived else "",
@@ -6265,6 +6484,15 @@ def main(input):
             if lead["scenario"] in ("comeback", "freeze_used")
             and (lead.get("gap") or 0) > 0 else None),
     }
+    # A message that fills in several days: say so, or the writer reads the days added together
+    # as one day (see catchup_of). Nothing changes for a log of one day.
+    catchups = [c for c in (catchup_of(i) for i in logged) if c] if catchup_note else []
+    if catchups:
+        facts["logged_summary"] = logged_summary_days(logged, catchups)
+        lead_catchup = next((c for c in catchups if c["keyword"] == lead["keyword"]), None)
+        if lead_catchup:
+            facts.update(catchup_facts(lead_catchup, lead.get("standing", "")))
+    result["catchup_days"] = max([c["days"] for c in catchups] or [0])
     # Qualified by activity, and only the records actually worth announcing --
     # the same list the channel post uses, so the two never disagree.
     broken = []
@@ -6279,8 +6507,8 @@ def main(input):
         "outcome": lead["scenario"], "keyword": lead["keyword"],
         "user_id": user_id, "text": text,
         "tone": ACTIVITIES[lead["keyword"]]["tone"], "facts": facts,
-        "records": broken,
-    })
+        "records": broken, "catchup": catchups,
+    }, notes=result["warnings"])
     result["thread_text"] = prose
     other_open = weekly_other_open(everything_of_mine, logged, today)
     # Their running counts of weekly challenges taken on and cleared, with what this message has
@@ -6433,6 +6661,14 @@ def main(input):
             else:
                 result["badges_announced"] = True
 
+    # The extra mark for a day past a line (10k steps and up, see AMOUNT_REACTIONS). It is on
+    # top of the activity emoji and the occasion one below, which are unchanged.
+    if logged and postable and amount_marks:
+        marks = [amount_reaction(i["keyword"], i.get("_day_moves") or []) for i in logged]
+        result["amount_reaction"] = ",".join(m for m in marks if m)
+        result["reactions"] += react_all(
+            slack_token, channel, message_ts, marks, reacted, result["warnings"])
+
     # The one reaction this post earned on the person's own message, after the badge is known
     # because a badge ranks below a record and above everything else.
     if logged and postable:
@@ -6552,7 +6788,7 @@ def main(input):
         len(i.get("challenges") or []) for i in logged)
     result["logged"] = [{k: v for k, v in i.items()
                          if k not in ("channel_best", "challenges", "fields", "_journey",
-                                      "_weekly", "_open", "_counts")}
+                                      "_weekly", "_open", "_counts", "_day_moves")}
                         for i in logged]
     result["llm_calls"] = llm.calls
     result["extract_attempts"] = max(0, llm.calls - 1)

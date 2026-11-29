@@ -9,7 +9,7 @@
     "details": {
       "real_name": "action"
     },
-    "hint": "ask, reply or feedback -- blank = ask. ask: the Slack message trigger. reply: right after \"Assign task to genie\" answers. feedback: the app's Interactivity Request URL, when someone clicks Good / Bad response."
+    "hint": "ask (default) matches the Slack message. reply sends the final answer. feedback handles Good / Bad. review_prepare accepts the first answer. review_advance processes one review response."
   },
   {
     "control_type": "text",
@@ -193,6 +193,18 @@
   },
   {
     "control_type": "text",
+    "label": "table_emoji",
+    "type": "string",
+    "name": "table_emoji",
+    "optional": true,
+    "extends_schema": false,
+    "details": {
+      "real_name": "table_emoji"
+    },
+    "hint": "Optional. render (the default), strip or off. Slack table cells never turn :name: into an emoji. render: emojis are taken out of a table's header row, and :name: in the other rows becomes a real emoji (so a status tick still shows); if Slack rejects that, the message is resent without them. strip: no emojis anywhere in a table. off: the old behaviour, :name: shown as text. Reply call only."
+  },
+  {
+    "control_type": "text",
     "label": "kb_note",
     "type": "string",
     "name": "kb_note",
@@ -345,7 +357,7 @@
     "details": {
       "real_name": "genie_response"
     },
-    "hint": "reply: \"Assign task to genie\"'s full answer text, including any slack-chart code blocks for native Slack charts."
+    "hint": "reply and review_prepare: full answer text from Assign task to genie. review_advance: JSON returned by the fresh review call."
   },
   {
     "control_type": "text",
@@ -369,7 +381,55 @@
     "details": {
       "real_name": "question"
     },
-    "hint": "reply: ask's question output, quoted back to the project owners if the genie can't answer."
+    "hint": "The question output from ask. Used for review and for project owner escalation on reply."
+  },
+  {
+    "control_type": "text",
+    "label": "task_instructions",
+    "type": "string",
+    "name": "task_instructions",
+    "optional": true,
+    "extends_schema": false,
+    "details": {
+      "real_name": "task_instructions"
+    },
+    "hint": "review_prepare and review_advance: original task instructions returned by ask."
+  },
+  {
+    "control_type": "text",
+    "label": "projects_json",
+    "type": "string",
+    "name": "projects_json",
+    "optional": true,
+    "extends_schema": false,
+    "details": {
+      "real_name": "projects_json"
+    },
+    "hint": "review_advance: configured projects returned by ask. Used to check the data table scope."
+  },
+  {
+    "control_type": "text",
+    "label": "data_tables_json",
+    "type": "string",
+    "name": "data_tables_json",
+    "optional": true,
+    "extends_schema": false,
+    "details": {
+      "real_name": "data_tables_json"
+    },
+    "hint": "review_advance: configured data tables returned by ask."
+  },
+  {
+    "control_type": "text",
+    "label": "review_state_json",
+    "type": "string",
+    "name": "review_state_json",
+    "optional": true,
+    "extends_schema": false,
+    "details": {
+      "real_name": "review_state_json"
+    },
+    "hint": "review_advance: review state returned by review_prepare or the last review_advance call."
   },
   {
     "control_type": "text",

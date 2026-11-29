@@ -1,0 +1,21 @@
+{
+  "_note": "Modelled on the 27 Nov 2026 Customer Pulse alert (the PDF). Counts, systems and the error wrapper are from it; file_content is made up in the Salesforce 'CODE:message' shape, because the PDF does not show the error file.",
+  "to_email_address": "alerts@example.com",
+  "subject": "Failure In Salesforce - EDS to SFDC Customer Pulse Data - Function",
+  "job_url": "https://app.workato.com/recipes/72781561/job/j-AcT89tC8-ckGTMf-CD",
+  "recipe_name": "Salesforce - EDS to SFDC Customer Pulse Data - Function",
+  "error_details": "<p>Error Occurred while processing Customer Pulse Records from EDS to Salesforce Enterprise Org</p><p>Total Processed Records : 9894</p><p>Records Failed: 57</p>",
+  "priority": "Critical",
+  "sourceSystem": "EDS",
+  "targetSystem": "SFDC Enterprise",
+  "sourceObject": "salesforce_customer_pulse_export",
+  "targetObject": "Customer_Pulse__c",
+  "file_name": "750jm000001ibUnAAI.json",
+  "file_content": "[{\"sf__Id\":\"\",\"sf__Error\":\"DUPLICATE_VALUE:duplicate value found: Enterprise_Contract_ID__c duplicates value on record with id: a0Xxx0000000001AAA:--\",\"Enterprise_Contract_ID__c\":\"EC-10001\"},{\"sf__Id\":\"\",\"sf__Error\":\"DUPLICATE_VALUE:duplicate value found: Enterprise_Contract_ID__c duplicates value on record with id: a0Xxx0000000002AAA:--\",\"Enterprise_Contract_ID__c\":\"EC-10002\"},{\"sf__Id\":\"\",\"sf__Error\":\"REQUIRED_FIELD_MISSING:Required fields are missing: [Account__c]:Account__c --\",\"Enterprise_Contract_ID__c\":\"EC-10003\"}]",
+  "env": "prod",
+  "error_file_url": "https://example.com/error-file.json",
+  "team_name": "IT Integration Solutions",
+  "servicenow_url": "https://example.com/servicenow",
+  "slack_url": "https://example.com/slack",
+  "now": "2026-11-27T05:03:00-08:00"
+}

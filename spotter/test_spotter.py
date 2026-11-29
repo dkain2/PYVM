@@ -1,0 +1,299 @@
+"""Tests for spotter.py. Standard library only, no network.
+
+    python3 test_spotter.py
+
+Run before and after every change to the step.
+
+testdata/golden_compose.json holds what compose() sent the model, and the plain fallback line,
+as made by spotter.py BEFORE the catch-up change: a one-day log and the nine-day catch-up from
+job j-AcTYzcDJ-4ocGn4-CD ("160k steps in one day"). With no catch-up in the context (the
+`catchup_note` = off path, and every one-day log) both must stay exactly as they were.
+"""
+
+import json
+import os
+import random
+import unittest
+
+import spotter
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+GOLDEN = json.load(open(os.path.join(HERE, "testdata", "golden_compose.json"), encoding="utf-8"))
+
+# The `logged` entry from job j-AcTYzcDJ-4ocGn4-CD, trimmed to what the reply reads.
+NINE_DAYS = {
+    "keyword": "ISTEPS", "activity": "Steps", "count": 160058, "days": 9,
+    "per_day": [{"day": "2026-11-19", "count": 8474}, {"day": "2026-11-20", "count": 10262},
+                {"day": "2026-11-21", "count": 17411}, {"day": "2026-11-22", "count": 23741},
+                {"day": "2026-11-23", "count": 25507}, {"day": "2026-11-24", "count": 14042},
+                {"day": "2026-11-25", "count": 20896}, {"day": "2026-11-26", "count": 17273},
+                {"day": "2026-11-27", "count": 22452}],
+    "standing": "their best ever -- this one genuinely earns big language",
+}
+ONE_DAY = {"keyword": "ISTEPS", "activity": "Steps", "count": 12880, "days": 1,
+           "per_day": [{"day": "2026-11-27", "count": 12880}]}
+BAD_REPLY = ("160k steps in one day. Quietly record-breaking, just like the streak you're "
+             "protecting — day 27 in a row now. Well earned, evening walks and all.")
+
+
+class FakeLLM(object):
+    """Hands back the replies given, in order (None once they run out), and keeps the prompts."""
+
+    def __init__(self, replies):
+        self.replies, self.prompts, self.calls, self.errors = list(replies), [], 0, []
+
+    def chat(self, system, user, **_kw):
+        self.prompts.append((system, user))
+        self.calls += 1
+        return self.replies.pop(0) if self.replies else None
+
+
+def bare(text):
+    """The reply without the emoji with_response_emoji adds at random."""
+    return spotter._EMOJI_RUN.sub("", text).strip()
+
+
+def nine_day_ctx():
+    ctx = json.loads(json.dumps(GOLDEN["nine_days"]["ctx"]))
+    catchup = spotter.catchup_of(NINE_DAYS)
+    ctx["facts"]["logged_summary"] = spotter.logged_summary_days([NINE_DAYS], [catchup])
+    ctx["facts"].update(spotter.catchup_facts(catchup, NINE_DAYS["standing"]))
+    ctx["catchup"] = [catchup]
+    return ctx
+
+
+class OldPathUnchanged(unittest.TestCase):
+    """No catch-up in the context: the prompt and the fallback are what they always were."""
+
+    def test_prompts_match_golden(self):
+        for name, case in GOLDEN.items():
+            llm = FakeLLM(["A reply."])
+            spotter.compose(llm, case["ctx"])
+            self.assertEqual(llm.prompts[0][0], case["system"], name)
+            self.assertEqual(llm.prompts[0][1], case["user"], name)
+
+    def test_empty_catchup_is_the_old_prompt(self):
+        ctx = dict(GOLDEN["nine_days"]["ctx"], catchup=[])
+        llm = FakeLLM(["A reply."])
+        spotter.compose(llm, ctx)
+        self.assertEqual(llm.prompts[0][1], GOLDEN["nine_days"]["user"])
+
+    def test_fallback_matches_golden(self):
+        for name, case in GOLDEN.items():
+            self.assertEqual(spotter.fallback_line(case["ctx"]), case["fallback"], name)
+
+    def test_no_second_call_without_catchup(self):
+        # The old path never rewrites, even a reply that says "in one day".
+        llm = FakeLLM([BAD_REPLY])
+        prose, from_llm = spotter.compose(llm, GOLDEN["nine_days"]["ctx"])
+        self.assertEqual(llm.calls, 1)
+        self.assertTrue(from_llm)
+        self.assertEqual(bare(prose), BAD_REPLY)
+
+    def test_logged_summary_unchanged(self):
+        self.assertEqual(spotter.logged_summary([NINE_DAYS]), "160,058 steps")
+        self.assertEqual(spotter.logged_summary_days([ONE_DAY], []), "12,880 steps")
+
+
+class Switch(unittest.TestCase):
+    def test_modes(self):
+        for value, mode in ((None, "on"), ("", "on"), ("on", "on"), (" OFF ", "off"),
+                            ("off", "off"), ("maybe", "on")):
+            self.assertEqual(spotter.catchup_note_mode(value), mode, value)
+
+
+class CatchupOf(unittest.TestCase):
+    def test_nine_days(self):
+        c = spotter.catchup_of(NINE_DAYS)
+        self.assertEqual(c["days"], 9)
+        self.assertEqual(c["total"], 160058)
+        self.assertEqual(c["total_text"], "160,058 steps")
+        self.assertEqual(c["span"], "19 Nov to 27 Nov")
+        self.assertEqual((c["best"], c["best_on"]), ("25,507 steps", "23 Nov"))
+        self.assertEqual(c["average"], "17,784 steps")
+
+    def test_one_day_is_not_a_catchup(self):
+        self.assertIsNone(spotter.catchup_of(ONE_DAY))
+        twice = dict(ONE_DAY, per_day=[{"day": "2026-11-27", "count": 10},
+                                       {"day": "2026-11-27", "count": 20}])
+        self.assertIsNone(spotter.catchup_of(twice))
+        self.assertIsNone(spotter.catchup_of(dict(ONE_DAY, per_day=[])))
+
+    def test_same_day_twice_counts_as_one_day(self):
+        item = dict(NINE_DAYS, per_day=[{"day": "2026-11-26", "count": 100},
+                                        {"day": "2026-11-26", "count": 50},
+                                        {"day": "2026-11-27", "count": 120}])
+        c = spotter.catchup_of(item)
+        self.assertEqual((c["days"], c["total"]), (2, 270))
+        self.assertEqual((c["best"], c["best_on"]), ("150 steps", "26 Nov"))
+
+    def test_minutes_read_as_durations(self):
+        item = {"keyword": "IYOGA", "activity": "Yoga",
+                "per_day": [{"day": "2026-11-26", "count": 75}, {"day": "2026-11-27", "count": 19}]}
+        c = spotter.catchup_of(item)
+        self.assertEqual(c["total_text"], spotter.session_text("IYOGA", 94))
+
+    def test_summary_and_facts(self):
+        c = spotter.catchup_of(NINE_DAYS)
+        yoga = {"keyword": "IYOGA", "activity": "Yoga", "count": 19, "days": 1}
+        self.assertEqual(spotter.logged_summary_days([NINE_DAYS, yoga], [c]),
+                         "160,058 steps over 9 days + " + spotter.logged_phrase(yoga))
+        facts = spotter.catchup_facts(c, NINE_DAYS["standing"])
+        self.assertEqual(facts["logged"], "160,058 steps over 9 days (19 Nov to 27 Nov)")
+        self.assertEqual(facts["best_single_day"], "25,507 steps on 23 Nov")
+        self.assertTrue(facts["this_session_vs_their_own_history"].startswith(
+            "the best of these days, 25,507 steps on 23 Nov: their best ever"))
+
+
+class ClaimsOneDay(unittest.TestCase):
+    def setUp(self):
+        self.c = [spotter.catchup_of(NINE_DAYS)]
+
+    def test_the_reply_that_went_out(self):
+        self.assertTrue(spotter.claims_one_day(BAD_REPLY, self.c))
+
+    def test_other_ways_of_saying_it(self):
+        for text in ("160,058 steps in a single day!", "That's 160058 in one go.",
+                     "Wow, 160.1k steps today.", "160 thousand steps in a day, really?",
+                     "Nine days?\n160K steps in one day.", "In a single day: 160k steps.",
+                     "160,058 steps — all in one day."):
+            self.assertTrue(spotter.claims_one_day(text, self.c), text)
+
+    def test_right_replies_pass(self):
+        for text in ("Nine days, 160k steps in all. 25,507 on the 23rd was your best single day.",
+                     "25,507 in a single day on the 23rd, and 160k across the nine.",
+                     "Nine days filled in, 160,058 steps. Steady, every one of them.",
+                     "Caught up on a whole week and a bit. Today makes day 27 in a row.",
+                     "160k steps in all — today makes day 27.",
+                     "160k over nine days, with 25,507 in a single day on the 23rd.",
+                     ""):
+            self.assertFalse(spotter.claims_one_day(text, self.c), text)
+
+
+class ComposeCatchup(unittest.TestCase):
+    def test_prompt_says_several_days(self):
+        llm = FakeLLM(["Nine days, 160k in all."])
+        spotter.compose(llm, nine_day_ctx())
+        system, user = llm.prompts[0]
+        self.assertEqual(system, GOLDEN["nine_days"]["system"])     # system prompt untouched
+        self.assertIn("They just logged: 160,058 steps over 9 days.", user)
+        self.assertIn("ADDED TOGETHER", user)
+        self.assertIn("Steps: 160,058 steps over 9 separate days (19 Nov to 27 Nov); best single "
+                      "day 25,507 steps on 23 Nov; about 17,784 steps a day", user)
+        self.assertIn("logged = 160,058 steps over 9 days (19 Nov to 27 Nov)", user)
+        self.assertIn("best_single_day = 25,507 steps on 23 Nov", user)
+        self.assertNotIn("logged = 160,058 steps\n", user)
+
+    def test_good_reply_is_kept(self):
+        llm = FakeLLM(["Nine days, 160k in all, and 25,507 on the 23rd."])
+        notes = []
+        prose, from_llm = spotter.compose(llm, nine_day_ctx(), notes)
+        self.assertEqual((llm.calls, from_llm, notes), (1, True, []))
+        self.assertEqual(bare(prose), "Nine days, 160k in all, and 25,507 on the 23rd.")
+
+    def test_one_day_reply_is_written_again(self):
+        llm = FakeLLM([BAD_REPLY, "Nine days caught up, 160k in all. Day 27."])
+        notes = []
+        prose, from_llm = spotter.compose(llm, nine_day_ctx(), notes)
+        self.assertEqual(llm.calls, 2)
+        self.assertTrue(from_llm)
+        self.assertEqual(bare(prose), "Nine days caught up, 160k in all. Day 27.")
+        self.assertIn("It put a total of several days into one day", llm.prompts[1][1])
+        self.assertEqual(len(notes), 1)
+        self.assertIn("written again", notes[0])
+
+    def test_wrong_twice_sends_the_plain_line(self):
+        llm = FakeLLM([BAD_REPLY, "Still 160k steps in one day."])
+        notes = []
+        prose, from_llm = spotter.compose(llm, nine_day_ctx(), notes)
+        self.assertEqual((llm.calls, from_llm), (2, False))
+        self.assertIn("plain line sent instead", notes[0])
+        # milestone keeps its own template, which never names the amount
+        self.assertEqual(bare(prose), bare(GOLDEN["nine_days"]["fallback"]))
+
+    def test_fallback_for_a_plain_catchup(self):
+        ctx = dict(nine_day_ctx(), outcome="continuing")
+        self.assertEqual(bare(spotter.fallback_line(ctx)),
+                         "<@U0B1DHRJQTU> caught up on 9 days of steps: 160,058 steps in all. Day 27.")
+
+    def test_no_reply_at_all_sends_the_plain_line(self):
+        llm = FakeLLM([])
+        prose, from_llm = spotter.compose(llm, nine_day_ctx(), [])
+        self.assertFalse(from_llm)
+        self.assertEqual(llm.calls, 1)
+
+
+class AmountReactions(unittest.TestCase):
+    """The extra reaction for a day past a line (AMOUNT_REACTIONS), on top of the others."""
+
+    def steps(self, *days):
+        return spotter.amount_reaction("ISTEPS", list(days))
+
+    def test_steps_lines(self):
+        for after, name in ((9999, ""), (10000, "salute-jb"), (14999, "salute-jb"),
+                            (15000, "mountie-salute"), (19999, "mountie-salute"),
+                            (20000, "salute"), (24999, "salute"), (25000, "faint"),
+                            (60000, "faint")):
+            self.assertEqual(self.steps((0, after)), name, after)
+
+    def test_only_a_crossing_counts(self):
+        self.assertEqual(self.steps((6000, 12000)), "salute-jb")    # second post took it over
+        self.assertEqual(self.steps((12000, 13000)), "")            # already over 10k: nothing new
+        self.assertEqual(self.steps((12000, 16000)), "mountie-salute")
+        self.assertEqual(self.steps((10000, 10500)), "")            # exactly 10k was crossed before
+
+    def test_several_days_take_the_biggest(self):
+        moves = [(0, c["count"]) for c in NINE_DAYS["per_day"]]       # best day 25,507
+        self.assertEqual(self.steps(*moves), "faint")
+        self.assertEqual(self.steps((0, 8474), (0, 10262)), "salute-jb")
+        self.assertEqual(self.steps(), "")
+
+    def test_only_listed_activities(self):
+        self.assertEqual(spotter.amount_reaction("IPUSHUP", [(0, 50000)]), "")
+        self.assertEqual(spotter.amount_reaction("IPLANKED", [(0, 50000)]), "")
+
+    def test_reusable_with_other_rules(self):
+        rules = ((50, "muscle"), (100, "100"))
+        self.assertEqual(spotter.amount_reaction("IPUSHUP", [(0, 60)], rules), "muscle")
+        self.assertEqual(spotter.amount_reaction("IPUSHUP", [(60, 120)], rules), "100")
+        self.assertEqual(spotter.amount_reaction("IPUSHUP", [(0, 40)], rules), "")
+
+    def test_rules_are_well_formed(self):
+        path = os.path.join(HERE, "..", "slack_emojis", "emojis.json")
+        if not os.path.exists(path):
+            self.skipTest("slack_emojis/emojis.json not found")
+        with open(path, encoding="utf-8") as handle:
+            emojis = json.load(handle)["emoji"]          # Slack's emoji.list: {"emoji": {name: url}}
+        # A standard Slack emoji is not in the workspace file: list it here when one is used.
+        standard = set()
+        for keyword, rules in spotter.AMOUNT_REACTIONS.items():
+            self.assertIn(keyword, spotter.ACTIVITIES)
+            lines = [line for line, _name in rules]
+            self.assertEqual(lines, sorted(set(lines)), keyword)
+            for _line, name in rules:
+                self.assertNotIn(":", name)
+                self.assertTrue(name in emojis or name in standard, name)
+
+    def test_day_moves_from_fold_entries(self):
+        ctx = {"keyword": "ISTEPS", "row_type": spotter.ACTIVITIES["ISTEPS"]["row_type"],
+               "user_id": "U1", "user_name": "U1", "message_ts": "1.1", "source": "channel"}
+        day = spotter.as_date("2026-11-27")
+        _fields, events, row = spotter.fold_entries(
+            None, [{"day": day, "total": 6000, "max_per_set": 6000}], ctx)
+        self.assertEqual(spotter.day_moves(events), [(0, 6000)])
+        row = dict(row, last_processed_ts="1.1")
+        ctx["message_ts"] = "2.2"
+        _fields, events, _row = spotter.fold_entries(
+            row, [{"day": day, "total": 6000, "max_per_set": 6000}], ctx)
+        self.assertEqual(spotter.day_moves(events), [(6000, 12000)])
+        self.assertEqual(spotter.amount_reaction("ISTEPS", spotter.day_moves(events)), "salute-jb")
+
+    def test_switch(self):
+        for value, mode in ((None, "on"), ("", "on"), ("off", "off"), (" Off ", "off"),
+                            ("x", "on")):
+            self.assertEqual(spotter.amount_reactions_mode(value), mode, value)
+
+
+if __name__ == "__main__":
+    random.seed(0)
+    unittest.main(verbosity=2)
