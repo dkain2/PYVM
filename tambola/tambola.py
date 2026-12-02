@@ -326,6 +326,12 @@ BUTTONS  (every action_id starts `tambola_click_`; a real game's value is tb|<ki
                                      where the channel would not take the note)
     blank_<row>_<column>             a blank square on a ticket sent before tickets lost their blanks: does nothing
     test games use  tbt|<kind>|<json>  for all of these.
+    home                             (in diceup_home_start_tambola_click_home) Start Tambola on DiceUp's Home tab: the
+                                     same as typing itambola in the channel picked there (read from the press's
+                                     view.state, picker diceup_home_channel). Joins a public channel it is not in
+                                     (channels:join); where it cannot get in, the presser gets a private message to
+                                     /invite the app. The click recipe needs nothing new: its filter (contains
+                                     tambola_click_) and its `payload` already carry it.
 
 Input / output schema: tambola_input_schema.json / tambola_output_schema.json
 """
@@ -360,6 +366,7 @@ SLACK_USER_URL = "https://slack.com/api/users.info"
 SLACK_MEMBERS_URL = "https://slack.com/api/conversations.members"
 SLACK_REPLIES_URL = "https://slack.com/api/conversations.replies"
 SLACK_OPEN_URL = "https://slack.com/api/conversations.open"
+SLACK_JOIN_URL = "https://slack.com/api/conversations.join"
 
 # Short: a Workato Python step is stopped at 90 seconds, and one slow call must not carry it past that.
 HTTP_TIMEOUT = 12
@@ -1112,6 +1119,8 @@ SIZE_ACTION = ACTION_PREFIX + "size"
 BOARD_ACTION = ACTION_PREFIX + "board"
 WINNERS_ACTION = ACTION_PREFIX + "winners"
 BLANK_ACTION = ACTION_PREFIX + "blank_"
+HOME_ACTION = ACTION_PREFIX + "home"              # DiceUp's home tab Start button: diceup_home_start_tambola_click_home
+HOME_PICKER = "diceup_home_channel"               # the home tab's channel picker (its action id starts so)
 WINNERS_BUTTON = ACTION_PREFIX + "showwinners"    # the organizer's Show / Hide winners (not the setup dropdown's id)
 MENUS = ("size", "board", "winners")              # the setup card's dropdowns in the order they are drawn, named
 MENU_ACTION = {"size": SIZE_ACTION, "board": BOARD_ACTION, "winners": WINNERS_ACTION}
@@ -2900,6 +2909,71 @@ def start_setup(input, result, token, table, flags):
     result["ok"] = True
 
 
+# --------------------------------------------------------------------------
+# Start from DiceUp's home tab
+# --------------------------------------------------------------------------
+
+NOT_IN_CHANNEL = ("not_in_channel", "channel_not_found", "is_archived")
+
+
+def home_channel(input):
+    """The channel picked in the DiceUp home tab's picker, from the press's view state (a home tab press has no channel
+    of its own). "" when none was picked."""
+    payload = read_payload(input.get("payload")) or {}
+    view = payload.get("view") if isinstance(payload.get("view"), dict) else {}
+    for state in (view.get("state"), payload.get("state"), input.get("state")):
+        if isinstance(state, str):
+            try:
+                state = json.loads(state)
+            except ValueError:
+                continue
+        values = state.get("values") if isinstance(state, dict) else None
+        for block in (values.values() if isinstance(values, dict) else []):
+            for action_id, element in (block.items() if isinstance(block, dict) else []):
+                if str(action_id).startswith(HOME_PICKER) and isinstance(element, dict):
+                    chosen = element.get("selected_conversation") or element.get("selected_channel")
+                    if chosen:
+                        return str(chosen).strip()
+    return ""
+
+
+def click_home(input, result, token, table):
+    """Start on DiceUp's home tab: exactly what typing itambola in the channel picked there does (the setup card, only
+    the presser sees it; or their controls / ticket when they already run / play a game there). The bot joins a public
+    channel it is not in; where it cannot get in, the presser gets a private message saying to /invite it."""
+    result["mode"] = "home"
+    user, channel = result["user_id"], home_channel(input)
+    if not user:
+        result["error"] = "user_id is required (map payload)"
+        return
+    if not channel:                                        # the home tab itself tells them to pick one
+        result["ok"], result["skipped"] = True, "Start on the home tab without a channel picked"
+        return
+    if not token:
+        result["error"] = "slack_bot_token is required"
+        return
+    result["channel"] = channel
+    setup = dict(input, channel=channel, text="itambola", message_ts="", thread_ts="")
+    flags = {"testing": False, "skip_post": False}
+    start_setup(setup, result, token, table, flags)
+    if result["ok"] or not any(w in result["error"] for w in NOT_IN_CHANNEL):
+        return
+    if channel.startswith("C"):                            # a public channel can be joined (channels:join)
+        _joined, join_error = _slack_call(token, SLACK_JOIN_URL, {"channel": channel})
+        if join_error:
+            result["warnings"].append("could not join <#{}>: {}".format(channel, join_error))
+        else:
+            result["error"] = ""
+            start_setup(setup, result, token, table, flags)
+            if result["ok"] or not any(w in result["error"] for w in NOT_IN_CHANNEL):
+                return
+    text = (":wave: I could not open Tambola in <#{}>: I am not in that channel. Type `/invite @DiceUp` there (or add "
+            "the app from the channel's settings), then press *Start Tambola* on my Home tab again.".format(channel))
+    _dm, _ts, dm_error = slack_dm(token, user, text, [{"type": "section", "text": {"type": "mrkdwn", "text": text}}])
+    if dm_error:
+        result["warnings"].append("could not tell {} either: {}".format(user, dm_error))
+
+
 def create_game_row(table, g, stamp):
     """(outcome, row). created; exists (the lobby is already up); lost (another press set the game up at
     the same moment and the earlier click keeps it); failed."""
@@ -4080,6 +4154,9 @@ def main(input):
 
 def _run(input, result, table, value, action_id, is_click):
     token = str(input.get("slack_bot_token") or "").strip()
+    if is_click and HOME_ACTION in action_id:               # Start on DiceUp's home tab: no channel of its own
+        click_home(input, result, token, table)
+        return
     if is_click:
         if not result["user_id"] or not result["channel"]:
             result["error"] = "user_id and channel are both required"

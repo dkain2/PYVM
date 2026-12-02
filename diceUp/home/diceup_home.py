@@ -3,7 +3,7 @@ DiceUp Home -- the app's Slack HOME TAB: which games there are, a button to star
 every game, read from the DiceUp data table. One Python step, two recipes (a Workato step is one file, so it routes on what
 it is given):
 
-    `payload` or `action_id` present  ->  a button / menu on the home tab was used          (mode click)
+    `action_button_payload` present  ->  a button on the home tab was used                         (mode click)
     otherwise, a `user_id`            ->  someone opened the app's home tab (app_home_opened) (mode home)
 
 WHAT THE HOME TAB SHOWS  (top to bottom)
@@ -46,16 +46,19 @@ THE BLOCKS  (feature names; input `features` works like error_slack's slack_feat
 STARTING A GAME FROM THE HOME TAB
     1  The person picks a channel in the picker and presses Start <game> on the game's card. (Pressing Start without a
        channel puts a notice on the home tab: pick a channel first.)
-    2  This step posts a short line in that channel ("@person is setting up a game of Tambola here"), which also proves the
-       bot can post there. Not in the channel: a public channel is joined (channels:join) and the line posted again; a
-       private one, or a join that fails, gives a notice telling the person to /invite the app. announce_start = no posts
-       nothing (and checks nothing).
-    3  It RETURNS the hand-off for the game's own step: start_game, start_text (the word, itambola), start_channel,
-       start_user_id, start_message_ts (the line just posted). The recipe, IF start_game = tambola, runs the tambola step
-       with text = start_text, user_id = start_user_id, channel = start_channel, message_ts = start_message_ts (thread_ts
-       blank), plus its tokens and env. Tambola then shows its setup card, which only the person sees, in that channel,
-       exactly as if they had typed the word there. This step never imports or runs tambola: a Workato step is one file.
-    4  The home tab is published again with a notice and an Open channel button (a link to the line it posted).
+    2  TAMBOLA (a game with `click_start`): the button's action id is diceup_home_start_tambola_click_home. It starts
+       with diceup_home_, so this step's click recipe refreshes the home tab with a notice ("Tambola is opening in
+       #channel") and an Open channel button; and it contains tambola_click_, so tambola's OWN click recipe takes the
+       same press and does what typing itambola in that channel does: the setup card, which only the person sees (their
+       controls or ticket if they already run or play a game there). Tambola reads the channel from the picker in the
+       press's view state, joins a public channel it is not in, and messages the person to /invite the app where it
+       cannot get in. This step posts nothing in the channel and needs nothing in either recipe. start_route = game.
+    3  A game WITHOUT click_start (the older hand-off, start_route = handoff): this step posts a short line in the
+       channel ("@person is setting up a game of X here"; announce_start = no posts nothing), joining a public channel it
+       is not in, and RETURNS start_game, start_text (the word), start_channel, start_user_id, start_message_ts for the
+       recipe to run that game's step with (an IF on start_game). This step never imports or runs a game: a Workato
+       step is one file.
+    4  The home tab is published again with the notice.
 
 THE TABLE  DiceUp, the generic table every Slack game writes to. Input `env` picks the workspace's table: dev for the dev
     one, anything else (blank too) prod's, so a recipe in production needs nothing mapped; the dev recipe maps env = dev
@@ -74,17 +77,27 @@ ADDING A GAME  (no code change needed for one that keeps the same row convention
           "word": "itrivia", "coming_soon": true}]
     Missing fields take defaults: rows <key>_game / <key>_player / <key>_win, tambola's statuses, no prizes list
     (prize keys are shown as they are), grand_prize blank (no grand-prize column). {"key": "tambola", "enabled": false}
-    hides a game. A game's Start button hands off start_game = its key; the recipe needs an IF for it.
+    hides a game. A game's Start button hands off start_game = its key (the recipe needs an IF for it), unless it has
+    "click_start": the action id fragment its own click recipe lets through (tambola: tambola_click_home), and then the
+    game's click recipe takes the press itself.
 
 THE TWO RECIPES
     Home     Slack event app_home_opened -> this step. Map user_id <- event.user and tab <- event.tab (a "messages" tab is
              skipped), private_metadata <- event.view.private_metadata (keeps the period chosen; optional), plus
              slack_bot_token, workato_api_token and env.
-    Click    Slack interactivity, filtered to action_id STARTING WITH `diceup_home_` -> this step. Map `payload`, the whole
-             block_actions object as JSON text (formula mode .to_json), plus the two tokens and env. Then an IF on
-             start_game for each game's hand-off (step 3 above). Link buttons are named diceup_link_* so the filter never
-             passes them. Field-by-field still works: action_id, user_id, selected_channel, selected_period,
-             private_metadata.
+    Click    Workbot for Slack, new event block_actions:button, filtered to action_id STARTING WITH `diceup_home_` -> this
+             step. Map ONE field, `action_button_payload`: the trigger's whole output (the {"block_actions:button": {...}}
+             object; .to_json, the object itself, or its printed Ruby / Python form all work). The step finds the
+             interaction inside it and reads the action id, the value, who pressed, the channel in the picker, the period
+             and private_metadata itself. Plus the two tokens and env (and an IF on start_game only for a game without
+             click_start: tambola needs none). Every button on the page starts `diceup_home_`: Start
+             (diceup_home_start_<game>, tambola's diceup_home_start_tambola_click_home), the period
+             (diceup_home_period_<7|30|90|all>) and Refresh, so one button trigger covers them all. Picking a channel fires
+             no button event, which is right: the picker is read from the view's state when Start is pressed. Link buttons
+             are named diceup_link_* so the filter never passes them.
+             `period_control` = dropdown brings back the old period dropdown (diceup_home_period, a static_select: a
+             button trigger never sees it). A click reads NOTHING else: user_id, tab and private_metadata are the Home
+             recipe's inputs only.
     Slack app: App Home > Home Tab on; event app_home_opened subscribed. Scopes: chat:write (the line in the channel),
     channels:join (optional, to join a public channel by itself). views.publish needs no scope of its own.
 
@@ -102,7 +115,7 @@ import urllib.request
 from collections import Counter
 from datetime import date, datetime, timedelta, timezone
 
-VERSION = "1.0.0"
+VERSION = "1.3.1"
 
 # --------------------------------------------------------------------------------------------- endpoints and tables
 
@@ -129,7 +142,7 @@ _sleep = time.sleep
 ACTION_PREFIX = "diceup_home_"                 # the click recipe's filter: every action id that does something starts so
 ACT_START = ACTION_PREFIX + "start_"           # + game key
 ACT_CHANNEL = ACTION_PREFIX + "channel"        # the channel picker (a select: selecting alone does nothing)
-ACT_PERIOD = ACTION_PREFIX + "period"
+ACT_PERIOD = ACTION_PREFIX + "period"            # the dropdown; the buttons are diceup_home_period_<7|30|90|all>
 ACT_REFRESH = ACTION_PREFIX + "refresh"
 LINK_PREFIX = "diceup_link_"                   # link buttons: not passed by the filter
 WHERE_BLOCK = "diceup_home_where"
@@ -148,10 +161,12 @@ GAMES = (
                    ["full", "Full House"]],
         "grand_prize": "full",
         "live_hours": 12, "lobby_hours": 2,
+        # Start goes straight to tambola's own click recipe (its filter: action_id contains tambola_click_)
+        "click_start": "tambola_click_home",
     },
 )
 GAME_DEFAULTS = {"name": "", "emoji": ":game_die:", "tagline": "", "how": "", "word": "", "prizes": [], "grand_prize": "",
-                 "live_hours": 12, "lobby_hours": 2, "enabled": True, "coming_soon": False, "image_url": "",
+                 "live_hours": 12, "lobby_hours": 2, "enabled": True, "coming_soon": False, "image_url": "", "click_start": "",
                  "done": list(STATUS_DONE), "playing": list(STATUS_PLAYING), "waiting": list(STATUS_WAITING),
                  "cancelled": list(STATUS_CANCELLED)}
 
@@ -168,6 +183,7 @@ PEEL = ("adaptive", "charts", "tiles", "panels", "cards", "datatables", "tables"
 FEATURE_OF = {"data_visualization": "charts", "layout": "tiles", "container": "panels", "carousel": "cards", "card": "cards",
               "data_table": "datatables", "table": "tables", "rich_text": "rich", "condition": "adaptive"}
 MAX_BLOCKS = 100                # a home tab holds at most 100 blocks
+TILES_PER_ROW = 3               # Slack refuses a layout row of more ("no more than 3 items allowed", seen live)
 TOP_N = 10
 SECTION_MAX, FIELD_MAX, CARD_BODY, CARD_TEXT, BUTTON_MAX = 2900, 1900, 200, 150, 75
 MEDALS = ("first_place_medal", "second_place_medal", "third_place_medal")
@@ -688,7 +704,7 @@ def tiles(look, label, pairs):
     fields = {"type": "section", "block_id": look.bid("fields"), "fields": [mrk(clip(t, FIELD_MAX)) for t in texts[:10]]}
     if not look.on("tiles"):
         return [fields]
-    per_row = 4 if len(texts) in (4, 8) else 3
+    per_row = 2 if len(texts) in (4, 8) else TILES_PER_ROW      # four as 2 x 2: Slack allows 3 to a row at most
     rows = [{"items": [{"block": {"type": "section", "block_id": look.bid("tile"), "text": mrk(clip(t, 600))},
                         "width": "standard", "horizontal_alignment": "center"} for t in texts[s:s + per_row]]}
             for s in range(0, len(texts), per_row)]
@@ -709,9 +725,15 @@ def where_block(look, last_channel):
     return {"type": "actions", "block_id": WHERE_BLOCK, "elements": [picker]}
 
 
+def start_action(spec):
+    """diceup_home_start_<game>, or, for a game whose own click recipe starts it, diceup_home_start_<its click_start>
+    (tambola: diceup_home_start_tambola_click_home, which both this step's recipe and tambola's let through)."""
+    return ACT_START + (text_of(spec.get("click_start")).strip() or spec["key"])
+
+
 def start_button(spec):
     return {"type": "button", "text": pt("Start {}".format(spec["name"])), "style": "primary",
-            "action_id": ACT_START + spec["key"], "value": spec["key"]}
+            "action_id": start_action(spec), "value": spec["key"]}
 
 
 def game_blocks(look, games, stats_by_key):
@@ -1024,6 +1046,12 @@ def journey_blocks(look, prof):
     return blocks
 
 
+def period_buttons(period):
+    """The period as buttons (the default): a Workato button-click trigger (block_actions:button) never sees a dropdown."""
+    return [{"type": "button", "text": pt(label), "action_id": "{}_{}".format(ACT_PERIOD, key), "value": key,
+             **({"style": "primary"} if key == period else {})} for key, label, _d in PERIODS]
+
+
 def period_select(period):
     options = [{"text": pt(label), "value": key} for key, label, _d in PERIODS]
     return {"type": "static_select", "action_id": ACT_PERIOD, "placeholder": pt("Period"), "options": options,
@@ -1058,8 +1086,9 @@ def build_view(look, ctx):
     shown = [g for g in games if not g["coming_soon"] and g["key"] in stats_by_key]
     if shown:
         blocks += titled(look, ":bar_chart: At a glance", "Every game together. The period applies to everything below.")
-        blocks.append({"type": "actions", "block_id": look.bid("controls"), "elements": [
-            period_select(period), {"type": "button", "text": pt("Refresh"), "action_id": ACT_REFRESH, "value": "refresh"}]})
+        chooser = [period_select(period)] if ctx.get("period_control") == "dropdown" else period_buttons(period)
+        blocks.append({"type": "actions", "block_id": look.bid("controls"), "elements": chooser + [
+            {"type": "button", "text": pt("Refresh"), "action_id": ACT_REFRESH, "value": "refresh"}]})
         total = all_stats([stats_by_key[g["key"]] for g in shown])
         blocks += tiles(look, "All games", [("Games played", fmt_int(total["played"]), PERIOD_LABEL[period].lower()),
                                             ("Seats taken", fmt_int(total["seats"]), ""),
@@ -1150,16 +1179,88 @@ def publish(token, user_id, ctx, look, result, warnings):
 # ============================================================================================= the request
 
 
-def read_payload(inp):
-    raw = inp.get("payload")
-    if isinstance(raw, str) and raw.strip().startswith("payload="):
+def ruby_to_json(text):
+    """A Ruby hash as Workato prints one ({"a"=>1, "b"=>nil}) as JSON text. Only => and nil outside strings change."""
+    out, quote, i = [], "", 0
+    while i < len(text):
+        ch = text[i]
+        if quote:
+            out.append(ch)
+            if ch == "\\" and i + 1 < len(text):
+                out.append(text[i + 1])
+                i += 1
+            elif ch == quote:
+                quote = ""
+        elif ch == '"':
+            quote = ch
+            out.append(ch)
+        elif text.startswith("=>", i):
+            out.append(":")
+            i += 1
+        elif text.startswith("nil", i) and not (text[i - 1:i].isalnum() or text[i + 3:i + 4].isalnum()):
+            out.append("null")
+            i += 2
+        else:
+            out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def loose_object(raw):
+    """Whatever the click recipe mapped, as a dict or list: an object already, JSON, form-encoded payload=..., a Ruby hash
+    ("=>", nil) or a Python repr (single quotes, None, False). None when it is none of them."""
+    if isinstance(raw, (dict, list)):
+        return raw
+    text = text_of(raw).strip()
+    if not text:
+        return None
+    if text.startswith("payload="):
         from urllib.parse import parse_qs
-        raw = (parse_qs(raw.strip()).get("payload") or [""])[0]
-    data = parse_json(raw, {})
-    if isinstance(data, dict) and len(data) == 1 and isinstance(next(iter(data.values())), dict) \
-            and "actions" in next(iter(data.values())):
-        data = next(iter(data.values()))                                # Workato's {"block_actions:button": {...}} wrapper
-    return data if isinstance(data, dict) else {}
+        text = (parse_qs(text).get("payload") or [""])[0].strip()
+    for attempt in (lambda t: json.loads(t), lambda t: json.loads(ruby_to_json(t))):
+        try:
+            return attempt(text)
+        except ValueError:
+            pass
+    try:
+        import ast
+        value = ast.literal_eval(text)
+        return value if isinstance(value, (dict, list)) else None
+    except (ValueError, SyntaxError, MemoryError, RecursionError):
+        return None
+
+
+def find_interaction(value, depth=0):
+    """The block_actions object inside whatever was given: Workato's trigger output {"block_actions:button": {...}}, a
+    {"payload": "..."} wrapper, or the bare interaction. Searched breadth first, a few levels down; {} when none."""
+    if depth > 5:
+        return {}
+    value = loose_object(value) if not isinstance(value, (dict, list)) else value
+    if isinstance(value, dict):
+        if isinstance(value.get("actions"), list) or value.get("type") == "block_actions":
+            return value
+        for child in value.values():                                    # objects first, then text that may hold one
+            if isinstance(child, (dict, list)):
+                found = find_interaction(child, depth + 1)
+                if found:
+                    return found
+        for child in value.values():
+            if isinstance(child, str) and (child.strip()[:1] in ("{", "[") or child.strip().startswith("payload=")):
+                found = find_interaction(child, depth + 1)
+                if found:
+                    return found
+    elif isinstance(value, list):
+        for child in value[:5]:
+            found = find_interaction(child, depth + 1)
+            if found:
+                return found
+    return {}
+
+
+def read_payload(inp):
+    """The interaction from action_button_payload (the click trigger's whole output, any shape); {} when none."""
+    raw = inp.get("action_button_payload")
+    return find_interaction(raw) if text_of(raw).strip() else {}
 
 
 def picked_channel(state):
@@ -1176,19 +1277,24 @@ def picked_channel(state):
 
 
 def parse_click(inp):
+    """Everything about a press, from action_button_payload alone."""
     payload = read_payload(inp)
     actions = payload.get("actions") if isinstance(payload.get("actions"), list) else []
     action = as_dict(actions[0]) if actions else {}
     view = as_dict(payload.get("view"))
-    period_choice = as_dict(action.get("selected_option")).get("value") if action.get("action_id") == ACT_PERIOD else ""
+    action_id = text_of(action.get("action_id")).strip()
+    period_choice = ""
+    if action_id.startswith(ACT_PERIOD):                                # the dropdown, or a button diceup_home_period_<key>
+        period_choice = as_dict(action.get("selected_option")).get("value") or action.get("value") \
+            or action_id[len(ACT_PERIOD):].lstrip("_")
     return {
-        "action_id": text_of(inp.get("action_id") or action.get("action_id")).strip(),
-        "value": text_of(inp.get("value") or action.get("value")).strip(),
-        "user_id": text_of(inp.get("user_id") or as_dict(payload.get("user")).get("id")).strip(),
-        "channel": text_of(inp.get("selected_channel")).strip() or picked_channel(view.get("state"))
+        "action_id": action_id,
+        "value": text_of(action.get("value")).strip(),
+        "user_id": text_of(as_dict(payload.get("user")).get("id")).strip(),
+        "channel": picked_channel(view.get("state"))
         or text_of(action.get("selected_conversation")).strip(),
-        "period": text_of(inp.get("selected_period") or period_choice).strip(),
-        "metadata": parse_json(inp.get("private_metadata") or view.get("private_metadata"), {}),
+        "period": text_of(period_choice).strip(),
+        "metadata": parse_json(view.get("private_metadata"), {}),
     }
 
 
@@ -1220,14 +1326,25 @@ def permalink(token, channel, ts):
 
 def do_start(token, click, games, result, warnings, announce_start):
     """The Start button. -> the notice for the home tab. Fills the start_* outputs when the game can be handed off."""
-    key = click["action_id"][len(ACT_START):] or click["value"]
-    spec = next((g for g in games if g["key"] == key), None)
+    spec = next((g for g in games if start_action(g) == click["action_id"]), None) \
+        or next((g for g in games if g["key"] in (click["value"], click["action_id"][len(ACT_START):])), None)
     if not spec or spec["coming_soon"]:
         return {"text": ":warning: That game cannot be started yet."}
     channel = click["channel"]
     if not channel:
         return {"text": ":point_up: *Pick a channel first*, in the picker under Available games, then press *Start {}* "
                         "again.".format(sx(spec["name"]))}
+    if text_of(spec.get("click_start")).strip() and click["action_id"] != start_action(spec):
+        # a button from a page drawn before the game had click_start: the game's recipe never saw this press. The page
+        # is published again with the right button, so the next press reaches it.
+        result["start_route"] = "stale"
+        return {"text": ":arrows_counterclockwise: *This page was out of date*, so {} did not start. It is fresh now: "
+                        "press *Start {}* again.".format(sx(spec["name"]), sx(spec["name"]))}
+    if text_of(spec.get("click_start")).strip():          # the game's own click recipe took this same press
+        result.update({"start_route": "game", "start_channel": channel, "start_user_id": click["user_id"]})
+        return {"text": ":white_check_mark: *{} is opening in <#{}>.* Your setup card, which only you see, is waiting "
+                        "there. If I am not in that channel I will message you what to do.".format(sx(spec["name"]), channel),
+                "url": "https://slack.com/app_redirect?channel={}".format(channel), "button": "Open channel"}
     ts, problem = "", ""
     if announce_start:
         ts, problem = announce(token, channel, click["user_id"], spec, warnings)
@@ -1237,7 +1354,7 @@ def do_start(token, click, games, result, warnings, announce_start):
     if problem:
         result["error"] = "could not post in the channel: " + clip(problem, 300)
         return {"text": ":warning: I could not post in <#{}>: {}".format(channel, sx(clip(problem, 200)))}
-    result.update({"start_game": spec["key"], "start_text": spec["word"], "start_channel": channel,
+    result.update({"start_route": "handoff", "start_game": spec["key"], "start_text": spec["word"], "start_channel": channel,
                    "start_user_id": click["user_id"], "start_message_ts": ts})
     link = permalink(token, channel, ts) if ts else ""
     result["start_permalink"] = link
@@ -1252,7 +1369,7 @@ OUTPUT_DEFAULTS = (("ok", False), ("error", ""), ("warnings", []), ("mode", ""),
                    ("user_id", ""), ("env", ""), ("period", ""), ("published", False), ("look_used", ""), ("blocks", 0),
                    ("view_json", ""), ("rows_read", 0), ("partial", False), ("games_shown", 0), ("notice", ""),
                    ("start_game", ""), ("start_text", ""), ("start_channel", ""), ("start_user_id", ""),
-                   ("start_message_ts", ""), ("start_permalink", ""),
+                   ("start_message_ts", ""), ("start_permalink", ""), ("start_route", ""),
                    ("your_games", 0), ("your_prizes", 0), ("your_grand_prizes", 0), ("your_hosted", 0), ("your_badges", 0),
                    ("your_stats_json", ""), ("elapsed_ms", 0))
 
@@ -1300,7 +1417,7 @@ def run(inp, result, warnings, started):
     env = env_named(inp.get("env"))
     preview = truthy(inp.get("preview"))
     result["env"] = env
-    is_click = bool(text_of(inp.get("payload")).strip() or text_of(inp.get("action_id")).strip())
+    is_click = bool(text_of(inp.get("action_button_payload")).strip())
     result["mode"] = "click" if is_click else "home"
     games = game_list(inp.get("games_json"), warnings)
 
@@ -1318,7 +1435,7 @@ def run(inp, result, warnings, started):
             result.update({"ok": True, "action": "channel", "skipped": "a channel was picked: nothing to do until Start"})
             return
         if not click["user_id"]:
-            result["error"] = "user_id is needed (map payload, or user_id)"
+            result["error"] = "no user in action_button_payload (map the click trigger's whole output)"
             return
         if not token and not preview:
             result["error"] = "slack_bot_token is required"
@@ -1326,9 +1443,9 @@ def run(inp, result, warnings, started):
         if click["action_id"].startswith(ACT_START):
             result["action"] = "start"
             notice = do_start(token, click, games, result, warnings, truthy(inp.get("announce_start"), True) and not preview)
-            if click["channel"] and result["start_game"]:
+            if click["channel"] and result["start_route"] in ("game", "handoff"):
                 last_channel = click["channel"]
-        elif click["action_id"] == ACT_PERIOD:
+        elif click["action_id"].startswith(ACT_PERIOD):
             result["action"] = "period"
         elif click["action_id"] == ACT_REFRESH:
             result["action"] = "refresh"
@@ -1371,7 +1488,8 @@ def run(inp, result, warnings, started):
     look = Look(choice(inp.get("features"), FEATURES, DEFAULT_FEATURES))
     ctx = {"games": games, "stats": stats, "period": period, "env": env, "viewer": user, "top": top, "now": now,
            "notice": notice, "last_channel": last_channel, "profile": prof, "rows": len(rows), "partial": partial,
-           "read_failed": failed and bool(text_of(inp.get("workato_api_token")).strip()), "preview": preview}
+           "read_failed": failed and bool(text_of(inp.get("workato_api_token")).strip()), "preview": preview,
+           "period_control": "dropdown" if text_of(inp.get("period_control")).strip().lower() == "dropdown" else "buttons"}
     result.update({"period": period, "rows_read": len(rows), "partial": partial, "games_shown": len(games),
                    "notice": notice["text"] if notice else ""})
     published = publish(token, user, ctx, look, result, warnings)

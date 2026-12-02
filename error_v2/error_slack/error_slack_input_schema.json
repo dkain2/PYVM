@@ -21,9 +21,13 @@
       [
         "Post the genie's diagnosis",
         "genie"
+      ],
+      [
+        "Post the Jira ticket",
+        "jira"
       ]
     ],
-    "hint": "Blank = a genie_response (or genie_error) means genie, a payload or action_id means click, a slack_channel_id (or alert_json) means post."
+    "hint": "Blank = a genie_response (or genie_error) means genie, a payload or action_id means click, a genie_context means genie, a jira_context means jira, a slack_channel_id (or alert_json) means post."
   },
   {
     "control_type": "text",
@@ -85,7 +89,7 @@
     "name": "slack_features",
     "type": "string",
     "optional": true,
-    "hint": "POST, optional. Blank = headers, bar (the red sidebar), cards, panels, datatables, tables, rich, feedback, dividers (a line between the sections of the short look), flow (source > Workato > target with a cross on the failed system), headline (the one-sentence headline as a small grey line under the title), status_last (the status with Take it after What to do next and the buttons), records_after_error (the failed-records table right under the Error section instead of at the bottom), meta_context (the retry / time / environment line under the headline as small grey text instead of a section). Off by default: footer (a last line pointing to the email, with the error's reference), card_icons (the icons on What happened and Impact), flow_icons (the compass and the icons on the line under the systems in Where it broke; the tick and cross on the systems stay either way), clock_icon (the alarm clock before the time), professional (summary first, the status right under the title, no decorative emojis, the time in each reader's own time zone). Names listed = exactly those. 'all' = every one. '+charts' adds one, '-dividers' takes one away, 'none' = just sections. Off by default: grid (the 2 x 2 boxes: Slack refuses them inside the red-sidebar attachment, so it needs -bar), charts, tiles, adaptive, chips, markdown (used by the full look)."
+    "hint": "POST, optional. Blank = headers, bar (the red sidebar), cards, panels, datatables, tables, rich, feedback, dividers (a line between the sections of the short look), flow (source > Workato > target with a cross on the failed system), headline (the one-sentence headline as a small grey line under the title), status_last (the status with Take it after What to do next and the buttons), records_after_error (the failed-records table right under the Error section instead of at the bottom), meta_context (the retry / time / environment line under the headline as small grey text instead of a section). Off by default: footer (a last line pointing to the email, with the error's reference), card_icons (the icons on What happened and Impact), flow_icons (the compass and the icons on the line under the systems in Where it broke; the tick and cross on the systems stay either way), clock_icon (the alarm clock before the time), professional (summary first, the status right under the title, no decorative emojis, the time in each reader's own time zone). Names listed = exactly those. 'all' = every one. '+charts' adds one, '-dividers' takes one away, 'none' = just sections. Off by default: grid (the 2 x 2 boxes: Slack refuses them inside the red-sidebar attachment, so it needs -bar), charts, tiles, adaptive, chips, markdown (used by the full look). The Error log button is off; +error_log_button shows it."
   },
   {
     "control_type": "text",
@@ -119,7 +123,7 @@
         "no"
       ]
     ],
-    "hint": "POST. Blank = yes: email addresses in the error, the records and the details are shown as •••@domain.",
+    "hint": "POST. Blank = no: email addresses are shown. Yes = shown as •••@domain.",
     "toggle_hint": "Select from list",
     "toggle_field": {
       "control_type": "text",
@@ -285,12 +289,108 @@
     "hint": "DIAGNOSE, second call, optional: why the genie gave no answer (the genie step's error). That reply then says the diagnosis failed, instead of staying on 'Diagnosing...'."
   },
   {
+    "control_type": "text-area",
+    "label": "Jira context",
+    "name": "jira_context",
+    "type": "string",
+    "optional": true,
+    "hint": "Mode jira (the second call of Create Jira ticket): the Jira context output of the click's call of this step. It says which thread to answer in and holds the alert as it is now."
+  },
+  {
     "control_type": "text",
-    "label": "Extra people who may reprocess (per channel, JSON)",
+    "label": "Jira issue key",
+    "name": "jira_issue_key",
+    "type": "string",
+    "optional": true,
+    "hint": "The Key of the ticket the recipe's Jira 'Create issue' step made (e.g. DI-123). Mode jira: the thread gets it. Post: with auto_create_jira_ticket, the alert links to it instead of showing a Create Jira ticket button."
+  },
+  {
+    "control_type": "text",
+    "label": "Jira issue ID",
+    "name": "jira_issue_id",
+    "type": "string",
+    "optional": true,
+    "hint": "The ID of that ticket (optional, only kept for the record)."
+  },
+  {
+    "control_type": "text",
+    "label": "Jira issue self",
+    "name": "jira_issue_self",
+    "type": "string",
+    "optional": true,
+    "hint": "The Self link of that ticket (its API address): the ticket's page is worked out from it (https://<site>/browse/<key>)."
+  },
+  {
+    "control_type": "text",
+    "label": "Jira issue URL",
+    "name": "jira_issue_url",
+    "type": "string",
+    "optional": true,
+    "hint": "Optional: the ticket's page, when the recipe has it. Blank = worked out from Jira issue self."
+  },
+  {
+    "control_type": "text-area",
+    "label": "Jira error",
+    "name": "jira_error",
+    "type": "string",
+    "optional": true,
+    "hint": "Mode jira: why the Jira step failed (its error message). The thread says so and the Create Jira ticket button goes back on the alert."
+  },
+  {
+    "control_type": "text",
+    "label": "Jira host",
+    "name": "jira_host",
+    "type": "string",
+    "optional": true,
+    "hint": "The company's Jira site, e.g. https://coursera.atlassian.net. A ticket's page is this + /browse/<key>. Blank = https://coursera.atlassian.net. (The Self link of a ticket made over OAuth is on api.atlassian.com, which is not a page you can open.)"
+  },
+  {
+    "control_type": "text",
+    "label": "Jira assignee account id",
+    "name": "jira_assignee_id",
+    "type": "string",
+    "optional": true,
+    "hint": "JIRA. The accountId found for jira_assignee_email; blank = the default assignee was used."
+  },
+  {
+    "control_type": "text",
+    "label": "Jira attached file name",
+    "name": "jira_attachment",
+    "type": "string",
+    "optional": true,
+    "hint": "JIRA. The file name the Jira Upload attachment step returned; blank = not attached."
+  },
+  {
+    "control_type": "text",
+    "label": "Error file URL",
+    "name": "error_file_url",
+    "type": "string",
+    "optional": true,
+    "hint": "POST of a summary message: the shareable link of its CSV."
+  },
+  {
+    "control_type": "text",
+    "label": "Error file path",
+    "name": "error_file_path",
+    "type": "string",
+    "optional": true,
+    "hint": "POST of a summary message: the CSV's path in Workato FileStorage (attached to the Jira ticket on a click)."
+  },
+  {
+    "control_type": "text",
+    "label": "Extra people who may reprocess (comma separated Slack IDs)",
     "name": "allowed_user_ids",
     "type": "string",
     "optional": true,
-    "hint": "CLICK, optional. Text holding a JSON object of EXTRA people per channel, on top of the built-in team (always allowed): {\"C0123ABCD\": \"U111,U222\", \"C0456EFGH\": [\"U333\"]}. The key * = every channel. Plain \"U111,U222\" = those people in every channel. Blank = the team only."
+    "hint": "CLICK, optional. EXTRA people who may press Reprocess and Mark resolved on this recipe's messages, on top of the built-in team: Slack user IDs, comma separated, e.g. U0123ABCD,U0456EFGH. They are saved in the buttons when the message is posted."
+  },
+  {
+    "control_type": "text",
+    "label": "Extra people who may create Jira tickets (comma separated Slack IDs)",
+    "name": "allowed_jira_user_ids",
+    "type": "string",
+    "optional": true,
+    "hint": "CLICK, optional. EXTRA people who may press Create Jira ticket on this recipe's messages, on top of the built-in team: Slack user IDs, comma separated. Saved in the button when the message is posted (and with the logged error, for the daily summary)."
   },
   {
     "control_type": "integer",

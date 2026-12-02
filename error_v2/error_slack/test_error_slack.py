@@ -26,6 +26,7 @@ THE GROUPS
     TestPostButtons / TestPostShowsEveryInput / TestContract   buttons, every input shown, the notifier's facts are what this step reads
     TestShortLook     the default: short, business only, a 2 x 2 grid of boxes (never a carousel); clicks on grid buttons
     TestSchemas       the schema files match what main() reads and returns
+    TestJira          Create Jira ticket: the button (allowed / via Slack / auto), the packed fields, the click, the second call
 """
 
 import copy
@@ -45,6 +46,7 @@ import error_slack as ec  # noqa: E402
 
 STRANGER = "U0STRANGER9"                                                    # not on the team, not on any list
 ec.TEAM_USER_IDS = frozenset(ec.TEAM_USER_IDS | {"U0ADA0001"})          # the tests' usual clicker is on the team
+ec.JIRA_USER_IDS = frozenset(ec.JIRA_USER_IDS | {"U0ADA0001"})          # and may create Jira tickets
 
 NOW = "2026-11-20T15:41:00-08:00"
 MASTER, RECIPE = "j-TestJob1-abcdef-CD", "70000001"
@@ -1311,7 +1313,7 @@ class TestCompactMessage(PostCase):
         blocks, _, _ = self.blocks()
         cards = [b for b in blocks if b["type"] == "carousel"][0]["elements"]
         ids = [c for c in cards if "Where to look" in c["title"]["text"]][0]
-        self.assertEqual([a["text"]["text"] for a in ids["actions"]], ["View job", "Open recipe"])
+        self.assertEqual([a["text"]["text"] for a in ids["actions"]], ["View job"])
         self.assertTrue(all(a["action_id"].startswith(ec.LINK_PREFIX) for a in ids["actions"]))
 
     def test_no_card_is_empty_and_every_card_has_an_id(self):
@@ -1596,7 +1598,7 @@ class TestPostButtons(PostCase):
 
     def test_the_link_buttons_come_first_and_view_job_is_primary(self):
         links = [e for e in self.elements() if e.get("url")]
-        self.assertEqual([e["text"]["text"] for e in links][:3], ["View job", "Open recipe", "Error file"])
+        self.assertEqual([e["text"]["text"] for e in links][:3], ["View job", "Error file"])
         self.assertEqual(links[0]["style"], "primary")
 
     def test_no_job_means_no_buttons_that_need_one(self):
@@ -1650,14 +1652,15 @@ class TestPostShowsEveryInput(PostCase):
         self.assertEqual(table["rows"][1][1], {"type": "raw_number", "value": 10, "text": "10"})
         self.assertEqual(table["rows"][1][0]["type"], "raw_text")
 
-    def test_emails_are_masked_by_default_and_can_be_shown(self):
+    def test_emails_are_shown_by_default_and_can_be_masked(self):
         facts = notifier_facts(error_details="Could not email jane.doe@example.com", to_email_address="data.team@example.com",
                                dataArray=[{"value1": "x@learner.org", "value2": "y", "value3": "BAD_THING:z"}], file_content="mail me at q@r.io")
-        text = self.text(facts)
+        text = self.text(facts, slack_mask_pii="yes")
         for address in ("jane.doe@example.com", "x@learner.org", "q@r.io", "data.team@example.com"):
             self.assertNotIn(address, text)
         self.assertIn("•••@example.com", text)
-        self.assertIn("jane.doe@example.com", self.text(facts, slack_mask_pii="no"))
+        self.assertIn("jane.doe@example.com", self.text(facts))
+        self.assertNotIn("•••@", self.text(facts))
 
     def test_mrkdwn_is_escaped(self):
         facts = notifier_facts()
@@ -1692,16 +1695,50 @@ class TestContract(PostCase):
     def test_the_facts_are_plain_json(self):
         json.dumps(notifier_facts())
 
-    def test_a_deferred_call_has_no_facts_so_nothing_is_posted(self):
+    def test_a_deferred_call_posts_nothing(self):
+        # user, 2026-12-02: "if frequency and threshold is set, no Slack alert". The live recipe calls this step whenever a channel
+        # is set, so the notifier's alert_json for a deferred call must stop the post: it once was empty, and this step then posted
+        # its bare fallback alert (priority High, no analysis, no Jira button) for every deferred error.
         sys.path.insert(0, NOTIFIER)
         import error_notification as en
         with open(os.path.join(NOTIFIER, "testdata", "sample_input.json"), encoding="utf-8") as handle:
             data = json.load(handle)
-        out = en.main(dict(data, ai="no", frequency=7))
-        self.assertEqual(out["alert_json"], "")
-        post_out, world = self.post(alert_json=out["alert_json"], recipe_name="x")
-        self.assertEqual(post_out["alert_source"], "inputs")                           # (the recipe only calls this step for an email)
+        for extra in ({"frequency": 2, "error_limit": 50}, {"frequency": 7}, {"error_limit": 50}):
+            out = en.main(dict(data, ai="no", jira_ticket_via_slack="true", **extra))
+            post_out, world = self.post(alert_json=out["alert_json"], recipe_name="x")
+            self.assertEqual((post_out["ok"], post_out["posted"], post_out["alert_source"]), (True, False, "alert_json"), extra)
+            self.assertEqual(post_out["skipped"], "not notified: the call asked for deferral (frequency / error_limit)")
+            self.assertEqual(world.slack_calls("chat.postMessage"), [], extra)
+        post_out, _ = self.post(alert_json="", recipe_name="x")                       # a notifier that failed: the bare alert still goes
+        self.assertEqual((post_out["posted"], post_out["alert_source"]), (True, "inputs"))
 
+
+
+class TestReprocessViaSlack(PostCase):
+    """user, 2026-12-01: the notifier's reprocess_via_slack (true by default); false = no Reprocess button on the Slack post."""
+
+    def test_true_or_missing_keeps_the_reprocess_button(self):
+        for facts in (notifier_facts(), notifier_facts(reprocess_via_slack="true")):
+            for look in ("new", "full", "old"):
+                blocks, _, _ = self.blocks(facts, slack_look=look)
+                self.assertIn(ec.ACT_REPROCESS, action_ids(blocks), look)
+        old = notifier_facts()
+        old.pop("reprocess_via_slack")                                  # an alert_json from before the switch
+        blocks, _, _ = self.blocks(old)
+        self.assertIn(ec.ACT_REPROCESS, action_ids(blocks))
+
+    def test_false_leaves_only_the_reprocess_button_out(self):
+        facts = notifier_facts(reprocess_via_slack=False)
+        self.assertIs(facts["reprocess_via_slack"], False)
+        for look in ("new", "full", "old"):
+            blocks, out, _ = self.blocks(facts, slack_look=look)
+            ids = action_ids(blocks)
+            self.assertNotIn(ec.ACT_REPROCESS, ids, look)
+            self.assertIn(ec.ACT_RESOLVE, ids, look)                    # the other buttons stay
+            self.assertIn(ec.ACT_ACK, ids, look)
+            self.assertEqual(out["warnings"], [], look)
+        blocks, _, _ = self.blocks(facts, slack_features="-bar +grid")
+        self.assertNotIn(ec.ACT_REPROCESS, action_ids(blocks))
 
 
 class TestShortLook(PostCase):
@@ -1724,10 +1761,10 @@ class TestShortLook(PostCase):
     def test_it_is_short_and_within_slacks_limits(self):
         blocks, out, _ = self.short()
         self.assertLessEqual(len(blocks), 19)
-        # meta line, error, the records | where it broke | what happened, impact, next, the buttons | the status with Take it
+        # headline, error, the records | meta line | where it broke | what happened, impact, next, the buttons | the status
         self.assertEqual([b["type"] for b in blocks],
-                         ["header", "context", "context", "divider", "rich_text", "divider", "data_table", "context", "divider",
-                          "context", "divider", "section", "section", "section", "actions", "divider", "section"])
+                         ["header", "context", "divider", "rich_text", "divider", "data_table", "context", "divider", "context",
+                          "divider", "context", "divider", "section", "section", "section", "actions", "divider", "section"])
         self.assertEqual(slack_problems(blocks), [])
         self.assertEqual(out["look_used"], "new")
         self.assertEqual(out["warnings"], [])                                   # no grid asked by default: no wasted retry
@@ -1921,7 +1958,7 @@ class TestShortLook(PostCase):
         self.assertEqual(status, len(kinds) - 1)
         self.assertEqual(kinds[table - 1], "divider")                                      # the records sit between the error and the flow
         self.assertEqual(kinds[kinds.index("actions") + 1], "divider")                     # after the summary and its buttons
-        self.assertEqual(kinds.count("divider"), 5)                                        # error | records | flow | summary | status
+        self.assertEqual(kinds.count("divider"), 6)                                        # error | records | meta | flow | summary | status
 
     def test_the_status_with_take_it_comes_after_what_to_do_next_and_the_buttons(self):
         # user, 2026-11-22: "keep the old formatting only, just bring the status section after What to do next"
@@ -1989,7 +2026,7 @@ class TestShortLook(PostCase):
         blocks, _, _ = self.short(facts)
         self.assertFalse([b for b in blocks if b.get("block_id", "").startswith("en_error")])   # really no error block
         kinds = [b["type"] for b in blocks]
-        self.assertEqual(kinds[:5], ["header", "context", "context", "divider", "data_table"])   # the records take the error's place
+        self.assertEqual(kinds[:4], ["header", "context", "divider", "data_table"])   # the records take the error's place
         self.assertTrue(any(b.get("block_id", "").startswith("en_flow") for b in blocks))
         self.assertFalse(any(a == b == "divider" for a, b in zip(kinds, kinds[1:])), kinds)
         self.assertEqual(slack_problems(blocks), [])
@@ -2082,10 +2119,10 @@ class TestShortLook(PostCase):
         self.assertEqual(slack_problems(blocks), [])
 
     def test_system_names_are_escaped_and_cannot_break_the_bold(self):
-        text = self.flow_of(self.short(self.flow_facts(target="Acme <CRM> & *Co*", target_obj="a@b.com"))[0])
+        text = self.flow_of(self.short(self.flow_facts(target="Acme <CRM> & *Co*", target_obj="a@b.com"), slack_mask_pii="yes")[0])
         self.assertIn("❌ *Acme &lt;CRM&gt; &amp; Co*", text)
         self.assertIn("Target object: •••@b.com", text)                               # emails are masked here as everywhere
-        old = self.flow_of(self.short(self.flow_facts(target="Acme <CRM> & *Co*", target_obj="a@b.com"), slack_features="+flow_icons")[0])
+        old = self.flow_of(self.short(self.flow_facts(target="Acme <CRM> & *Co*", target_obj="a@b.com"), slack_features="+flow_icons", slack_mask_pii="yes")[0])
         self.assertIn("❌ *Acme &lt;CRM&gt; &amp; Co*", old)
         self.assertIn("📥 •••@b.com", old)
 
@@ -2099,7 +2136,7 @@ class TestShortLook(PostCase):
 
     def test_the_headline_is_a_small_grey_context_block_under_the_title(self):
         facts = notifier_facts()
-        blocks, _, _ = self.short(facts)
+        blocks, _, _ = self.short(facts, slack_features="-meta_after_records")
         self.assertEqual([b["type"] for b in blocks[:3]], ["header", "context", "context"])
         head = blocks[1]
         self.assertTrue(head["block_id"].startswith("en_headline"))
@@ -2113,7 +2150,7 @@ class TestShortLook(PostCase):
     def test_the_meta_line_is_a_small_grey_context_block(self):
         # user, 2026-11-23: "bring this section as context: Will not auto retry · 21 Nov · 8:52 PM PST · DEVELOPMENT"
         facts = notifier_facts()
-        blocks, out, _ = self.short(facts)
+        blocks, out, _ = self.short(facts, slack_features="-meta_after_records")
         meta = blocks[2]
         self.assertEqual(meta["type"], "context")
         self.assertTrue(meta["block_id"].startswith("en_meta"))
@@ -2127,11 +2164,48 @@ class TestShortLook(PostCase):
 
     def test_minus_meta_context_puts_the_meta_line_back_as_a_section(self):
         facts = notifier_facts()
-        old, _, _ = self.short(facts, slack_features="-meta_context")
+        old, _, _ = self.short(facts, slack_features="-meta_context -meta_after_records")
         self.assertEqual([b["type"] for b in old[:3]], ["header", "context", "section"])
         self.assertIn("Will not auto retry", old[2]["text"]["text"])
-        new, _, _ = self.short(facts)
+        new, _, _ = self.short(facts, slack_features="-meta_after_records")
         self.assertEqual(meta_text(old[2]), meta_text(new[2]))                              # the same words, only the block differs
+
+    def test_the_meta_line_comes_after_the_error_and_the_records_before_where_it_broke(self):
+        # user, 2026-12-01: "bring this part after failed record tables divider, before where it broke ... want people to pay
+        # attention to error"
+        facts = notifier_facts()
+        blocks, _, _ = self.short(facts)
+        kinds = [b["type"] for b in blocks]
+        ids = [b.get("block_id", "") for b in blocks]
+        meta = next(i for i, x in enumerate(ids) if x.startswith("en_meta"))
+        flow = next(i for i, x in enumerate(ids) if x.startswith("en_flow"))
+        error, table = kinds.index("rich_text"), kinds.index("data_table")
+        self.assertEqual(kinds[:3], ["header", "context", "divider"])                     # the headline, then straight to the error
+        self.assertLess(error, table)
+        self.assertLess(table, meta)
+        self.assertEqual(flow, meta + 2)
+        self.assertEqual((kinds[meta - 1], kinds[meta + 1]), ("divider", "divider"))
+        self.assertIn("*Will not auto retry*", meta_text(blocks[meta]))
+        self.assertIn(facts["env"].upper(), meta_text(blocks[meta]))
+        self.assertFalse(any(a == b == "divider" for a, b in zip(kinds, kinds[1:])), kinds)
+        self.assertEqual(slack_problems(blocks), [])
+        self.assertIn("meta_after_records", ec.SLACK_FEATURES)
+        self.assertIn("meta_after_records", ec.DEFAULT_FEATURES)
+
+    def test_minus_meta_after_records_puts_the_meta_line_back_under_the_headline(self):
+        facts = notifier_facts()
+        new, _, _ = self.short(facts)
+        old, _, _ = self.short(facts, slack_features="-meta_after_records")
+        self.assertEqual([b["type"] for b in old[:4]], ["header", "context", "context", "divider"])
+        self.assertTrue(old[2]["block_id"].startswith("en_meta"))
+        moved = next(b for b in new if b.get("block_id", "").startswith("en_meta"))
+        self.assertEqual(meta_text(old[2]), meta_text(moved))                             # the same words, only the place differs
+        for features in ("-status_last", "-records_after_error", "-flow", "-meta_context", "-dividers"):
+            blocks, _, _ = self.short(facts, slack_features=features)
+            kinds = [b["type"] for b in blocks]
+            self.assertEqual(sum("Will not auto retry" in meta_text(b) for b in blocks), 1, features)
+            self.assertFalse(any(a == b == "divider" for a, b in zip(kinds, kinds[1:])), (features, kinds))
+            self.assertEqual(slack_problems(blocks), [], features)
 
     def test_without_the_headline_feature_it_is_the_old_bold_section(self):
         facts = notifier_facts()
@@ -2143,7 +2217,7 @@ class TestShortLook(PostCase):
 
     def test_the_headline_context_is_escaped_masked_and_never_empty(self):
         facts = self.flow_facts(headline="Failed <b> & mail me at a@b.com")
-        blocks, _, _ = self.short(facts)
+        blocks, _, _ = self.short(facts, slack_mask_pii="yes")
         self.assertEqual(blocks[1]["elements"][0]["text"], "Failed &lt;b&gt; &amp; mail me at •••@b.com")
         facts = self.flow_facts(headline="", error_plain="")
         blocks, _, _ = self.short(facts)
@@ -2323,7 +2397,7 @@ class TestShortLook(PostCase):
     def test_each_of_the_two_can_be_switched_off_alone(self):
         blocks, _, _ = self.short(slack_features="-flow")
         self.assertEqual(self.flow_of(blocks), "")
-        self.assertEqual([b["type"] for b in blocks].count("divider"), 4)            # the flow's own divider goes with it
+        self.assertEqual([b["type"] for b in blocks].count("divider"), 5)            # the flow's own divider goes with it
         blocks, _, _ = self.short(slack_features="-dividers")
         self.assertNotEqual(self.flow_of(blocks), "")
         self.assertNotIn("divider", [b["type"] for b in blocks])
@@ -2343,7 +2417,7 @@ class TestShortLook(PostCase):
     def test_the_grid_look_has_the_same_sections(self):
         blocks, _, _ = self.short(slack_features="-bar +grid")
         kinds = [b["type"] for b in blocks]
-        self.assertEqual(kinds.count("divider"), 5)
+        self.assertEqual(kinds.count("divider"), 6)
         self.assertIn("layout", kinds)
         self.assertNotEqual(self.flow_of(blocks), "")
         self.assertEqual(slack_problems(blocks), [])
@@ -2394,7 +2468,7 @@ class TestShortLook(PostCase):
         self.assertEqual([e["action_id"] for e in nxt["elements"]], [ec.ACT_REPROCESS, ec.ACT_RESOLVE, ec.ACT_GENIE])
         self.assertEqual(nxt["elements"][0]["confirm"]["confirm"]["text"], "Yes, reprocess")
         opened = [k for k in boxes["Open"]["child_blocks"] if k["type"] == "actions"][0]
-        self.assertEqual([e["text"]["text"] for e in opened["elements"]], ["View job", "Error file", "Open recipe"])
+        self.assertEqual([e["text"]["text"] for e in opened["elements"]], ["View job", "Error file"])
         self.assertTrue(all(e["action_id"].startswith(ec.LINK_PREFIX) for e in opened["elements"]))
 
     def test_without_the_grid_the_buttons_are_one_row(self):
@@ -2560,7 +2634,7 @@ class TestShortLook(PostCase):
     def test_emails_are_masked_and_the_mention_is_kept(self):
         facts = notifier_facts(error_details="Could not email jane.doe@example.com")
         facts["headline"] = "Could not email jane.doe@example.com"
-        blocks, _, _ = self.short(facts, slack_mention="<!subteam^S01>")
+        blocks, _, _ = self.short(facts, slack_mention="<!subteam^S01>", slack_mask_pii="yes")
         text = all_text(blocks)
         self.assertNotIn("jane.doe@example.com", text)
         self.assertIn("<!subteam^S01>", text)
@@ -3182,6 +3256,543 @@ class TestDiagnose(PostCase):
         self.assertEqual(ec.detect_mode({"payload": "{}"}, cfg), "click")
         self.assertEqual(ec.detect_mode({"mode": "genie"}, cfg), "genie")
         self.assertEqual(ec.detect_mode({}, ec.settings({"slack_channel_id": "C1"})), "post")
+
+
+class TestJira(PostCase):
+    """user, 2026-12-02: 'Create Jira ticket'. The button carries the notifier's ticket fields; the click hands them to the recipe's
+    Jira step and says so; the second call (mode jira) posts the ticket in the thread and links the alert to it."""
+
+    SELF = "https://coursera.atlassian.net/rest/api/2/issue/10234"
+    BROWSE = "https://coursera.atlassian.net/browse/DI-123"
+
+    def alert(self, facts=None, **extra):
+        facts = facts if facts is not None else notifier_facts(allowed_jira_ticket_creation="true")
+        blocks, out, _ = self.blocks(facts, **dict({"slack_look": "new"}, **extra))
+        return blocks, out
+
+    def jira_button(self, blocks):
+        found = [e for b in walk(blocks) if b.get("type") == "actions" for e in b["elements"] if e.get("action_id") == ec.ACT_JIRA]
+        return found[0] if found else None
+
+    def click_jira(self, blocks, world=None, value=None, user="U0ADA0001", **extra):
+        button = self.jira_button(blocks)
+        pl = payload(action_id=ec.ACT_JIRA, value=button["value"] if value is None else value, user=user,
+                     attachments=[{"color": ec.BAR_COLOR, "blocks": blocks}])
+        world = world or World(stored=stored_row())
+        data = {"payload": json.dumps(pl), "workato_api_token": "wt", "slack_bot_token": "xoxb-t", "now": NOW}
+        data.update(extra)
+        original = ec.http_json
+        ec.http_json = world
+        try:
+            out = ec.main(data)
+        finally:
+            ec.http_json = original
+        return out, world
+
+    def second(self, context, world=None, **extra):
+        world = world or World(stored=stored_row())
+        data = {"jira_context": context, "workato_api_token": "wt", "slack_bot_token": "xoxb-t", "now": NOW}
+        data.update(extra)
+        original = ec.http_json
+        ec.http_json = world
+        try:
+            out = ec.main(data)
+        finally:
+            ec.http_json = original
+        return out, world
+
+    # ---- the button
+    def test_the_action_id_is_caught_by_the_click_recipes_filter(self):
+        self.assertEqual(ec.ACT_JIRA, "error_notification_create_jira")
+        self.assertTrue(ec.ACT_JIRA.startswith(ec.ACTION_PREFIX))
+        self.assertEqual(ec.ACTIONS[ec.ACT_JIRA], "create_jira")
+        self.assertIn("create_jira", ec.HANDLERS)
+
+    def test_no_button_unless_the_notifier_asks(self):
+        for look in ("new", "full", "old"):
+            blocks, _ = self.alert(notifier_facts(), slack_look=look)
+            self.assertNotIn(ec.ACT_JIRA, action_ids(blocks), look)
+        old = notifier_facts()
+        for key in ("jira", "jira_button", "jira_auto", "jira_via_slack"):
+            old.pop(key)                                                       # an alert_json from before the feature
+        blocks, out = self.alert(old)
+        self.assertNotIn(ec.ACT_JIRA, action_ids(blocks))
+        self.assertTrue(out["posted"])
+
+    def test_allowed_puts_the_button_in_every_look(self):
+        for extra in ({"slack_look": "new"}, {"slack_look": "full"}, {"slack_look": "old"}, {"slack_look": "new", "slack_features": "-bar +grid"}):
+            blocks, out = self.alert(**extra)
+            self.assertEqual(action_ids(blocks).count(ec.ACT_JIRA), 1, extra)
+            self.assertEqual(slack_problems(blocks), [], extra)
+            self.assertEqual(out["warnings"], [], extra)
+        blocks, _ = self.alert()
+        button = self.jira_button(blocks)
+        self.assertEqual(button["text"]["text"], ":jira-new: Create Jira ticket")
+        self.assertEqual(button["confirm"]["confirm"]["text"], "Yes, create it")
+        row = [b for b in blocks if b["type"] == "actions" and b["block_id"].startswith(ec.ACTIONS_BLOCK_ID)][0]
+        self.assertEqual([e["action_id"] for e in row["elements"]][-1], ec.ACT_JIRA)     # after Diagnosis, nothing cut off
+        self.assertEqual(len(row["elements"]), 6)                                         # View job, Error file + four
+
+    def test_the_button_carries_the_job_and_the_packed_ticket(self):
+        facts = notifier_facts(allowed_jira_ticket_creation="true")
+        blocks, _ = self.alert(facts)
+        value = self.jira_button(blocks)["value"]
+        self.assertLessEqual(len(value), ec.JIRA_VALUE_MAX)
+        data = json.loads(value)
+        self.assertEqual((data["m"], data["r"]), (facts["master"] or facts["job_handle"], facts["recipe_id"]))
+        draft = ec.unpack_jira(data["z"])
+        self.assertEqual((draft["s"], draft["p"], draft["l"]), (facts["jira"]["summary"], "High (P1)", "workato-error,duplicate"))
+        self.assertEqual(draft["d"], facts["jira"]["description"])                        # the whole description fits
+        self.assertEqual(draft["b"], facts["jira"]["business_value"])
+
+    def test_a_long_ticket_is_made_shorter_until_it_fits(self):
+        facts = notifier_facts(allowed_jira_ticket_creation="true")
+        noise = " ".join("word{}x{}".format(n, n * 7919 % 104729) for n in range(1500))   # text that does not compress
+        facts["jira"]["description"] = noise
+        facts["jira"]["business_value"] = noise
+        value = ec.jira_value(facts)
+        self.assertLessEqual(len(value), ec.JIRA_VALUE_MAX)
+        draft = ec.unpack_jira(json.loads(value)["z"])
+        self.assertEqual(draft["s"], facts["jira"]["summary"])
+        self.assertNotEqual(draft["d"], noise)
+
+    def test_via_slack_off_and_minus_jira_take_the_button_away(self):
+        blocks, _ = self.alert(notifier_facts(allowed_jira_ticket_creation="true", jira_ticket_via_slack="false"))
+        self.assertNotIn(ec.ACT_JIRA, action_ids(blocks))
+        blocks, _ = self.alert(slack_buttons="-jira")
+        self.assertNotIn(ec.ACT_JIRA, action_ids(blocks))
+        blocks, _ = self.alert()
+        self.assertIn(ec.ACT_RESOLVE, action_ids(blocks))                                  # the others stay
+
+    def test_an_auto_ticket_is_a_link_and_a_missing_one_gives_the_button(self):
+        facts = notifier_facts(auto_create_jira_ticket="true")
+        blocks, out = self.alert(facts, jira_issue_key="DI-123", jira_issue_self=self.SELF)
+        self.assertNotIn(ec.ACT_JIRA, action_ids(blocks))
+        link = [e for b in walk(blocks) if b.get("type") == "actions" for e in b["elements"] if e.get("action_id") == ec.JIRA_LINK_ID][0]
+        self.assertEqual((link["text"]["text"], link["url"]), (":jira-new: DI-123", self.BROWSE))
+        self.assertEqual((out["jira_issue_key"], out["jira_issue_url"]), ("DI-123", self.BROWSE))
+        blocks, _ = self.alert(facts)                                                      # the Jira step failed: a person can make one
+        self.assertIn(ec.ACT_JIRA, action_ids(blocks))
+        blocks, _ = self.alert(notifier_facts(auto_create_jira_ticket="true", jira_ticket_via_slack="no"))
+        self.assertNotIn(ec.ACT_JIRA, action_ids(blocks))
+        blocks, _ = self.alert(facts, slack_look="new", slack_features="-bar +grid", jira_issue_key="DI-123", jira_issue_self=self.SELF)
+        self.assertIn(ec.JIRA_LINK_ID, action_ids(blocks))                                 # the grid keeps the link too
+
+    # ---- the click
+    def test_the_click_hands_the_recipe_the_ticket(self):
+        facts = notifier_facts(allowed_jira_ticket_creation="true")
+        blocks, _ = self.alert(facts)
+        out, world = self.click_jira(blocks)
+        self.assertEqual((out["ok"], out["mode"], out["action"], out["jira_requested"], out["result"]),
+                         (True, "click", "create_jira", True, "Jira ticket requested"))
+        self.assertEqual(out["jira_summary"], facts["jira"]["summary"])
+        self.assertEqual(out["jira_business_value"], facts["jira"]["business_value"])
+        self.assertEqual((out["jira_priority"], out["jira_labels"]), ("High (P1)", "workato-error,duplicate"))
+        self.assertTrue(out["jira_description"].startswith(facts["jira"]["description"]))
+        self.assertIn("----\n_Requested from Slack by Ada Lovelace (ada@example.com) on 20 Nov 2026, 15:41 PST · "
+                      "[Slack alert|https://x.slack.com/archives/C0123ABCD/p1700000000000100]._", out["jira_description"])
+        context = json.loads(out["jira_context"])
+        self.assertEqual((context["channel"], context["thread_ts"], context["progress_ts"], context["master"], context["user_id"]),
+                         (CHANNEL, TS, TS, MASTER, "U0ADA0001"))
+        self.assertEqual(context["button"]["action_id"], ec.ACT_JIRA)                     # to put back if the ticket fails
+        self.assertNotIn(ec.ACT_JIRA, action_ids(context["message"]["attachments"][0]["blocks"]))
+
+    def test_the_click_takes_the_button_away_and_tells_the_thread(self):
+        blocks, _ = self.alert()
+        status_before = [b for b in blocks if b.get("block_id") == ec.STATUS_BLOCK_ID][0]
+        out, world = self.click_jira(blocks)
+        update = world.slack_calls("chat.update")[0]
+        after = update["attachments"][0]["blocks"]
+        self.assertNotIn(ec.ACT_JIRA, action_ids(after))
+        self.assertIn(ec.ACT_RESOLVE, action_ids(after))                                   # nothing else goes
+        status = [b for b in after if b.get("block_id") == ec.STATUS_BLOCK_ID][0]
+        self.assertEqual(status["text"]["text"], status_before["text"]["text"])            # who owns it is unchanged
+        last = after[-1]
+        self.assertEqual(last["block_id"], ec.ACTIVITY_BLOCK_ID)
+        self.assertIn(":jira-new: *Jira ticket requested* by <@U0ADA0001>", last["elements"][0]["text"])
+        progress = world.slack_calls("chat.postMessage")[0]
+        self.assertEqual((progress["channel"], progress["thread_ts"], progress["text"]), (CHANNEL, TS, ":jira-new: Creating a Jira ticket…"))
+        self.assertEqual(progress["blocks"][1]["elements"][0]["text"], "Asked by Ada Lovelace")
+
+    def test_a_second_click_while_it_is_on_its_way_is_refused(self):
+        blocks, _ = self.alert()
+        out, world = self.click_jira(blocks)
+        sent = world.slack_calls("chat.update")[0]["attachments"][0]["blocks"]
+        stale = list(sent)
+        row = [b for b in stale if b["type"] == "actions" and b["block_id"].startswith(ec.ACTIONS_BLOCK_ID)][0]
+        row["elements"] = row["elements"] + [self.jira_button(blocks)]                     # a reader whose Slack still shows it
+        out, world = self.click_jira(stale, value=self.jira_button(blocks)["value"])
+        self.assertEqual((out["refused"], out["jira_requested"]), ("already requested", False))
+        self.assertEqual(world.slack_calls("chat.postMessage"), [])
+        self.assertEqual(len(world.slack_calls("chat.postEphemeral")), 1)
+
+    def test_only_the_team_and_the_listed_people_may_ask_for_a_ticket(self):
+        """user, 2026-12-02: "like reprocessing, only a few people may create Jira tickets, the seeded ones by default"."""
+        blocks, _ = self.alert()
+        out, world = self.click_jira(blocks, user=STRANGER)                      # nobody listed: the seeded team only
+        self.assertEqual((out["jira_requested"], out["refused"], out["ok"]), (False, "not allowed", True))
+        said = world.slack_calls("chat.postEphemeral")                           # no trigger_id in this payload: a private message, as for reprocess
+        self.assertEqual(said[0]["text"], "Sorry, you do not have privilege to create Jira tickets.")
+        self.assertEqual(world.slack_calls("chat.update") + world.slack_calls("chat.postMessage"), [])   # the alert is left alone
+        out, _ = self.click_jira(blocks, user=ec.TEAM_USER_IDS and sorted(ec.TEAM_USER_IDS)[0])          # a seeded person
+        self.assertEqual((out["jira_requested"], out["refused"]), (True, ""))
+        for seeded in ("U0303FYUNCR", "UHBV9J927", "U0A5R6E57T5"):                                        # tyler.teschon, josh.keller, vignesh.s
+            self.assertTrue(self.click_jira(blocks, user=seeded)[0]["jira_requested"], seeded)
+            self.assertNotIn(seeded, ec.TEAM_USER_IDS)                                                    # no reprocess right came with it
+        out, _ = self.click_jira(blocks, user=STRANGER, allowed_jira_user_ids=STRANGER)                   # listed for every channel
+        self.assertTrue(out["jira_requested"])
+        out, _ = self.click_jira(blocks, user=STRANGER, allowed_jira_user_ids=json.dumps({"*": [STRANGER]}))
+        self.assertTrue(out["jira_requested"])
+        out, _ = self.click_jira(blocks, user=STRANGER, allowed_jira_user_ids=json.dumps({"COTHERCHAN": STRANGER}))
+        self.assertFalse(out["jira_requested"])                                                           # listed for another channel
+        out, _ = self.click_jira(blocks, user=STRANGER, allowed_user_ids=STRANGER)                        # the reprocess list is not the Jira list
+        self.assertFalse(out["jira_requested"])
+
+    def test_a_button_without_the_fields_makes_the_ticket_from_the_alert(self):
+        blocks, _ = self.alert()
+        out, _ = self.click_jira(blocks, value=button_value())
+        self.assertTrue(out["jira_requested"])
+        self.assertTrue(out["jira_summary"].startswith("Lead Sync - RealTime: "))
+        self.assertIn("{noformat}", out["jira_description"])
+        self.assertEqual(out["jira_priority"], "High (P1)")
+        self.assertIn("the button carried no ticket fields: the ticket was made from the alert's text", out["warnings"])
+
+    # ---- the second call
+    def test_the_second_call_posts_the_ticket_and_links_the_alert(self):
+        blocks, _ = self.alert()
+        first, _ = self.click_jira(blocks)
+        out, world = self.second(first["jira_context"], jira_issue_key="DI-123", jira_issue_id="10234", jira_issue_self=self.SELF)
+        self.assertEqual((out["ok"], out["mode"], out["action"], out["result"], out["jira_posted"]),
+                         (True, "jira", "create_jira", "Jira ticket DI-123 created", True))
+        self.assertEqual((out["jira_issue_key"], out["jira_issue_url"], out["user_id"]), ("DI-123", self.BROWSE, "U0ADA0001"))
+        updates = world.slack_calls("chat.update")
+        reply = [u for u in updates if "blocks" in u and "attachments" not in u][0]           # the Creating reply, edited
+        self.assertEqual(reply["ts"], TS)
+        text = reply["blocks"][0]["text"]["text"]
+        self.assertIn(":jira-new: *Jira ticket <{}|DI-123> created*".format(self.BROWSE), text)
+        self.assertIn("*Summary:* [PROD] Salesforce - AWS S3 UOL Application files Process - Function", text)
+        self.assertIn("*Priority:* High (P1)", text)
+        self.assertTrue(reply["blocks"][1]["elements"][0]["text"].startswith("Requested by <@U0ADA0001> · "))
+        alert = [u for u in updates if "attachments" in u][0]["attachments"][0]["blocks"]
+        self.assertIn(ec.JIRA_LINK_ID, action_ids(alert))
+        self.assertNotIn(ec.ACT_JIRA, action_ids(alert))
+        bottom = alert[-1]["elements"][0]["text"]
+        self.assertIn("Jira ticket <{}|DI-123> created* · requested by <@U0ADA0001>".format(self.BROWSE), bottom)
+        self.assertNotIn("requested* by", bottom)                                          # the "requested" line is replaced
+        self.assertEqual(slack_problems(alert), [])
+        self.assertEqual(world.slack_calls("chat.postMessage"), [])                       # no new reply when the edit worked
+
+    # ---- the Jira host (user, 2026-12-02: the link opened on https://api.atlassian.com/browse/DI-335)
+    OAUTH_SELF = "https://api.atlassian.com/ex/jira/0b1c2d3e-4f50-6789-abcd-ef0123456789/rest/api/2/issue/10234"
+
+    def test_an_oauth_self_link_never_becomes_the_page(self):
+        for host in ("", "https://coursera.atlassian.net", "coursera.atlassian.net", "https://coursera.atlassian.net/",
+                     "https://coursera.atlassian.net/jira/software/projects/DI/boards/1", "  COURSERA.atlassian.net  "):
+            self.assertEqual(ec.jira_browse_url("DI-335", self.OAUTH_SELF, "", host), "https://coursera.atlassian.net/browse/DI-335", host)
+        self.assertEqual(ec.jira_browse_url("DI-335", self.OAUTH_SELF), "https://coursera.atlassian.net/browse/DI-335")   # the default
+        self.assertEqual(ec.jira_browse_url("DI-335", self.OAUTH_SELF, "", "https://other.atlassian.net"),
+                         "https://other.atlassian.net/browse/DI-335")                          # a host passed in wins
+        self.assertEqual(ec.jira_browse_url("DI-335", "https://jira.example.com/rest/api/2/issue/1"), "https://jira.example.com/browse/DI-335")
+        self.assertEqual(ec.jira_browse_url("DI-335", "", "https://x.atlassian.net/browse/DI-335"), "https://x.atlassian.net/browse/DI-335")
+        self.assertEqual(ec.jira_site("not a host"), "")
+        self.assertEqual(ec.jira_site("http://localhost:8080/x"), "http://localhost:8080")
+
+    def test_the_auto_link_uses_the_host_input(self):
+        facts = notifier_facts(auto_create_jira_ticket="true")
+        blocks, out = self.alert(facts, jira_issue_key="DI-335", jira_issue_self=self.OAUTH_SELF)
+        link = [e for b in walk(blocks) if b.get("type") == "actions" for e in b["elements"] if e.get("action_id") == ec.JIRA_LINK_ID][0]
+        self.assertEqual((link["url"], out["jira_issue_url"]), ("https://coursera.atlassian.net/browse/DI-335",) * 2)
+        blocks, out = self.alert(facts, jira_issue_key="DI-335", jira_issue_self=self.OAUTH_SELF, jira_host="https://other.atlassian.net/")
+        self.assertEqual(out["jira_issue_url"], "https://other.atlassian.net/browse/DI-335")
+
+    def test_the_host_given_at_the_click_is_remembered_for_the_second_call(self):
+        blocks, _ = self.alert()
+        first, _ = self.click_jira(blocks, jira_host="https://other.atlassian.net")
+        self.assertEqual(json.loads(first["jira_context"])["jira_host"], "https://other.atlassian.net")
+        out, world = self.second(first["jira_context"], jira_issue_key="DI-335", jira_issue_self=self.OAUTH_SELF)    # no host passed now
+        self.assertEqual(out["jira_issue_url"], "https://other.atlassian.net/browse/DI-335")
+        out, _ = self.second(first["jira_context"], jira_issue_key="DI-335", jira_issue_self=self.OAUTH_SELF, jira_host="https://third.atlassian.net")
+        self.assertEqual(out["jira_issue_url"], "https://third.atlassian.net/browse/DI-335")                         # the input wins
+        blocks, _ = self.alert()
+        first, _ = self.click_jira(blocks)                                                  # nothing passed anywhere: the company's site
+        out, world = self.second(first["jira_context"], jira_issue_key="DI-335", jira_issue_self=self.OAUTH_SELF)
+        self.assertEqual(out["jira_issue_url"], "https://coursera.atlassian.net/browse/DI-335")
+        reply = [u for u in world.slack_calls("chat.update") if "attachments" not in u][0]
+        self.assertIn("<https://coursera.atlassian.net/browse/DI-335|DI-335>", reply["blocks"][0]["text"]["text"])
+        self.assertNotIn("api.atlassian.com", json.dumps(world.slack))
+
+    # ---- the confirm pop-up (user, 2026-12-02: show what is being created in Jira, not how it gets posted)
+    def test_the_popup_shows_the_ticket_about_to_be_made(self):
+        facts = notifier_facts(allowed_jira_ticket_creation="true")
+        blocks, _ = self.alert(facts)
+        confirm = self.jira_button(blocks)["confirm"]
+        text = confirm["text"]["text"]
+        self.assertEqual(confirm["title"]["text"], "Create this Jira ticket?")
+        self.assertEqual(confirm["text"]["type"], "plain_text")                             # the pop-up draws no markup (user, 2026-12-02)
+        lines = text.split("\n")
+        self.assertTrue(lines[0].startswith("Summary: [PROD] Salesforce - AWS S3 UOL Application files Process - Function: 4 of 35,909"))
+        self.assertEqual(lines[1], "Priority: High (P1)")
+        self.assertTrue(lines[2].startswith("Impact: 4 of 35,909 UOL Application records didn't reach SFDC Services"))
+        self.assertEqual(len(lines), 3)
+        self.assertNotRegex(text, r"[*_`~]|&amp;|&lt;")                                     # no markers, no escapes: they would show as they are
+        self.assertNotIn("thread", text.lower())                                            # how it is posted is of no interest here
+        self.assertNotIn("Will not auto retry", text)                                       # only the first sentence of the impact
+        self.assertLessEqual(len(text), 300)
+        self.assertEqual((confirm["confirm"]["text"], confirm["deny"]["text"]), ("Yes, create it", "Cancel"))
+        self.assertEqual(slack_problems(blocks), [])
+
+    def test_the_popup_text_is_plain_labelled_lines_that_always_fit(self):
+        base = {"summary": "S", "priority": "High (P1)", "impact": "It broke. More."}
+        for draft in (dict(base, summary="word " * 200, impact="An impact. " * 100),
+                      dict(base, summary="a & b <c> *bold* _it_ `code` ~x~", impact="x < y & z > w. Next."),
+                      dict(base, summary="x" * 400, priority="P" * 100, impact="y" * 900),
+                      dict(base, impact=""), dict(base, priority="", impact=""), {}, {"summary": "", "priority": "", "impact": ""}):
+            text = ec.jira_confirm_text(draft)
+            self.assertTrue(0 < len(text) <= ec.CONFIRM_TEXT_MAX, draft)
+            self.assertFalse(any(not line.strip() for line in text.split("\n")), text)         # no empty line
+        # what is typed is shown as typed: plain text needs no escaping, and an underscore in a name stays
+        text = ec.jira_confirm_text(dict(base, summary="a & b <c> *bold* UOL_Application", impact="x < y & z > w. Next."))
+        self.assertEqual(text, "Summary: a & b <c> *bold* UOL_Application\nPriority: High (P1)\nImpact: x < y & z > w.")
+        self.assertEqual(ec.jira_confirm_text(dict(base, impact="")), "Summary: S\nPriority: High (P1)")
+        self.assertEqual(ec.jira_confirm_text({}), "Create a Jira ticket for this error.")
+        # a long summary is cut with an ellipsis; the impact takes only the room that is left, cut the same way
+        long = ec.jira_confirm_text(dict(base, summary="x" * 400, impact="y" * 900))
+        self.assertEqual(long.split("\n")[0], "Summary: " + "x" * 149 + "…")
+        self.assertTrue(long.split("\n")[2].startswith("Impact: yyy") and long.endswith("…"))
+        self.assertLessEqual(len(long), 300)
+
+    def test_a_ticket_already_made_refuses_a_stale_click(self):
+        blocks, _ = self.alert()
+        first, _ = self.click_jira(blocks)
+        _, world = self.second(first["jira_context"], jira_issue_key="DI-123", jira_issue_self=self.SELF)
+        alert = [u for u in world.slack_calls("chat.update") if "attachments" in u][0]["attachments"][0]["blocks"]
+        self.assertTrue(ec.jira_in_progress({"attachments": [{"blocks": alert}]}))
+
+    def test_a_failed_jira_step_says_why_and_puts_the_button_back(self):
+        blocks, _ = self.alert()
+        first, _ = self.click_jira(blocks)
+        out, world = self.second(first["jira_context"], jira_error="Field 'customfield_13456' is required")
+        self.assertEqual((out["ok"], out["result"]), (False, "Jira ticket not created"))
+        self.assertIn("customfield_13456", out["error"])
+        reply = [u for u in world.slack_calls("chat.update") if "attachments" not in u][0]
+        self.assertIn("⚠️ *The Jira ticket could not be created*: Field 'customfield_13456' is required", reply["blocks"][0]["text"]["text"])
+        alert = [u for u in world.slack_calls("chat.update") if "attachments" in u][0]["attachments"][0]["blocks"]
+        self.assertEqual(action_ids(alert).count(ec.ACT_JIRA), 1)                          # back, so a person can try again
+        self.assertIn("Jira ticket not created", alert[-1]["elements"][0]["text"])
+        self.assertFalse(ec.jira_in_progress({"attachments": [{"blocks": alert}]}))
+        again, _ = self.click_jira(alert, value=self.jira_button(blocks)["value"])
+        self.assertEqual((again["jira_requested"], again["refused"]), (True, ""))
+
+    def test_no_key_and_no_error_is_a_failure_too(self):
+        blocks, _ = self.alert()
+        first, _ = self.click_jira(blocks)
+        out, _ = self.second(first["jira_context"])
+        self.assertIn("the Jira step gave back no ticket key", out["error"])
+
+    def test_the_reply_is_posted_new_when_it_cannot_be_edited(self):
+        blocks, _ = self.alert()
+        first, _ = self.click_jira(blocks)
+        context = json.loads(first["jira_context"])
+        context["progress_ts"] = ""
+        out, world = self.second(json.dumps(context), jira_issue_key="DI-123", jira_issue_self=self.SELF)
+        posted = world.slack_calls("chat.postMessage")[0]
+        self.assertEqual((posted["thread_ts"], posted["text"][:29]), (TS, "Jira ticket DI-123 created: ["))
+        self.assertTrue(out["jira_posted"])
+
+    def test_without_a_context_it_says_what_is_missing(self):
+        out, _ = self.second("", mode="jira", jira_issue_key="DI-1")
+        self.assertFalse(out["ok"])
+        self.assertIn("jira_context is needed", out["error"])
+
+    def test_the_mode_is_read_from_the_inputs(self):
+        cfg = ec.settings({})
+        self.assertEqual(ec.detect_mode({"jira_context": "{}"}, cfg), "jira")
+        self.assertEqual(ec.detect_mode({"jira_context": "{}", "payload": "{}"}, cfg), "click")
+        self.assertEqual(ec.detect_mode({"jira_context": "{}", "genie_response": "x"}, cfg), "genie")
+        self.assertEqual(ec.detect_mode({"jira_issue_key": "DI-1", "slack_channel_id": "C1"}, ec.settings({"slack_channel_id": "C1"})), "post")
+        self.assertEqual(ec.jira_browse_url("DI-1", "", "https://jira.example.com/browse/DI-1"), "https://jira.example.com/browse/DI-1")
+        self.assertEqual(ec.jira_browse_url("DI-1", "not a url"), "https://coursera.atlassian.net/browse/DI-1")   # the company's site
+        self.assertEqual(ec.jira_browse_url("", self.SELF), "")                              # no key, no link
+
+
+def summary_facts(jira=True, rows=3, **extra):
+    """alert_json of one summary message, as error_notification.py's run_mode = summary builds it."""
+    import error_notification as en
+    logged = [{"$record_id": "r{}".format(n), "Date": "2026-11-0{}".format(n + 1), "Recipe Name": "Lead Sync", "Recipie Id": "70000001",
+               "Error Message": "no access for jane.doe@example.com", "Status": "Created", "Frequency": 7, "Email": "team@example.com",
+               "Job Id": "j-{}".format(n), "Master Job ID": "j-{}".format(n),
+               "Job URL": "https://app.workato.com/recipes/70000001/job/j-{}".format(n),
+               "Alert Slack Channel": CHANNEL, "Alert Jira Allowed": "yes" if jira else "no",
+               "Alert Jira Users": "U0STORED01"} for n in range(rows)]
+    out = en.main({"run_mode": "summary", "to_email_address": "t@example.com", "job_url": "https://app.workato.com/recipes/1/job/j",
+                   "env": "prod", "now": "2026-11-19T10:00:00-08:00", "history_rows_json": json.dumps(logged)})
+    facts = json.loads(out["slack_summaries"][0]["alert_json"])
+    facts.update(extra)
+    return facts
+
+
+CSV_URL = "https://file-storage.workato.com/sharing/files/" + "".join(hashlib.sha256(str(n).encode()).hexdigest() for n in range(8))
+CSV_PATH = "/Error_Files/summary/error_summary_Lead_Sync_C0123ABCD_20261119_100000.csv"
+
+
+class EditorWorld(World):
+    """The Workato recipe API also says who saved the recipe last."""
+
+    def __call__(self, method, url, headers, payload=None, timeout=12):
+        if "/recipes/" in url and "exclude_code" in url:
+            self.calls.append((method, url, payload))
+            return {"version_author_name": "Grace Hopper", "version_author_email": "grace@example.com"}, None
+        return World.__call__(self, method, url, headers, payload, timeout)
+
+
+class TestSummaryMessage(PostCase):
+    """user, 2026-12-02: a recipe's deferred errors as one Slack table, with one ticket for all of them."""
+
+    alert, jira_button, click_jira, second = TestJira.alert, TestJira.jira_button, TestJira.click_jira, TestJira.second
+
+    def summary(self, facts=None, world=None, **extra):
+        data = dict({"slack_look": "new", "error_file_url": CSV_URL, "error_file_path": CSV_PATH}, **extra)
+        return self.post(facts or summary_facts(), world=world, **data)
+
+    def sent(self, world):
+        return sent_blocks(world.slack_calls("chat.postMessage")[0])
+
+    def test_one_message_with_a_table_a_ticket_button_and_the_csv(self):
+        out, world = self.summary()
+        self.assertTrue(out["posted"], out["error"])
+        blocks = self.sent(world)
+        self.assertEqual(slack_problems(blocks), [])
+        self.assertIn("3 errors · Lead Sync", blocks[0]["text"]["text"])
+        table = [b for b in blocks if b["type"] == "data_table"][0]
+        self.assertEqual(len(table["rows"]), 4)
+        self.assertIn("jane.doe@example.com", json.dumps(table))
+        ids = [e["action_id"] for b in blocks if b["type"] == "actions" for e in b["elements"]]
+        self.assertEqual(ids[0], ec.ACT_JIRA)
+        self.assertIn("error_link_csv", ids)
+        self.assertLessEqual(len(self.jira_button(blocks)["value"]), 2000)
+        self.assertFalse(world.writes)                                   # a summary has no error log row of its own
+
+    def outline(self, blocks):
+        return [b["type"] for b in blocks], [e["text"]["text"] for b in blocks if b["type"] == "actions" for e in b["elements"]]
+
+    def test_the_reason_line_follows_the_table_and_the_buttons_have_emojis(self):
+        _, world = self.summary()
+        kinds, labels = self.outline(self.sent(world))
+        self.assertEqual(kinds, ["header", "data_table", "divider", "section", "divider", "actions", "context"])
+        self.assertIn("*  ·  ", self.sent(world)[3]["text"]["text"])
+        self.assertEqual(labels[1:], ["📄 All errors (CSV)", "⚙️ View recipe"])
+
+    def test_the_switches_bring_the_first_layout_back(self):
+        _, world = self.summary(slack_features="-meta_after_records +professional")
+        kinds, labels = self.outline(self.sent(world))
+        self.assertEqual(kinds[:3], ["header", "section", "data_table"])
+        self.assertEqual(labels[1:], ["All errors (CSV)", "View recipe"])
+
+    def test_no_error_log_button_unless_asked_for(self):
+        def urls(blocks):
+            return [e.get("url", "") for b in walk(blocks) if b.get("type") == "actions" for e in b["elements"]]
+        facts = notifier_facts()
+        facts["links"]["error_log"] = "https://app.workato.com/data_tables/abc"
+        for look in ("new", "full"):
+            blocks, _, _ = self.blocks(facts, slack_look=look)
+            self.assertNotIn(facts["links"]["error_log"], urls(blocks), look)
+        blocks, _, _ = self.blocks(facts, slack_look="full", slack_features="+error_log_button")
+        self.assertIn(facts["links"]["error_log"], urls(blocks))
+        _, world = self.summary(slack_features="+error_log_button")
+        self.assertEqual(self.outline(self.sent(world))[1][-1], "📋 Error log")
+
+    def test_a_refused_table_is_sent_as_text(self):
+        world = World(refuse=lambda payload: ["bad [json-pointer:/blocks/2]"] if '"type": "data_table"' in json.dumps(payload) else None)
+        out, world = self.summary(world=world)
+        self.assertEqual((out["posted"], out["look_used"]), (True, "summary (text table)"))
+
+    def test_no_button_when_the_recipe_did_not_allow_jira(self):
+        out, world = self.summary(summary_facts(jira=False))
+        self.assertIsNone(self.jira_button(self.sent(world)))
+
+    def test_the_click_hands_the_recipe_the_file_the_two_people_and_the_link_last(self):
+        out, world = self.summary()
+        blocks = self.sent(world)
+        clicked, world = self.click_jira(blocks, world=EditorWorld())
+        self.assertTrue(clicked["jira_requested"], clicked["error"])
+        self.assertEqual((clicked["jira_reporter_email"], clicked["jira_assignee_email"]), ("ada@example.com", "grace@example.com"))
+        self.assertEqual((clicked["jira_attachment_path"], clicked["jira_attachment_name"]), (CSV_PATH, CSV_PATH.rsplit("/", 1)[1]))
+        self.assertTrue(clicked["jira_description"].endswith(CSV_URL))
+        self.assertIn("3 errors", clicked["jira_summary"])
+        self.assertFalse(world.writes)
+        done, world = self.second(clicked["jira_context"], jira_issue_key="DI-9", jira_assignee_id="abc",
+                                  jira_attachment=clicked["jira_attachment_name"])
+        reply = json.dumps(world.slack, ensure_ascii=False)
+        self.assertIn("*Assignee:* Grace Hopper (last updated the recipe)", reply)
+        self.assertIn("attached", reply)
+        self.assertFalse(world.writes)
+
+    def test_the_reply_says_when_nobody_was_found_or_nothing_attached(self):
+        out, world = self.summary()
+        clicked, _ = self.click_jira(self.sent(world), world=EditorWorld())
+        done, world = self.second(clicked["jira_context"], jira_issue_key="DI-9")
+        reply = json.dumps(world.slack, ensure_ascii=False)
+        self.assertIn("no Jira account found for Grace Hopper", reply)
+        self.assertIn("could not be attached", reply)
+
+    def test_an_ordinary_alert_ticket_also_names_the_two_people(self):
+        blocks, _ = self.alert()
+        clicked, _ = self.click_jira(blocks, world=EditorWorld(stored=stored_row()))
+        self.assertEqual((clicked["jira_reporter_email"], clicked["jira_assignee_email"]), ("ada@example.com", "grace@example.com"))
+        self.assertEqual(clicked["jira_attachment_path"], "")
+
+
+class TestPeopleInTheButtons(PostCase):
+    """user, 2026-12-02: each recipe names its own extra people, comma separated. A click never sees the recipe's inputs, so the
+    post writes them into the buttons."""
+
+    def values(self, blocks):
+        return {e.get("action_id"): json.loads(e["value"]) for b in walk(blocks) for e in
+                (b.get("elements") or []) + ([b["accessory"]] if b.get("accessory") else []) if isinstance(e, dict)
+                and text_of_value(e)}
+
+    def posted(self, facts=None, **extra):
+        blocks, _, _ = self.blocks(facts or notifier_facts(allowed_jira_ticket_creation="true"), slack_look="new", **extra)
+        return blocks, self.values(blocks)
+
+    def press(self, blocks, action, user, **extra):
+        value = self.values(blocks)[action]
+        pl = payload(action_id=action, value=json.dumps(value), user=user, attachments=[{"color": ec.BAR_COLOR, "blocks": blocks}])
+        world, original = World(stored=stored_row()), ec.http_json
+        ec.http_json = world
+        try:
+            return ec.main(dict({"payload": json.dumps(pl), "workato_api_token": "wt", "slack_bot_token": "xoxb-t", "now": NOW}, **extra))
+        finally:
+            ec.http_json = original
+
+    def test_the_lists_go_into_the_buttons_they_apply_to(self):
+        _, values = self.posted(allowed_user_ids="u0extra001, U0EXTRA002", allowed_jira_user_ids="U0JIRA0001")
+        for action in (ec.ACT_REPROCESS, ec.ACT_RESOLVE):
+            self.assertEqual(values[action]["au"], "U0EXTRA001,U0EXTRA002")
+            self.assertNotIn("aj", values[action])
+        self.assertEqual(values[ec.ACT_JIRA]["aj"], "U0JIRA0001")
+        self.assertNotIn("au", values[ec.ACT_ACK])
+
+    def test_a_named_person_may_click_and_others_may_not(self):
+        blocks, _ = self.posted(allowed_user_ids="U0EXTRA001", allowed_jira_user_ids="U0JIRA0001")
+        self.assertEqual(self.press(blocks, ec.ACT_REPROCESS, "U0EXTRA001")["refused"], "")
+        self.assertEqual(self.press(blocks, ec.ACT_REPROCESS, "U0JIRA0001")["refused"], "not allowed")
+        self.assertEqual(self.press(blocks, ec.ACT_JIRA, "U0JIRA0001")["refused"], "")
+        self.assertEqual(self.press(blocks, ec.ACT_JIRA, "U0EXTRA001")["refused"], "not allowed")
+
+    def test_without_lists_the_buttons_are_as_they_were(self):
+        _, values = self.posted()
+        self.assertFalse([v for v in values.values() if "au" in v or "aj" in v])
+
+    def test_a_summary_button_carries_the_list_stored_with_the_errors(self):
+        _, world = self.post(summary_facts(), slack_look="new", error_file_url=CSV_URL, error_file_path=CSV_PATH)
+        blocks = sent_blocks(world.slack_calls("chat.postMessage")[0])
+        self.assertEqual(self.values(blocks)[ec.ACT_JIRA]["aj"], "U0STORED01")
+        self.assertEqual(self.press(blocks, ec.ACT_JIRA, "U0STORED01")["refused"], "")
+
+
+def text_of_value(element):
+    return str(element.get("value", "")).startswith("{")
 
 
 if __name__ == "__main__":

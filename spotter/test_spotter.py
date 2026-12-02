@@ -230,14 +230,14 @@ class AmountReactions(unittest.TestCase):
         return spotter.amount_reaction("ISTEPS", list(days))
 
     def test_steps_lines(self):
-        for after, name in ((9999, ""), (10000, "salute-jb"), (14999, "salute-jb"),
+        for after, name in ((9999, ""), (10000, "blob_salute"), (14999, "blob_salute"),
                             (15000, "mountie-salute"), (19999, "mountie-salute"),
                             (20000, "salute"), (24999, "salute"), (25000, "faint"),
                             (60000, "faint")):
             self.assertEqual(self.steps((0, after)), name, after)
 
     def test_only_a_crossing_counts(self):
-        self.assertEqual(self.steps((6000, 12000)), "salute-jb")    # second post took it over
+        self.assertEqual(self.steps((6000, 12000)), "blob_salute")    # second post took it over
         self.assertEqual(self.steps((12000, 13000)), "")            # already over 10k: nothing new
         self.assertEqual(self.steps((12000, 16000)), "mountie-salute")
         self.assertEqual(self.steps((10000, 10500)), "")            # exactly 10k was crossed before
@@ -245,7 +245,7 @@ class AmountReactions(unittest.TestCase):
     def test_several_days_take_the_biggest(self):
         moves = [(0, c["count"]) for c in NINE_DAYS["per_day"]]       # best day 25,507
         self.assertEqual(self.steps(*moves), "faint")
-        self.assertEqual(self.steps((0, 8474), (0, 10262)), "salute-jb")
+        self.assertEqual(self.steps((0, 8474), (0, 10262)), "blob_salute")
         self.assertEqual(self.steps(), "")
 
     def test_only_listed_activities(self):
@@ -286,12 +286,105 @@ class AmountReactions(unittest.TestCase):
         _fields, events, _row = spotter.fold_entries(
             row, [{"day": day, "total": 6000, "max_per_set": 6000}], ctx)
         self.assertEqual(spotter.day_moves(events), [(6000, 12000)])
-        self.assertEqual(spotter.amount_reaction("ISTEPS", spotter.day_moves(events)), "salute-jb")
+        self.assertEqual(spotter.amount_reaction("ISTEPS", spotter.day_moves(events)), "blob_salute")
 
     def test_switch(self):
         for value, mode in ((None, "on"), ("", "on"), ("off", "off"), (" Off ", "off"),
                             ("x", "on")):
             self.assertEqual(spotter.amount_reactions_mode(value), mode, value)
+
+
+EXTRACT_GOLDEN = json.load(open(os.path.join(HERE, "testdata", "golden_extract.json"),
+                                encoding="utf-8"))
+PUSHUP_SETS = [20, 20, 20, 25, 10, 10, 10, 10, 10]          # 135, from job j-AcW6gxHM
+
+
+def extraction(entries, sum_sets=True, keywords=("IPUSHUP",), text=None):
+    """extract_counts against a model that replies with `entries` ({keyword: [entry]})."""
+    reply = json.dumps({k: {"entries": v} for k, v in entries.items()})
+    llm = FakeLLM([reply])
+    counts, _ok = spotter.extract_counts(llm, text or EXTRACT_GOLDEN["text"], list(keywords),
+                                         sum_sets=sum_sets)
+    return counts, llm
+
+
+class SumSets(unittest.TestCase):
+    """The model copies each set, Python adds them up (SUM_SETS_MODES)."""
+
+    def test_old_path_unchanged(self):
+        llm = FakeLLM([EXTRACT_GOLDEN["model_reply"]])
+        counts, _ok = spotter.extract_counts(llm, EXTRACT_GOLDEN["text"], ["IPUSHUP", "IMEDITATE"])
+        self.assertEqual(counts, EXTRACT_GOLDEN["extract_result"])            # the 155 as before
+        old = EXTRACT_GOLDEN["extract_prompts"][0]
+        self.assertEqual((llm.prompts[0][0], llm.prompts[0][1]), (old["system"], old["user"]))
+        llm = FakeLLM(['{"total": 155}'])
+        self.assertEqual(spotter.confirm_amount(llm, EXTRACT_GOLDEN["text"], "IPUSHUP", 155), 155)
+        old = EXTRACT_GOLDEN["confirm_prompts"][0]
+        self.assertEqual((llm.prompts[0][0], llm.prompts[0][1]), (old["system"], old["user"]))
+
+    def test_the_post_that_went_wrong(self):
+        counts, llm = extraction({
+            "IPUSHUP": [{"day": "today", "total": 155, "max_per_set": 25, "sets": PUSHUP_SETS}],
+            "IMEDITATE": [{"day": "today", "total": 18, "max_per_set": 18, "sets": []}]},
+            keywords=("IPUSHUP", "IMEDITATE"))
+        self.assertEqual(counts["IPUSHUP"], [{"day": "today", "total": 135, "max_per_set": 25}])
+        self.assertEqual(counts["IMEDITATE"], [{"day": "today", "total": 18, "max_per_set": 18}])
+        self.assertIn("read as 155", llm.errors[0])
+        self.assertIn("add up to 135", llm.errors[0])
+        system, user = llm.prompts[0]
+        self.assertEqual(system, EXTRACT_GOLDEN["extract_prompts"][0]["system"]
+                         + spotter.EXTRACT_SETS_NOTE)
+        self.assertIn('"max_per_set": 0, "sets": []}', user)
+
+    def test_no_list_keeps_the_model_total(self):
+        counts, llm = extraction({"IPUSHUP": [{"day": "today", "total": 40, "max_per_set": 40}]})
+        self.assertEqual(counts["IPUSHUP"], [{"day": "today", "total": 40, "max_per_set": 40}])
+        self.assertEqual(llm.errors, [])
+
+    def test_a_bad_list_is_ignored(self):
+        for bad in (["20", "x"], [20, -5], [True, 20], [0, 20], "20,20", [None], []):
+            counts, _llm = extraction({"IPUSHUP": [
+                {"day": "today", "total": 40, "max_per_set": 20, "sets": bad}]})
+            self.assertEqual(counts["IPUSHUP"][0]["total"], 40, bad)
+        self.assertEqual(spotter.listed_sets(["20", 20.4]), [20, 20])
+
+    def test_sets_of_and_ranges(self):
+        counts, llm = extraction({"IPUSHUP": [
+            {"day": "today", "total": 36, "max_per_set": 12, "sets": [12, 12, 12]}]},
+            text="ipushup 3 sets of 12")
+        self.assertEqual(counts["IPUSHUP"][0], {"day": "today", "total": 36, "max_per_set": 12})
+        self.assertEqual(llm.errors, [])
+        # a range listed as two sets is still one amount, its lower bound
+        counts, _llm = extraction({"IPUSHUP": [
+            {"day": "today", "total": 40, "max_per_set": 50, "sets": [40, 50]}]},
+            text="ipushup 40-50 reps")
+        self.assertEqual(counts["IPUSHUP"][0], {"day": "today", "total": 40, "max_per_set": 40})
+
+    def test_each_day_its_own_sets(self):
+        counts, _llm = extraction({"IPUSHUP": [
+            {"day": "yesterday", "total": 50, "max_per_set": 20, "sets": [20, 15, 10]},
+            {"day": "today", "total": 70, "max_per_set": 30, "sets": [30, 30]}]},
+            text="ipushup yesterday 20,15,10 today 30,30")
+        self.assertEqual([(e["day"], e["total"], e["max_per_set"]) for e in counts["IPUSHUP"]],
+                         [("yesterday", 45, 20), ("today", 60, 30)])
+
+    def test_record_check_adds_in_python(self):
+        text = EXTRACT_GOLDEN["text"]
+        # the second read adds wrong again (155) but copies the sets right: 135 stands
+        llm = FakeLLM([json.dumps({"total": 155, "sets": PUSHUP_SETS})])
+        self.assertEqual(spotter.confirm_amount(llm, text, "IPUSHUP", 135, sum_sets=True), 135)
+        self.assertIn(spotter.CONFIRM_SETS_NOTE, llm.prompts[0][0])
+        # a different reading of the sets still withholds the record
+        llm = FakeLLM([json.dumps({"total": 125, "sets": PUSHUP_SETS[:-1]})])
+        self.assertEqual(spotter.confirm_amount(llm, text, "IPUSHUP", 135, sum_sets=True), 0)
+        # no list: the old rule on its total
+        llm = FakeLLM(['{"total": 135}'])
+        self.assertEqual(spotter.confirm_amount(llm, text, "IPUSHUP", 135, sum_sets=True), 135)
+
+    def test_switch(self):
+        for value, mode in ((None, "on"), ("", "on"), ("off", "off"), (" OFF", "off"),
+                            ("x", "on")):
+            self.assertEqual(spotter.sum_sets_mode(value), mode, value)
 
 
 if __name__ == "__main__":

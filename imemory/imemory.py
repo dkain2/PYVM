@@ -9,10 +9,13 @@ The same step also runs iMatch, a pairs game on the keyword `imatch` (see IMATCH
 and iMemoryImage, iMemory played with emoji pictures, on `imemoryimage` (see IMEMORYIMAGE).
 
 THE GAME
-    Round 1 shows one object name, round 2 shows two, and so on up to
-    MAX_WORDS. The words stay on screen for SECONDS_PER_WORD each (10 words =
-    5 seconds) with a visible countdown, then the message is overwritten with a
-    question and Yes/No buttons. Right answer -> score +1 and one more word.
+    The list starts at START_WORDS object names (3) and gets one longer every
+    HOLD_ROUNDS correct answers (3), up to MAX_WORDS. The words stay on screen
+    for SECONDS_PER_WORD each (10 words = 5 seconds) with a visible countdown,
+    then the message is overwritten with a question and Yes/No buttons. Right
+    answer -> score +1. Input `list_growth` (steady | every, blank = steady):
+    `every` is the old rule -- one word in round 1 and one more for every right
+    answer, which grew too fast to keep a game going.
 
     HOW IT GETS HARD
       * Look-alike extras. A "no" question holds words that never appeared, and
@@ -275,6 +278,21 @@ TAPER_AFTER_WORDS = 10
 TAPER_PER_WORD = 0.02
 MIN_SECONDS_PER_WORD = 0.25
 MAX_WORDS = 20               # the list stops growing here; the game goes on
+
+# How the list grows, the same for iMemory and iMemoryImage. A list that gained a word
+# on every right answer got long too fast to keep a game going, so by default it starts
+# at START_WORDS and gets one longer only every HOLD_ROUNDS correct answers: 3, 3, 3,
+# then 4, 4, 4, then 5 ... (20, MAX_WORDS, is reached at a score of 51).
+# Input `list_growth` (steady | every, blank = steady):
+#   steady  the rule above.
+#   every   the old rule: 1 word in round 1, one more for every correct answer.
+# The setting is saved with the game when it starts, like look_back, so the click recipe
+# needs no new input. A game begun before this rule existed has none saved and keeps the
+# old rule to its end; its Play again starts with the input (or the default).
+LIST_GROWTH_MODES = ("steady", "every")
+LIST_GROWTH_DEFAULT = "steady"
+START_WORDS = 3
+HOLD_ROUNDS = 3
 
 # How many words a question asks about. It starts at PROBE_START and gains one
 # every PROBE_EVERY steps once the game is past PROBE_GROWS_AFTER, up to
@@ -636,6 +654,28 @@ def word_count_for(round_no):
     return min(max(int(round_no), 1), MAX_WORDS)
 
 
+def list_growth(value):
+    """"steady" or "every": the `list_growth` input, blank = LIST_GROWTH_DEFAULT."""
+    value = str(value or "").strip().lower()
+    return value if value in LIST_GROWTH_MODES else LIST_GROWTH_DEFAULT
+
+
+def growth_of(state):
+    """The rule a game was started with. One saved before the rule existed has none,
+    and keeps the old one."""
+    return list_growth(state.get("growth")) if state.get("growth") else "every"
+
+
+def words_for(score, growth="every"):
+    """How many words (or pictures) the list holds after `score` correct answers."""
+    score = max(int(score or 0), 0)
+    if growth == "steady":
+        count = START_WORDS + score // HOLD_ROUNDS
+    else:
+        count = score + 1
+    return min(max(count, 1), MAX_WORDS)
+
+
 def seconds_per_word(word_count):
     over = max(0, int(word_count) - TAPER_AFTER_WORDS)
     return max(MIN_SECONDS_PER_WORD, SECONDS_PER_WORD - TAPER_PER_WORD * over)
@@ -685,7 +725,8 @@ def pick_extras(count, target, lures, step, rng, shelf=WORD_SHELF):
     return chosen
 
 
-def build_round(score, step, history, rng=None, lookback=False, shelf=WORD_SHELF):
+def build_round(score, step, history, rng=None, lookback=False, shelf=WORD_SHELF,
+                growth="every"):
     """Pick the list and the question for the next step.
 
     `history` is the lists shown before this one, newest first. The question is
@@ -695,7 +736,7 @@ def build_round(score, step, history, rng=None, lookback=False, shelf=WORD_SHELF
     one that does not -- see pick_extras for how believable that word is.
     """
     rng = rng or _rng
-    shown = rng.sample(shelf[2], word_count_for(score + 1))
+    shown = rng.sample(shelf[2], words_for(score, growth))
 
     kind, target = "recall", shown
     if lookback and step >= NBACK_FROM and len(history) >= 2 and rng.random() < NBACK_CHANCE:
@@ -862,12 +903,14 @@ def margin_text(score, secs, prev_score, prev_secs, unit="correct answer"):
     return "same score, {} faster".format(seconds_text(prev_secs - secs))
 
 
-def memory_record_detail(owner, rec, flav=None):
-    """What a memory record says it was: "lists of up to 7 words" (or pictures)."""
+def memory_record_detail(owner, rec, flav=None, growth="every"):
+    """What a memory record says it was: "lists of up to 7 words" (or pictures) -- the
+    longest list answered right, the one before the score's last point."""
     game = flavour(flav)
     return ("<@{}> scored *{}* in *{}* \u2014 lists of up to *{}* {}, "
             "in *{}* of thinking time.").format(
-        owner, rec["score"], game["name"], word_count_for(rec["score"]), game["many"],
+        owner, rec["score"], game["name"],
+        words_for(max(int(rec["score"]) - 1, 0), growth), game["many"],
         seconds_text(rec["secs"]))
 
 
@@ -1104,7 +1147,11 @@ def intro_blocks(state, owner):
     attempt) in a section of their own, so Slack never folds anything behind "Show more"."""
     game = flavour(state)
     clock = " within *{}s*".format(ANSWER_SECONDS) if ANSWER_SECONDS else ""
-    grows = "Each correct answer adds one more {}.".format(game["one"])
+    if growth_of(state) == "steady":
+        grows = ("Lists start at *{}* {} and get one longer every *{}* correct "
+                 "answers.".format(START_WORDS, game["many"], HOLD_ROUNDS))
+    else:
+        grows = "Each correct answer adds one more {}.".format(game["one"])
     if state.get("lookback"):
         grows += " Some questions ask about the list from *two rounds ago* (:rewind:)."
     rules = [
@@ -1206,9 +1253,29 @@ def flash_blocks(state, lines):
 
 
 def correct_lines(state, new_shield, passed_best, passed_channel=False):
-    return [":white_check_mark: *Correct*  \u2014  the next list has one more {}.".format(
-        flavour(state)["one"])] + \
+    """`state["score"]` already counts this answer."""
+    return [growth_line(state)] + \
         bonus_lines(state, new_shield, passed_best, passed_channel)
+
+
+def growth_line(state):
+    """What the next list will be, said after a right answer."""
+    game = flavour(state)
+    growth = growth_of(state)
+    if growth != "steady":
+        return ":white_check_mark: *Correct*  \u2014  the next list has one more {}.".format(
+            game["one"])
+    score = int(state.get("score") or 0)
+    now = words_for(score, growth)
+    if now > words_for(score - 1, growth):
+        return ":white_check_mark: *Correct*  \u2014  the next list has one more {}.".format(
+            game["one"])
+    if now >= MAX_WORDS:
+        return ":white_check_mark: *Correct*  \u2014  the list stays at *{}* {}.".format(
+            now, game["many"])
+    left = HOLD_ROUNDS - score % HOLD_ROUNDS
+    return (":white_check_mark: *Correct*  \u2014  *{}* {} again; one more after *{}* more "
+            "right.".format(now, game["many"], left))
 
 
 def bonus_lines(state, new_shield, passed_best, passed_channel=False, passed_near=False):
@@ -2078,7 +2145,8 @@ def play_round(game, state):
     game_kind = flavour(state)
     rng = daily_rng(state["daily"], state["step"], flavour_name(state)) if state.get("daily") else _rng
     plan = build_round(state["score"], state["step"], state.get("history") or [], rng,
-                       lookback=bool(state.get("lookback")), shelf=game_kind["shelf"])
+                       lookback=bool(state.get("lookback")), shelf=game_kind["shelf"],
+                       growth=growth_of(state))
     state.update(plan)
     state["answered"] = ""
 
@@ -2178,12 +2246,13 @@ def daily_key(owner, day, row_type=ROW_DAILY):
 
 
 def fresh_state(owner, name, tz_offset, channel, thread_ts, best, day, lined=False, chan=None,
-                lookback=False, test=False, pics=False):
+                lookback=False, test=False, pics=False, growth=LIST_GROWTH_DEFAULT):
     return {"v": 2, "owner": owner, "step": 0, "score": 0, "secs": 0.0, "pics": bool(pics),
             "channel": channel, "thread_ts": thread_ts, "ts": "", "name": name,
             "tz": tz_offset, "started": _now(), "best": best,
             "shields": 0, "trail": "", "history": [], "daily": day, "lined": lined,
-            "chan": chan or {}, "lookback": bool(lookback), "test": bool(test)}
+            "chan": chan or {}, "lookback": bool(lookback), "test": bool(test),
+            "growth": list_growth(growth)}
 
 
 def open_rules_card(result, table, token, record_id, state, name, trigger_ts,
@@ -2303,7 +2372,8 @@ def start_game(input, result, table, token, origin="", flav=WORDS_GAME):
 
     state = fresh_state(user_id, name, who["tz_offset"], channel, thread_ts, best, day, chan=chan,
                         lookback=_enabled(input.get("look_back")), test=testing,
-                        pics=flav == PICTURES_GAME)
+                        pics=flav == PICTURES_GAME,
+                        growth=list_growth(input.get("list_growth")))
     state["origin"] = origin
 
     # The last game's result card keeps its result but loses its buttons: there is
@@ -2624,7 +2694,9 @@ def replay_game(input, result, table, token, owner, step_no, kind, session, stat
     lookback = _enabled(given) if given else bool(state.get("lookback"))
     new = fresh_state(owner, name, state.get("tz") or DEFAULT_TZ_OFFSET,
                       channel, thread_ts, best, day, lined=True, chan=chan, lookback=lookback,
-                      test=testing, pics=flav == PICTURES_GAME)
+                      test=testing, pics=flav == PICTURES_GAME,
+                      growth=list_growth(str(input.get("list_growth") or "").strip()
+                                         or state.get("growth")))
     trigger_ts = session.get("last_processed_ts") or ""
     result["user_name"] = name
 
@@ -2970,7 +3042,7 @@ def finish_game(game, state):
             game, kind["user"], score, secs, int(state.get("tz") or DEFAULT_TZ_OFFSET),
             lambda rec: bool(rec) and announce_record(
                 game, rec, game_name=kind["name"], join=play_button(flav),
-                detail=memory_record_detail(owner, rec, flav)))
+                detail=memory_record_detail(owner, rec, flav, growth_of(state))))
 
     result["personal_best"] = new_best
     result["best_score"] = best_score

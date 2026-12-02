@@ -517,6 +517,10 @@ class TestPublish(unittest.TestCase):
         self.assertIn("not_authed", out["error"])
 
 
+TAMBOLA_START = "diceup_home_start_tambola_click_home"
+HANDOFF = '[{"key": "tambola", "click_start": ""}]'      # tambola as a game handed off by the recipe (the older route)
+
+
 def click(action_id, channel="", user="UA", value="", period="", metadata=None):
     state = {"values": {h.WHERE_BLOCK: {h.ACT_CHANNEL: {"type": "conversations_select", "selected_conversation": channel or None}}}}
     action = {"action_id": action_id, "value": value}
@@ -530,7 +534,7 @@ def click(action_id, channel="", user="UA", value="", period="", metadata=None):
 class TestClicks(unittest.TestCase):
     def test_start_without_a_channel(self):
         w = World(sample_rows())
-        out = run(w, payload=click(h.ACT_START + "tambola"))
+        out = run(w, action_button_payload=click(h.ACT_START + "tambola"))
         self.assertTrue(out["ok"])
         self.assertEqual(out["start_game"], "")
         self.assertEqual(w.posts, [])
@@ -538,7 +542,7 @@ class TestClicks(unittest.TestCase):
 
     def test_start_in_a_channel(self):
         w = World(sample_rows())
-        out = run(w, payload=click(h.ACT_START + "tambola", channel="C0000042"))
+        out = run(w, action_button_payload=click(h.ACT_START + "tambola", channel="C0000042"), games_json=HANDOFF)
         self.assertTrue(out["ok"], out)
         self.assertEqual((out["start_game"], out["start_text"], out["start_channel"], out["start_user_id"]),
                          ("tambola", "itambola", "C0000042", "UA"))
@@ -553,67 +557,249 @@ class TestClicks(unittest.TestCase):
 
     def test_start_joins_a_public_channel_it_is_not_in(self):
         w = World(sample_rows(), outside={"C0000042"}, joinable={"C0000042"})
-        out = run(w, payload=click(h.ACT_START + "tambola", channel="C0000042"))
+        out = run(w, action_button_payload=click(h.ACT_START + "tambola", channel="C0000042"), games_json=HANDOFF)
         self.assertEqual(out["start_game"], "tambola")
         self.assertEqual(len(w.posts), 1)
 
     def test_start_in_a_channel_it_cannot_join(self):
         for channel in ("C0000042", "G0000042"):
             w = World(sample_rows(), outside={channel})
-            out = run(w, payload=click(h.ACT_START + "tambola", channel=channel))
+            out = run(w, action_button_payload=click(h.ACT_START + "tambola", channel=channel), games_json=HANDOFF)
             self.assertTrue(out["ok"], out)
             self.assertEqual(out["start_game"], "")
             self.assertIn("/invite", view_text(published(w)))
 
     def test_start_without_the_announcement(self):
         w = World(sample_rows())
-        out = run(w, payload=click(h.ACT_START + "tambola", channel="C0000042"), announce_start="no")
+        out = run(w, action_button_payload=click(h.ACT_START + "tambola", channel="C0000042"), announce_start="no",
+                  games_json=HANDOFF)
         self.assertEqual(out["start_game"], "tambola")
         self.assertEqual(out["start_message_ts"], "")
         self.assertEqual(w.posts, [])
 
     def test_a_coming_soon_game_cannot_start(self):
         w = World(sample_rows())
-        out = run(w, payload=click(h.ACT_START + "trivia", channel="C0000042"),
+        out = run(w, action_button_payload=click(h.ACT_START + "trivia", channel="C0000042"),
                   games_json='[{"key": "trivia", "coming_soon": true}]')
         self.assertEqual(out["start_game"], "")
         self.assertEqual(w.posts, [])
 
     def test_the_period_dropdown(self):
         w = World(sample_rows())
-        out = run(w, payload=click(h.ACT_PERIOD, period="7"))
+        out = run(w, action_button_payload=click(h.ACT_PERIOD, period="7"))
         self.assertEqual(out["period"], "7")
         self.assertEqual(json.loads(published(w)["private_metadata"])["p"], "7")
         self.assertIn("Last 7 days", view_text(published(w)))
 
     def test_refresh_keeps_the_period(self):
         w = World(sample_rows())
-        out = run(w, payload=click(h.ACT_REFRESH, metadata={"p": "90"}))
+        out = run(w, action_button_payload=click(h.ACT_REFRESH, metadata={"p": "90"}))
         self.assertEqual(out["period"], "90")
 
     def test_picking_a_channel_does_nothing(self):
         w = World(sample_rows())
-        out = run(w, payload=click(h.ACT_CHANNEL, channel="C0000042"))
+        out = run(w, action_button_payload=click(h.ACT_CHANNEL, channel="C0000042"))
         self.assertTrue(out["ok"])
         self.assertEqual(w.calls, [])
 
     def test_another_apps_press_is_skipped(self):
         w = World(sample_rows())
-        out = run(w, payload=click("tambola_click_next"))
+        out = run(w, action_button_payload=click("tambola_click_next"))
         self.assertTrue(out["ok"])
         self.assertTrue(out["skipped"])
         self.assertEqual(w.calls, [])
 
-    def test_fields_mapped_by_hand(self):
-        w = World(sample_rows())
-        out = run(w, action_id=h.ACT_START + "tambola", selected_channel="C0000042")
-        self.assertEqual(out["start_channel"], "C0000042")
 
     def test_workato_wrapper(self):
         w = World(sample_rows())
-        wrapped = json.dumps({"block_actions:button": json.loads(click(h.ACT_START + "tambola", channel="C0000042"))})
-        out = run(w, payload=wrapped)
+        wrapped = json.dumps({"block_actions:button": json.loads(click(TAMBOLA_START, channel="C0000042"))})
+        out = run(w, action_button_payload=wrapped)
         self.assertEqual(out["start_channel"], "C0000042")
+
+
+def trigger_output(action_id, channel="", user="UA", value="", metadata=None):
+    """What Workato's 'Workbot for Slack: new event block_actions:button' trigger gives, for a press on the home tab
+    (shape copied from a live imath click job, with the home tab's container and view)."""
+    inner = json.loads(click(action_id, channel=channel, user=user, value=value, metadata=metadata))
+    inner.update({"user": {"id": user, "username": "ada", "name": "ada", "team_id": "T0001"}, "api_app_id": "A0001",
+                  "container": {"type": "view", "view_id": "V0001"}, "trigger_id": "1.2.abc",
+                  "team": {"id": "T0001", "domain": "acme"}, "is_enterprise_install": False})
+    inner["actions"][0].update({"type": "button", "block_id": "dh_controls_1", "action_ts": "1764158400.1"})
+    return {"block_actions:button": inner}
+
+
+def ruby_text(value):
+    """A dict printed the way Ruby prints a hash: {"a"=>1, "b"=>nil, "c"=>false}."""
+    if isinstance(value, dict):
+        return "{" + ", ".join("{}=>{}".format(json.dumps(k), ruby_text(v)) for k, v in value.items()) + "}"
+    if isinstance(value, list):
+        return "[" + ", ".join(ruby_text(v) for v in value) + "]"
+    return "nil" if value is None else json.dumps(value)
+
+
+class TestActionButtonPayload(unittest.TestCase):
+    def start(self, raw):
+        w = World(sample_rows())
+        out = run(w, action_button_payload=raw, user_id="")
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["mode"], "click")
+        self.assertEqual((out["start_route"], out["start_channel"], out["start_user_id"]), ("game", "C0000042", "UA"))
+        return out, w
+
+    def test_the_trigger_output_as_an_object(self):
+        self.start(trigger_output(TAMBOLA_START, channel="C0000042"))
+
+    def test_as_json_text(self):
+        self.start(json.dumps(trigger_output(TAMBOLA_START, channel="C0000042")))
+
+    def test_as_a_ruby_hash(self):
+        self.start(ruby_text(trigger_output(TAMBOLA_START, channel="C0000042")))
+
+    def test_as_a_python_repr(self):
+        self.start(repr(trigger_output(TAMBOLA_START, channel="C0000042")))
+
+    def test_the_bare_interaction_and_a_payload_wrapper(self):
+        bare = trigger_output(TAMBOLA_START, channel="C0000042")["block_actions:button"]
+        self.start(bare)
+        self.start({"payload": json.dumps(bare)})
+        self.start("payload=" + h.urllib.request.quote(json.dumps(bare)))
+
+
+    def test_unreadable_text_is_not_a_start(self):
+        w = World(sample_rows())
+        out = run(w, action_button_payload="not a payload at all")
+        self.assertEqual(out["mode"], "click")
+        self.assertTrue(out["skipped"])
+        self.assertEqual(w.calls, [])
+
+    def test_another_apps_press_is_skipped(self):
+        w = World(sample_rows())
+        out = run(w, action_button_payload=trigger_output("imath_opt_1"))
+        self.assertTrue(out["ok"])
+        self.assertTrue(out["skipped"])
+        self.assertEqual(w.calls, [])
+
+    def test_period_buttons(self):
+        for key in ("7", "30", "90", "all"):
+            w = World(sample_rows())
+            out = run(w, action_button_payload=trigger_output(h.ACT_PERIOD + "_" + key, value=key))
+            self.assertEqual((out["action"], out["period"]), ("period", key))
+            self.assertEqual(json.loads(published(w)["private_metadata"])["p"], key)
+
+    def test_period_button_without_a_value_reads_its_id(self):
+        w = World(sample_rows())
+        out = run(w, action_button_payload=trigger_output(h.ACT_PERIOD + "_30"))
+        self.assertEqual(out["period"], "30")
+
+    def test_refresh_keeps_the_period(self):
+        w = World(sample_rows())
+        out = run(w, action_button_payload=trigger_output(h.ACT_REFRESH, metadata={"p": "90", "c": "C0000007"}))
+        self.assertEqual((out["action"], out["period"]), ("refresh", "90"))
+
+
+class TestOnlyThePayload(unittest.TestCase):
+    def test_the_removed_inputs_do_not_make_a_click(self):
+        for name in ("payload", "action_id"):
+            w = World(sample_rows())
+            out = run(w, **{name: click(h.ACT_START + "tambola", channel="C0000042") if name == "payload"
+                            else h.ACT_START + "tambola"})
+            self.assertEqual((out["mode"], out["start_game"]), ("home", ""))
+
+    def test_a_click_reads_the_user_and_channel_from_the_payload_only(self):
+        w = World(sample_rows())
+        out = run(w, action_button_payload=click(TAMBOLA_START, channel="C0000042", user="UB"),
+                  user_id="UZ", selected_channel="C9999999", private_metadata='{"p": "7"}')
+        self.assertEqual((out["start_user_id"], out["start_channel"], out["period"]), ("UB", "C0000042", "all"))
+
+
+class TestPeriodControl(unittest.TestCase):
+    def controls(self, **inp):
+        w = World(sample_rows())
+        run(w, period="30", **inp)
+        return next(b for b in published(w)["blocks"] if b.get("block_id", "").startswith("dh_controls"))["elements"]
+
+    def test_buttons_by_default(self):
+        els = self.controls()
+        self.assertTrue(all(e["type"] == "button" and e["action_id"].startswith(h.ACTION_PREFIX) for e in els))
+        periods = [e for e in els if e["action_id"].startswith(h.ACT_PERIOD)]
+        self.assertEqual([e["value"] for e in periods], ["7", "30", "90", "all"])
+        self.assertEqual([e.get("style") for e in periods], [None, "primary", None, None])
+
+    def test_the_old_dropdown(self):
+        els = self.controls(period_control="dropdown")
+        self.assertEqual(els[0]["type"], "static_select")
+        self.assertEqual(els[0]["action_id"], h.ACT_PERIOD)
+
+    def test_every_press_on_the_page_starts_with_the_prefix(self):
+        w = World(sample_rows())
+        run(w)
+        ids = []
+        def walk(x):
+            if isinstance(x, dict):
+                if "action_id" in x:
+                    ids.append(x["action_id"])
+                for v in x.values():
+                    walk(v)
+            elif isinstance(x, list):
+                for v in x:
+                    walk(v)
+        walk(published(w))
+        self.assertTrue(ids)
+        self.assertTrue(all(i.startswith(h.ACTION_PREFIX) or i.startswith(h.LINK_PREFIX) for i in ids), ids)
+
+
+class TestTambolaStartsItself(unittest.TestCase):
+    """Start Tambola goes to tambola's own click recipe: the action id both recipes let through, no line posted."""
+
+    def test_the_button_id_passes_both_recipe_filters(self):
+        w = World(sample_rows())
+        run(w)
+        ids = [e["action_id"] for b in published(w)["blocks"] if b.get("type") == "carousel"
+               for c in b["elements"] for e in c.get("actions", [])]
+        self.assertEqual(ids, [TAMBOLA_START])
+        self.assertTrue(ids[0].startswith("diceup_home_") and "tambola_click_" in ids[0])
+
+    def test_start_posts_nothing_and_says_it_is_opening(self):
+        w = World(sample_rows())
+        out = run(w, action_button_payload=click(TAMBOLA_START, channel="C0000042", value="tambola"))
+        self.assertTrue(out["ok"], out)
+        self.assertEqual((out["action"], out["start_route"], out["start_game"]), ("start", "game", ""))
+        self.assertEqual(w.posts, [])
+        self.assertFalse(any("conversations.join" in c[0] for c in w.calls))
+        view = published(w)
+        self.assertIn("Tambola is opening in <#C0000042>", view_text(view))
+        self.assertEqual(json.loads(view["private_metadata"])["c"], "C0000042")
+
+    def test_start_without_a_channel(self):
+        w = World(sample_rows())
+        out = run(w, action_button_payload=click(TAMBOLA_START, value="tambola"))
+        self.assertEqual(out["start_route"], "")
+        self.assertIn("Pick a channel first", view_text(published(w)))
+
+    def test_the_button_without_a_value_still_finds_the_game(self):
+        w = World(sample_rows())
+        out = run(w, action_button_payload=click(TAMBOLA_START, channel="C0000042"))
+        self.assertEqual(out["start_route"], "game")
+
+
+    def test_a_button_from_an_older_page_does_not_claim_a_start(self):
+        """Seen live: a page drawn before tambola had click_start sent diceup_home_start_tambola, which tambola's recipe
+        never sees. The home tab must not say Tambola is opening: it asks for a press on the fresh page."""
+        w = World(sample_rows())
+        out = run(w, action_button_payload=click(h.ACT_START + "tambola", channel="C0000042", value="tambola"))
+        self.assertTrue(out["ok"], out)
+        self.assertEqual((out["start_route"], out["start_game"]), ("stale", ""))
+        self.assertEqual(w.posts, [])
+        view = published(w)
+        self.assertIn("out of date", view_text(view))
+        self.assertNotIn("is opening", view_text(view))
+        self.assertIn(TAMBOLA_START, view_text(view))                  # the fresh page has the button that works
+
+    def test_tiles_never_put_more_than_three_in_a_row(self):
+        look = h.Look(h.DEFAULT_FEATURES)
+        for count in range(1, 11):
+            grid = h.tiles(look, "x", [("l{}".format(i), str(i), "") for i in range(count)])[0]
+            self.assertTrue(all(len(r["items"]) <= 3 for r in grid["rows"]), count)
 
 
 class TestPaging(unittest.TestCase):

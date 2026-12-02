@@ -1,0 +1,3010 @@
+{
+ "rounds": [
+  {
+   "flavour": "words",
+   "score": 0,
+   "step": 1,
+   "history": [],
+   "plan": {
+    "shown": [
+     "button"
+    ],
+    "probe": [
+     "glacier"
+    ],
+    "expect": "no",
+    "kind": "recall"
+   }
+  },
+  {
+   "flavour": "words",
+   "score": 1,
+   "step": 2,
+   "history": [
+    [
+     "button"
+    ]
+   ],
+   "plan": {
+    "shown": [
+     "screwdriver",
+     "sunflower"
+    ],
+    "probe": [
+     "screwdriver",
+     "button"
+    ],
+    "expect": "no",
+    "kind": "recall"
+   }
+  },
+  {
+   "flavour": "words",
+   "score": 2,
+   "step": 3,
+   "history": [
+    [
+     "screwdriver",
+     "sunflower"
+    ],
+    [
+     "button"
+    ]
+   ],
+   "plan": {
+    "shown": [
+     "mountain",
+     "flag",
+     "chandelier"
+    ],
+    "probe": [
+     "mountain",
+     "sunflower",
+     "flag"
+    ],
+    "expect": "no",
+    "kind": "recall"
+   }
+  },
+  {
+   "flavour": "words",
+   "score": 3,
+   "step": 4,
+   "history": [
+    [
+     "mountain",
+     "flag",
+     "chandelier"
+    ],
+    [
+     "screwdriver",
+     "sunflower"
+    ]
+   ],
+   "plan": {
+    "shown": [
+     "belt",
+     "bell",
+     "pineapple",
+     "dumbbell"
+    ],
+    "probe": [
+     "screwdriver",
+     "sunflower"
+    ],
+    "expect": "yes",
+    "kind": "back"
+   }
+  },
+  {
+   "flavour": "words",
+   "score": 4,
+   "step": 5,
+   "history": [
+    [
+     "belt",
+     "bell",
+     "pineapple",
+     "dumbbell"
+    ],
+    [
+     "mountain",
+     "flag",
+     "chandelier"
+    ]
+   ],
+   "plan": {
+    "shown": [
+     "rug",
+     "cactus",
+     "flute",
+     "waterfall",
+     "thermometer"
+    ],
+    "probe": [
+     "thermometer",
+     "rug",
+     "flute",
+     "bell"
+    ],
+    "expect": "no",
+    "kind": "recall"
+   }
+  },
+  {
+   "flavour": "words",
+   "score": 5,
+   "step": 6,
+   "history": [
+    [
+     "rug",
+     "cactus",
+     "flute",
+     "waterfall",
+     "thermometer"
+    ],
+    [
+     "belt",
+     "bell",
+     "pineapple",
+     "dumbbell"
+    ]
+   ],
+   "plan": {
+    "shown": [
+     "thermometer",
+     "saucer",
+     "skateboard",
+     "basket",
+     "wheel",
+     "mushroom"
+    ],
+    "probe": [
+     "belt",
+     "scarf",
+     "dumbbell",
+     "bell"
+    ],
+    "expect": "no",
+    "kind": "back"
+   }
+  },
+  {
+   "flavour": "words",
+   "score": 6,
+   "step": 7,
+   "history": [
+    [
+     "thermometer",
+     "saucer",
+     "skateboard",
+     "basket",
+     "wheel",
+     "mushroom"
+    ],
+    [
+     "rug",
+     "cactus",
+     "flute",
+     "waterfall",
+     "thermometer"
+    ]
+   ],
+   "plan": {
+    "shown": [
+     "hat",
+     "bottle",
+     "clipboard",
+     "igloo",
+     "clarinet",
+     "mirror",
+     "bookshelf"
+    ],
+    "probe": [
+     "mirror",
+     "clarinet",
+     "mushroom",
+     "igloo",
+     "bookshelf"
+    ],
+    "expect": "no",
+    "kind": "recall"
+   }
+  },
+  {
+   "flavour": "words",
+   "score": 7,
+   "step": 8,
+   "history": [
+    [
+     "hat",
+     "bottle",
+     "clipboard",
+     "igloo",
+     "clarinet",
+     "mirror",
+     "bookshelf"
+    ],
+    [
+     "thermometer",
+     "saucer",
+     "skateboard",
+     "basket",
+     "wheel",
+     "mushroom"
+    ]
+   ],
+   "plan": {
+    "shown": [
+     "ticket",
+     "candle",
+     "kite",
+     "orange",
+     "broccoli",
+     "fence",
+     "glasses",
+     "bridge"
+    ],
+    "probe": [
+     "bridge",
+     "fence",
+     "zipper",
+     "ticket",
+     "candle",
+     "orange"
+    ],
+    "expect": "no",
+    "kind": "recall"
+   }
+  },
+  {
+   "flavour": "words",
+   "score": 8,
+   "step": 9,
+   "history": [
+    [
+     "ticket",
+     "candle",
+     "kite",
+     "orange",
+     "broccoli",
+     "fence",
+     "glasses",
+     "bridge"
+    ],
+    [
+     "hat",
+     "bottle",
+     "clipboard",
+     "igloo",
+     "clarinet",
+     "mirror",
+     "bookshelf"
+    ]
+   ],
+   "plan": {
+    "shown": [
+     "bed",
+     "mug",
+     "map",
+     "cookie",
+     "pliers",
+     "marble",
+     "hat",
+     "banjo",
+     "waterfall"
+    ],
+    "probe": [
+     "kite",
+     "marble",
+     "pliers",
+     "cookie",
+     "mug",
+     "bed"
+    ],
+    "expect": "no",
+    "kind": "recall"
+   }
+  },
+  {
+   "flavour": "words",
+   "score": 9,
+   "step": 10,
+   "history": [
+    [
+     "bed",
+     "mug",
+     "map",
+     "cookie",
+     "pliers",
+     "marble",
+     "hat",
+     "banjo",
+     "waterfall"
+    ],
+    [
+     "ticket",
+     "candle",
+     "kite",
+     "orange",
+     "broccoli",
+     "fence",
+     "glasses",
+     "bridge"
+    ]
+   ],
+   "plan": {
+    "shown": [
+     "feather",
+     "marker",
+     "violin",
+     "pepper",
+     "cookie",
+     "dumbbell",
+     "map",
+     "whistle",
+     "crown",
+     "carrot"
+    ],
+    "probe": [
+     "cookie",
+     "crown",
+     "marker",
+     "dumbbell",
+     "feather",
+     "map",
+     "pepper"
+    ],
+    "expect": "yes",
+    "kind": "recall"
+   }
+  },
+  {
+   "flavour": "words",
+   "score": 10,
+   "step": 11,
+   "history": [
+    [
+     "feather",
+     "marker",
+     "violin",
+     "pepper",
+     "cookie",
+     "dumbbell",
+     "map",
+     "whistle",
+     "crown",
+     "carrot"
+    ],
+    [
+     "bed",
+     "mug",
+     "map",
+     "cookie",
+     "pliers",
+     "marble",
+     "hat",
+     "banjo",
+     "waterfall"
+    ]
+   ],
+   "plan": {
+    "shown": [
+     "teapot",
+     "backpack",
+     "zipper",
+     "doughnut",
+     "stamp",
+     "guitar",
+     "saxophone",
+     "broom",
+     "helicopter",
+     "belt",
+     "coat"
+    ],
+    "probe": [
+     "map",
+     "pliers",
+     "waterfall",
+     "banjo",
+     "bed",
+     "hat",
+     "cookie"
+    ],
+    "expect": "yes",
+    "kind": "back"
+   }
+  },
+  {
+   "flavour": "words",
+   "score": 11,
+   "step": 12,
+   "history": [
+    [
+     "teapot",
+     "backpack",
+     "zipper",
+     "doughnut",
+     "stamp",
+     "guitar",
+     "saxophone",
+     "broom",
+     "helicopter",
+     "belt",
+     "coat"
+    ],
+    [
+     "feather",
+     "marker",
+     "violin",
+     "pepper",
+     "cookie",
+     "dumbbell",
+     "map",
+     "whistle",
+     "crown",
+     "carrot"
+    ]
+   ],
+   "plan": {
+    "shown": [
+     "sponge",
+     "eraser",
+     "melon",
+     "pretzel",
+     "colander",
+     "telescope",
+     "igloo",
+     "banana",
+     "door",
+     "shell",
+     "folder",
+     "wagon"
+    ],
+    "probe": [
+     "feather",
+     "violin",
+     "pepper",
+     "banana",
+     "carrot",
+     "map",
+     "dumbbell",
+     "cookie"
+    ],
+    "expect": "no",
+    "kind": "back"
+   }
+  },
+  {
+   "flavour": "words",
+   "score": 12,
+   "step": 13,
+   "history": [
+    [
+     "sponge",
+     "eraser",
+     "melon",
+     "pretzel",
+     "colander",
+     "telescope",
+     "igloo",
+     "banana",
+     "door",
+     "shell",
+     "folder",
+     "wagon"
+    ],
+    [
+     "teapot",
+     "backpack",
+     "zipper",
+     "doughnut",
+     "stamp",
+     "guitar",
+     "saxophone",
+     "broom",
+     "helicopter",
+     "belt",
+     "coat"
+    ]
+   ],
+   "plan": {
+    "shown": [
+     "sock",
+     "clock",
+     "umbrella",
+     "plum",
+     "blender",
+     "potato",
+     "stapler",
+     "binoculars",
+     "bridge",
+     "flute",
+     "helicopter",
+     "cabin",
+     "cucumber"
+    ],
+    "probe": [
+     "slipper",
+     "plum",
+     "cucumber",
+     "cabin",
+     "helicopter",
+     "umbrella",
+     "flute",
+     "clock"
+    ],
+    "expect": "no",
+    "kind": "recall"
+   }
+  },
+  {
+   "flavour": "words",
+   "score": 13,
+   "step": 14,
+   "history": [
+    [
+     "sock",
+     "clock",
+     "umbrella",
+     "plum",
+     "blender",
+     "potato",
+     "stapler",
+     "binoculars",
+     "bridge",
+     "flute",
+     "helicopter",
+     "cabin",
+     "cucumber"
+    ],
+    [
+     "sponge",
+     "eraser",
+     "melon",
+     "pretzel",
+     "colander",
+     "telescope",
+     "igloo",
+     "banana",
+     "door",
+     "shell",
+     "folder",
+     "wagon"
+    ]
+   ],
+   "plan": {
+    "shown": [
+     "key",
+     "waterfall",
+     "banjo",
+     "mug",
+     "oven",
+     "radio",
+     "drum",
+     "wallet",
+     "suitcase",
+     "chair",
+     "mountain",
+     "cello",
+     "thermometer",
+     "necklace"
+    ],
+    "probe": [
+     "waterfall",
+     "key",
+     "cactus",
+     "thermometer",
+     "chair",
+     "wallet",
+     "mug",
+     "drum"
+    ],
+    "expect": "no",
+    "kind": "recall"
+   }
+  },
+  {
+   "flavour": "words",
+   "score": 14,
+   "step": 15,
+   "history": [
+    [
+     "key",
+     "waterfall",
+     "banjo",
+     "mug",
+     "oven",
+     "radio",
+     "drum",
+     "wallet",
+     "suitcase",
+     "chair",
+     "mountain",
+     "cello",
+     "thermometer",
+     "necklace"
+    ],
+    [
+     "sock",
+     "clock",
+     "umbrella",
+     "plum",
+     "blender",
+     "potato",
+     "stapler",
+     "binoculars",
+     "bridge",
+     "flute",
+     "helicopter",
+     "cabin",
+     "cucumber"
+    ]
+   ],
+   "plan": {
+    "shown": [
+     "lighthouse",
+     "sandwich",
+     "towel",
+     "drill",
+     "chimney",
+     "stapler",
+     "coat",
+     "broom",
+     "flag",
+     "violin",
+     "table",
+     "hat",
+     "helicopter",
+     "ruler",
+     "button"
+    ],
+    "probe": [
+     "stapler",
+     "towel",
+     "hat",
+     "lighthouse",
+     "broom",
+     "coat",
+     "chimney",
+     "saddle"
+    ],
+    "expect": "no",
+    "kind": "recall"
+   }
+  },
+  {
+   "flavour": "words",
+   "score": 15,
+   "step": 16,
+   "history": [
+    [
+     "lighthouse",
+     "sandwich",
+     "towel",
+     "drill",
+     "chimney",
+     "stapler",
+     "coat",
+     "broom",
+     "flag",
+     "violin",
+     "table",
+     "hat",
+     "helicopter",
+     "ruler",
+     "button"
+    ],
+    [
+     "key",
+     "waterfall",
+     "banjo",
+     "mug",
+     "oven",
+     "radio",
+     "drum",
+     "wallet",
+     "suitcase",
+     "chair",
+     "mountain",
+     "cello",
+     "thermometer",
+     "necklace"
+    ]
+   ],
+   "plan": {
+    "shown": [
+     "igloo",
+     "clock",
+     "carrot",
+     "belt",
+     "watch",
+     "whisk",
+     "sponge",
+     "plate",
+     "table",
+     "stapler",
+     "tunnel",
+     "radio",
+     "cabin",
+     "barn",
+     "shell",
+     "apple"
+    ],
+    "probe": [
+     "barn",
+     "radio",
+     "whisk",
+     "belt",
+     "windmill",
+     "stapler",
+     "shell",
+     "watch"
+    ],
+    "expect": "no",
+    "kind": "recall"
+   }
+  },
+  {
+   "flavour": "words",
+   "score": 16,
+   "step": 17,
+   "history": [
+    [
+     "igloo",
+     "clock",
+     "carrot",
+     "belt",
+     "watch",
+     "whisk",
+     "sponge",
+     "plate",
+     "table",
+     "stapler",
+     "tunnel",
+     "radio",
+     "cabin",
+     "barn",
+     "shell",
+     "apple"
+    ],
+    [
+     "lighthouse",
+     "sandwich",
+     "towel",
+     "drill",
+     "chimney",
+     "stapler",
+     "coat",
+     "broom",
+     "flag",
+     "violin",
+     "table",
+     "hat",
+     "helicopter",
+     "ruler",
+     "button"
+    ]
+   ],
+   "plan": {
+    "shown": [
+     "banana",
+     "drill",
+     "saucer",
+     "bracelet",
+     "needle",
+     "cucumber",
+     "curtain",
+     "globe",
+     "ladder",
+     "bench",
+     "marble",
+     "map",
+     "harp",
+     "button",
+     "torch",
+     "cloud",
+     "scarf"
+    ],
+    "probe": [
+     "cucumber",
+     "scarf",
+     "torch",
+     "ladder",
+     "saucer",
+     "map",
+     "globe",
+     "bracelet"
+    ],
+    "expect": "yes",
+    "kind": "recall"
+   }
+  },
+  {
+   "flavour": "words",
+   "score": 17,
+   "step": 18,
+   "history": [
+    [
+     "banana",
+     "drill",
+     "saucer",
+     "bracelet",
+     "needle",
+     "cucumber",
+     "curtain",
+     "globe",
+     "ladder",
+     "bench",
+     "marble",
+     "map",
+     "harp",
+     "button",
+     "torch",
+     "cloud",
+     "scarf"
+    ],
+    [
+     "igloo",
+     "clock",
+     "carrot",
+     "belt",
+     "watch",
+     "whisk",
+     "sponge",
+     "plate",
+     "table",
+     "stapler",
+     "tunnel",
+     "radio",
+     "cabin",
+     "barn",
+     "shell",
+     "apple"
+    ]
+   ],
+   "plan": {
+    "shown": [
+     "plum",
+     "umbrella",
+     "peanut",
+     "balloon",
+     "tomato",
+     "jacket",
+     "skateboard",
+     "cabin",
+     "racket",
+     "table",
+     "scarf",
+     "lamp",
+     "saxophone",
+     "folder",
+     "necklace",
+     "candle",
+     "bell",
+     "slipper"
+    ],
+    "probe": [
+     "table",
+     "lamp",
+     "candle",
+     "balloon",
+     "slipper",
+     "folder",
+     "tomato",
+     "scarf"
+    ],
+    "expect": "yes",
+    "kind": "recall"
+   }
+  },
+  {
+   "flavour": "words",
+   "score": 18,
+   "step": 19,
+   "history": [
+    [
+     "plum",
+     "umbrella",
+     "peanut",
+     "balloon",
+     "tomato",
+     "jacket",
+     "skateboard",
+     "cabin",
+     "racket",
+     "table",
+     "scarf",
+     "lamp",
+     "saxophone",
+     "folder",
+     "necklace",
+     "candle",
+     "bell",
+     "slipper"
+    ],
+    [
+     "banana",
+     "drill",
+     "saucer",
+     "bracelet",
+     "needle",
+     "cucumber",
+     "curtain",
+     "globe",
+     "ladder",
+     "bench",
+     "marble",
+     "map",
+     "harp",
+     "button",
+     "torch",
+     "cloud",
+     "scarf"
+    ]
+   ],
+   "plan": {
+    "shown": [
+     "sweater",
+     "marble",
+     "stamp",
+     "pyramid",
+     "jacket",
+     "chimney",
+     "shelf",
+     "bicycle",
+     "rainbow",
+     "cherry",
+     "candle",
+     "pan",
+     "crown",
+     "apple",
+     "mirror",
+     "waterfall",
+     "football",
+     "bench",
+     "eraser"
+    ],
+    "probe": [
+     "pyramid",
+     "chimney",
+     "shelf",
+     "cherry",
+     "stamp",
+     "bicycle",
+     "bench",
+     "marble"
+    ],
+    "expect": "yes",
+    "kind": "recall"
+   }
+  },
+  {
+   "flavour": "words",
+   "score": 19,
+   "step": 20,
+   "history": [
+    [
+     "sweater",
+     "marble",
+     "stamp",
+     "pyramid",
+     "jacket",
+     "chimney",
+     "shelf",
+     "bicycle",
+     "rainbow",
+     "cherry",
+     "candle",
+     "pan",
+     "crown",
+     "apple",
+     "mirror",
+     "waterfall",
+     "football",
+     "bench",
+     "eraser"
+    ],
+    [
+     "plum",
+     "umbrella",
+     "peanut",
+     "balloon",
+     "tomato",
+     "jacket",
+     "skateboard",
+     "cabin",
+     "racket",
+     "table",
+     "scarf",
+     "lamp",
+     "saxophone",
+     "folder",
+     "necklace",
+     "candle",
+     "bell",
+     "slipper"
+    ]
+   ],
+   "plan": {
+    "shown": [
+     "tunnel",
+     "statue",
+     "crayon",
+     "scooter",
+     "doughnut",
+     "bottle",
+     "bus",
+     "button",
+     "slipper",
+     "quilt",
+     "plum",
+     "radio",
+     "mirror",
+     "folder",
+     "helicopter",
+     "chair",
+     "tractor",
+     "ladle",
+     "cushion",
+     "waterfall"
+    ],
+    "probe": [
+     "slipper",
+     "chair",
+     "doughnut",
+     "tunnel",
+     "folder",
+     "mirror",
+     "scooter",
+     "rocket"
+    ],
+    "expect": "no",
+    "kind": "recall"
+   }
+  },
+  {
+   "flavour": "words",
+   "score": 20,
+   "step": 21,
+   "history": [
+    [
+     "tunnel",
+     "statue",
+     "crayon",
+     "scooter",
+     "doughnut",
+     "bottle",
+     "bus",
+     "button",
+     "slipper",
+     "quilt",
+     "plum",
+     "radio",
+     "mirror",
+     "folder",
+     "helicopter",
+     "chair",
+     "tractor",
+     "ladle",
+     "cushion",
+     "waterfall"
+    ],
+    [
+     "sweater",
+     "marble",
+     "stamp",
+     "pyramid",
+     "jacket",
+     "chimney",
+     "shelf",
+     "bicycle",
+     "rainbow",
+     "cherry",
+     "candle",
+     "pan",
+     "crown",
+     "apple",
+     "mirror",
+     "waterfall",
+     "football",
+     "bench",
+     "eraser"
+    ]
+   ],
+   "plan": {
+    "shown": [
+     "boot",
+     "bookshelf",
+     "wagon",
+     "flag",
+     "toothbrush",
+     "zipper",
+     "desk",
+     "wrench",
+     "plate",
+     "mug",
+     "melon",
+     "drill",
+     "radio",
+     "window",
+     "blanket",
+     "bottle",
+     "train",
+     "pretzel",
+     "wallet",
+     "garlic"
+    ],
+    "probe": [
+     "train",
+     "melon",
+     "bottle",
+     "cabinet",
+     "toothbrush",
+     "garlic",
+     "desk",
+     "plate"
+    ],
+    "expect": "no",
+    "kind": "recall"
+   }
+  },
+  {
+   "flavour": "words",
+   "score": 21,
+   "step": 22,
+   "history": [
+    [
+     "boot",
+     "bookshelf",
+     "wagon",
+     "flag",
+     "toothbrush",
+     "zipper",
+     "desk",
+     "wrench",
+     "plate",
+     "mug",
+     "melon",
+     "drill",
+     "radio",
+     "window",
+     "blanket",
+     "bottle",
+     "train",
+     "pretzel",
+     "wallet",
+     "garlic"
+    ],
+    [
+     "tunnel",
+     "statue",
+     "crayon",
+     "scooter",
+     "doughnut",
+     "bottle",
+     "bus",
+     "button",
+     "slipper",
+     "quilt",
+     "plum",
+     "radio",
+     "mirror",
+     "folder",
+     "helicopter",
+     "chair",
+     "tractor",
+     "ladle",
+     "cushion",
+     "waterfall"
+    ]
+   ],
+   "plan": {
+    "shown": [
+     "bucket",
+     "ring",
+     "apple",
+     "towel",
+     "sandwich",
+     "banjo",
+     "teapot",
+     "desk",
+     "wheel",
+     "pebble",
+     "microscope",
+     "sponge",
+     "hammer",
+     "pear",
+     "broom",
+     "envelope",
+     "box",
+     "stapler",
+     "rope",
+     "bowl"
+    ],
+    "probe": [
+     "ladle",
+     "cushion",
+     "bottle",
+     "crayon",
+     "folder",
+     "bus",
+     "microscope",
+     "mirror"
+    ],
+    "expect": "no",
+    "kind": "back"
+   }
+  },
+  {
+   "flavour": "words",
+   "score": 22,
+   "step": 23,
+   "history": [
+    [
+     "bucket",
+     "ring",
+     "apple",
+     "towel",
+     "sandwich",
+     "banjo",
+     "teapot",
+     "desk",
+     "wheel",
+     "pebble",
+     "microscope",
+     "sponge",
+     "hammer",
+     "pear",
+     "broom",
+     "envelope",
+     "box",
+     "stapler",
+     "rope",
+     "bowl"
+    ],
+    [
+     "boot",
+     "bookshelf",
+     "wagon",
+     "flag",
+     "toothbrush",
+     "zipper",
+     "desk",
+     "wrench",
+     "plate",
+     "mug",
+     "melon",
+     "drill",
+     "radio",
+     "window",
+     "blanket",
+     "bottle",
+     "train",
+     "pretzel",
+     "wallet",
+     "garlic"
+    ]
+   ],
+   "plan": {
+    "shown": [
+     "grape",
+     "wallet",
+     "pear",
+     "dumbbell",
+     "bracelet",
+     "canoe",
+     "chandelier",
+     "umbrella",
+     "kettle",
+     "banjo",
+     "cabbage",
+     "sandwich",
+     "scarf",
+     "clarinet",
+     "rainbow",
+     "mushroom",
+     "jar",
+     "celery",
+     "pepper",
+     "volcano"
+    ],
+    "probe": [
+     "umbrella",
+     "volcano",
+     "banjo",
+     "bracelet",
+     "canoe",
+     "jar",
+     "pear",
+     "dumbbell"
+    ],
+    "expect": "yes",
+    "kind": "recall"
+   }
+  },
+  {
+   "flavour": "words",
+   "score": 23,
+   "step": 24,
+   "history": [
+    [
+     "grape",
+     "wallet",
+     "pear",
+     "dumbbell",
+     "bracelet",
+     "canoe",
+     "chandelier",
+     "umbrella",
+     "kettle",
+     "banjo",
+     "cabbage",
+     "sandwich",
+     "scarf",
+     "clarinet",
+     "rainbow",
+     "mushroom",
+     "jar",
+     "celery",
+     "pepper",
+     "volcano"
+    ],
+    [
+     "bucket",
+     "ring",
+     "apple",
+     "towel",
+     "sandwich",
+     "banjo",
+     "teapot",
+     "desk",
+     "wheel",
+     "pebble",
+     "microscope",
+     "sponge",
+     "hammer",
+     "pear",
+     "broom",
+     "envelope",
+     "box",
+     "stapler",
+     "rope",
+     "bowl"
+    ]
+   ],
+   "plan": {
+    "shown": [
+     "sandwich",
+     "pendant",
+     "saddle",
+     "mushroom",
+     "compass",
+     "fountain",
+     "telescope",
+     "tractor",
+     "comb",
+     "tuba",
+     "bracelet",
+     "stamp",
+     "sock",
+     "glacier",
+     "bulb",
+     "rocket",
+     "window",
+     "acorn",
+     "torch",
+     "tunnel"
+    ],
+    "probe": [
+     "sock",
+     "compass",
+     "rainbow",
+     "fountain",
+     "acorn",
+     "bulb",
+     "tractor",
+     "rocket"
+    ],
+    "expect": "no",
+    "kind": "recall"
+   }
+  },
+  {
+   "flavour": "words",
+   "score": 24,
+   "step": 25,
+   "history": [
+    [
+     "sandwich",
+     "pendant",
+     "saddle",
+     "mushroom",
+     "compass",
+     "fountain",
+     "telescope",
+     "tractor",
+     "comb",
+     "tuba",
+     "bracelet",
+     "stamp",
+     "sock",
+     "glacier",
+     "bulb",
+     "rocket",
+     "window",
+     "acorn",
+     "torch",
+     "tunnel"
+    ],
+    [
+     "grape",
+     "wallet",
+     "pear",
+     "dumbbell",
+     "bracelet",
+     "canoe",
+     "chandelier",
+     "umbrella",
+     "kettle",
+     "banjo",
+     "cabbage",
+     "sandwich",
+     "scarf",
+     "clarinet",
+     "rainbow",
+     "mushroom",
+     "jar",
+     "celery",
+     "pepper",
+     "volcano"
+    ]
+   ],
+   "plan": {
+    "shown": [
+     "pendant",
+     "tram",
+     "rope",
+     "cloud",
+     "carrot",
+     "tuba",
+     "orange",
+     "curtain",
+     "notebook",
+     "wallet",
+     "broom",
+     "saddle",
+     "tractor",
+     "hammock",
+     "blanket",
+     "cactus",
+     "harp",
+     "glasses",
+     "vase",
+     "microscope"
+    ],
+    "probe": [
+     "cloud",
+     "pendant",
+     "cactus",
+     "pillow",
+     "vase",
+     "harp",
+     "broom",
+     "glasses"
+    ],
+    "expect": "no",
+    "kind": "recall"
+   }
+  },
+  {
+   "flavour": "pictures",
+   "score": 0,
+   "step": 1,
+   "history": [],
+   "plan": {
+    "shown": [
+     "🎧"
+    ],
+    "probe": [
+     "🍋"
+    ],
+    "expect": "no",
+    "kind": "recall"
+   }
+  },
+  {
+   "flavour": "pictures",
+   "score": 1,
+   "step": 2,
+   "history": [
+    [
+     "🎧"
+    ]
+   ],
+   "plan": {
+    "shown": [
+     "🌲",
+     "🎸"
+    ],
+    "probe": [
+     "🎂",
+     "🎸"
+    ],
+    "expect": "no",
+    "kind": "recall"
+   }
+  },
+  {
+   "flavour": "pictures",
+   "score": 2,
+   "step": 3,
+   "history": [
+    [
+     "🌲",
+     "🎸"
+    ],
+    [
+     "🎧"
+    ]
+   ],
+   "plan": {
+    "shown": [
+     "🐷",
+     "🎱",
+     "🎸"
+    ],
+    "probe": [
+     "🎸",
+     "🐹",
+     "🐷"
+    ],
+    "expect": "no",
+    "kind": "recall"
+   }
+  },
+  {
+   "flavour": "pictures",
+   "score": 3,
+   "step": 4,
+   "history": [
+    [
+     "🐷",
+     "🎱",
+     "🎸"
+    ],
+    [
+     "🌲",
+     "🎸"
+    ]
+   ],
+   "plan": {
+    "shown": [
+     "🚲",
+     "🌻",
+     "🐰",
+     "🏐"
+    ],
+    "probe": [
+     "🏉",
+     "🚲",
+     "🌻",
+     "🐰"
+    ],
+    "expect": "no",
+    "kind": "recall"
+   }
+  },
+  {
+   "flavour": "pictures",
+   "score": 4,
+   "step": 5,
+   "history": [
+    [
+     "🚲",
+     "🌻",
+     "🐰",
+     "🏐"
+    ],
+    [
+     "🐷",
+     "🎱",
+     "🎸"
+    ]
+   ],
+   "plan": {
+    "shown": [
+     "🌮",
+     "🌞",
+     "⚽",
+     "🎹",
+     "🐵"
+    ],
+    "probe": [
+     "🌮",
+     "🌞",
+     "🐵",
+     "🏐"
+    ],
+    "expect": "no",
+    "kind": "recall"
+   }
+  },
+  {
+   "flavour": "pictures",
+   "score": 5,
+   "step": 6,
+   "history": [
+    [
+     "🌮",
+     "🌞",
+     "⚽",
+     "🎹",
+     "🐵"
+    ],
+    [
+     "🚲",
+     "🌻",
+     "🐰",
+     "🏐"
+    ]
+   ],
+   "plan": {
+    "shown": [
+     "🚒",
+     "🎳",
+     "🔨",
+     "🍊",
+     "🚕",
+     "🍒"
+    ],
+    "probe": [
+     "🍒",
+     "🎳",
+     "🚕",
+     "🍎",
+     "🚒"
+    ],
+    "expect": "no",
+    "kind": "recall"
+   }
+  },
+  {
+   "flavour": "pictures",
+   "score": 6,
+   "step": 7,
+   "history": [
+    [
+     "🚒",
+     "🎳",
+     "🔨",
+     "🍊",
+     "🚕",
+     "🍒"
+    ],
+    [
+     "🌮",
+     "🌞",
+     "⚽",
+     "🎹",
+     "🐵"
+    ]
+   ],
+   "plan": {
+    "shown": [
+     "🐻",
+     "🔦",
+     "🚕",
+     "🍑",
+     "🚑",
+     "📻",
+     "🐰"
+    ],
+    "probe": [
+     "🚕",
+     "🚑",
+     "🍑",
+     "🔦",
+     "🐰"
+    ],
+    "expect": "yes",
+    "kind": "recall"
+   }
+  },
+  {
+   "flavour": "pictures",
+   "score": 7,
+   "step": 8,
+   "history": [
+    [
+     "🐻",
+     "🔦",
+     "🚕",
+     "🍑",
+     "🚑",
+     "📻",
+     "🐰"
+    ],
+    [
+     "🚒",
+     "🎳",
+     "🔨",
+     "🍊",
+     "🚕",
+     "🍒"
+    ]
+   ],
+   "plan": {
+    "shown": [
+     "🍊",
+     "🌻",
+     "⭐",
+     "🚲",
+     "🚑",
+     "🎾",
+     "🎳",
+     "🎤"
+    ],
+    "probe": [
+     "🍒",
+     "🎳",
+     "🚕",
+     "🍍",
+     "🍊",
+     "🚒"
+    ],
+    "expect": "no",
+    "kind": "back"
+   }
+  },
+  {
+   "flavour": "pictures",
+   "score": 8,
+   "step": 9,
+   "history": [
+    [
+     "🍊",
+     "🌻",
+     "⭐",
+     "🚲",
+     "🚑",
+     "🎾",
+     "🎳",
+     "🎤"
+    ],
+    [
+     "🐻",
+     "🔦",
+     "🚕",
+     "🍑",
+     "🚑",
+     "📻",
+     "🐰"
+    ]
+   ],
+   "plan": {
+    "shown": [
+     "🌻",
+     "🏀",
+     "🎈",
+     "🚂",
+     "🚕",
+     "🐯",
+     "🍰",
+     "🔔",
+     "🍿"
+    ],
+    "probe": [
+     "📻",
+     "🔦",
+     "🚕",
+     "🚑",
+     "🐰",
+     "👑"
+    ],
+    "expect": "no",
+    "kind": "back"
+   }
+  },
+  {
+   "flavour": "pictures",
+   "score": 9,
+   "step": 10,
+   "history": [
+    [
+     "🌻",
+     "🏀",
+     "🎈",
+     "🚂",
+     "🚕",
+     "🐯",
+     "🍰",
+     "🔔",
+     "🍿"
+    ],
+    [
+     "🍊",
+     "🌻",
+     "⭐",
+     "🚲",
+     "🚑",
+     "🎾",
+     "🎳",
+     "🎤"
+    ]
+   ],
+   "plan": {
+    "shown": [
+     "⚾",
+     "🍓",
+     "🍉",
+     "🎸",
+     "🍀",
+     "🎺",
+     "🍿",
+     "🌙",
+     "🎤",
+     "🍇"
+    ],
+    "probe": [
+     "🎺",
+     "🍉",
+     "🍓",
+     "🍀",
+     "🌙",
+     "⚾",
+     "🍇"
+    ],
+    "expect": "yes",
+    "kind": "recall"
+   }
+  },
+  {
+   "flavour": "pictures",
+   "score": 10,
+   "step": 11,
+   "history": [
+    [
+     "⚾",
+     "🍓",
+     "🍉",
+     "🎸",
+     "🍀",
+     "🎺",
+     "🍿",
+     "🌙",
+     "🎤",
+     "🍇"
+    ],
+    [
+     "🌻",
+     "🏀",
+     "🎈",
+     "🚂",
+     "🚕",
+     "🐯",
+     "🍰",
+     "🔔",
+     "🍿"
+    ]
+   ],
+   "plan": {
+    "shown": [
+     "🔦",
+     "🏀",
+     "⏰",
+     "🍔",
+     "🌊",
+     "🍑",
+     "🐱",
+     "🌞",
+     "👑",
+     "🍫",
+     "🎸"
+    ],
+    "probe": [
+     "🍑",
+     "🔦",
+     "🏀",
+     "🍔",
+     "🐱",
+     "⏰",
+     "👑"
+    ],
+    "expect": "yes",
+    "kind": "recall"
+   }
+  },
+  {
+   "flavour": "pictures",
+   "score": 11,
+   "step": 12,
+   "history": [
+    [
+     "🔦",
+     "🏀",
+     "⏰",
+     "🍔",
+     "🌊",
+     "🍑",
+     "🐱",
+     "🌞",
+     "👑",
+     "🍫",
+     "🎸"
+    ],
+    [
+     "⚾",
+     "🍓",
+     "🍉",
+     "🎸",
+     "🍀",
+     "🎺",
+     "🍿",
+     "🌙",
+     "🎤",
+     "🍇"
+    ]
+   ],
+   "plan": {
+    "shown": [
+     "🏐",
+     "🍕",
+     "🚕",
+     "🍑",
+     "🐵",
+     "🏈",
+     "🌴",
+     "🔦",
+     "🍍",
+     "⛵",
+     "📷",
+     "🎾"
+    ],
+    "probe": [
+     "📷",
+     "🍑",
+     "🌴",
+     "🎾",
+     "🍍",
+     "🔦",
+     "🍕",
+     "🚕"
+    ],
+    "expect": "yes",
+    "kind": "recall"
+   }
+  },
+  {
+   "flavour": "pictures",
+   "score": 12,
+   "step": 13,
+   "history": [
+    [
+     "🏐",
+     "🍕",
+     "🚕",
+     "🍑",
+     "🐵",
+     "🏈",
+     "🌴",
+     "🔦",
+     "🍍",
+     "⛵",
+     "📷",
+     "🎾"
+    ],
+    [
+     "🔦",
+     "🏀",
+     "⏰",
+     "🍔",
+     "🌊",
+     "🍑",
+     "🐱",
+     "🌞",
+     "👑",
+     "🍫",
+     "🎸"
+    ]
+   ],
+   "plan": {
+    "shown": [
+     "🍐",
+     "🎹",
+     "🌻",
+     "🏓",
+     "💎",
+     "🌙",
+     "🚒",
+     "🔥",
+     "⛵",
+     "🌞",
+     "🚀",
+     "🍍",
+     "🎷"
+    ],
+    "probe": [
+     "👑",
+     "⏰",
+     "🌙",
+     "🍔",
+     "🔦",
+     "🍫",
+     "🍑",
+     "🏀"
+    ],
+    "expect": "no",
+    "kind": "back"
+   }
+  },
+  {
+   "flavour": "pictures",
+   "score": 13,
+   "step": 14,
+   "history": [
+    [
+     "🍐",
+     "🎹",
+     "🌻",
+     "🏓",
+     "💎",
+     "🌙",
+     "🚒",
+     "🔥",
+     "⛵",
+     "🌞",
+     "🚀",
+     "🍍",
+     "🎷"
+    ],
+    [
+     "🏐",
+     "🍕",
+     "🚕",
+     "🍑",
+     "🐵",
+     "🏈",
+     "🌴",
+     "🔦",
+     "🍍",
+     "⛵",
+     "📷",
+     "🎾"
+    ]
+   ],
+   "plan": {
+    "shown": [
+     "🍎",
+     "🐷",
+     "🏓",
+     "🚌",
+     "🎲",
+     "🐰",
+     "💡",
+     "🍩",
+     "🐱",
+     "🐶",
+     "🍰",
+     "🚚",
+     "🔒",
+     "📌"
+    ],
+    "probe": [
+     "🍍",
+     "📷",
+     "⛵",
+     "🏈",
+     "🌴",
+     "🏐",
+     "🐵",
+     "🔦"
+    ],
+    "expect": "yes",
+    "kind": "back"
+   }
+  },
+  {
+   "flavour": "pictures",
+   "score": 14,
+   "step": 15,
+   "history": [
+    [
+     "🍎",
+     "🐷",
+     "🏓",
+     "🚌",
+     "🎲",
+     "🐰",
+     "💡",
+     "🍩",
+     "🐱",
+     "🐶",
+     "🍰",
+     "🚚",
+     "🔒",
+     "📌"
+    ],
+    [
+     "🍐",
+     "🎹",
+     "🌻",
+     "🏓",
+     "💎",
+     "🌙",
+     "🚒",
+     "🔥",
+     "⛵",
+     "🌞",
+     "🚀",
+     "🍍",
+     "🎷"
+    ]
+   ],
+   "plan": {
+    "shown": [
+     "🔥",
+     "🔨",
+     "🎹",
+     "🎂",
+     "🐵",
+     "🎳",
+     "🎵",
+     "🔒",
+     "🍉",
+     "🌙",
+     "🍓",
+     "🍒",
+     "🍦",
+     "🎸",
+     "🐹"
+    ],
+    "probe": [
+     "🍓",
+     "🍦",
+     "🎂",
+     "🍉",
+     "🔦",
+     "🌙",
+     "🎳",
+     "🐹"
+    ],
+    "expect": "no",
+    "kind": "recall"
+   }
+  },
+  {
+   "flavour": "pictures",
+   "score": 15,
+   "step": 16,
+   "history": [
+    [
+     "🔥",
+     "🔨",
+     "🎹",
+     "🎂",
+     "🐵",
+     "🎳",
+     "🎵",
+     "🔒",
+     "🍉",
+     "🌙",
+     "🍓",
+     "🍒",
+     "🍦",
+     "🎸",
+     "🐹"
+    ],
+    [
+     "🍎",
+     "🐷",
+     "🏓",
+     "🚌",
+     "🎲",
+     "🐰",
+     "💡",
+     "🍩",
+     "🐱",
+     "🐶",
+     "🍰",
+     "🚚",
+     "🔒",
+     "📌"
+    ]
+   ],
+   "plan": {
+    "shown": [
+     "📌",
+     "🍇",
+     "🌲",
+     "🍕",
+     "⭐",
+     "🐼",
+     "🍟",
+     "🌻",
+     "🏀",
+     "👑",
+     "🚗",
+     "🍋",
+     "⚽",
+     "⛵",
+     "🚒",
+     "🍫"
+    ],
+    "probe": [
+     "🎳",
+     "🚗",
+     "🌻",
+     "⚽",
+     "🍋",
+     "⭐",
+     "🚒",
+     "🐼"
+    ],
+    "expect": "no",
+    "kind": "recall"
+   }
+  },
+  {
+   "flavour": "pictures",
+   "score": 16,
+   "step": 17,
+   "history": [
+    [
+     "📌",
+     "🍇",
+     "🌲",
+     "🍕",
+     "⭐",
+     "🐼",
+     "🍟",
+     "🌻",
+     "🏀",
+     "👑",
+     "🚗",
+     "🍋",
+     "⚽",
+     "⛵",
+     "🚒",
+     "🍫"
+    ],
+    [
+     "🔥",
+     "🔨",
+     "🎹",
+     "🎂",
+     "🐵",
+     "🎳",
+     "🎵",
+     "🔒",
+     "🍉",
+     "🌙",
+     "🍓",
+     "🍒",
+     "🍦",
+     "🎸",
+     "🐹"
+    ]
+   ],
+   "plan": {
+    "shown": [
+     "📻",
+     "🍍",
+     "🌲",
+     "🍑",
+     "🚕",
+     "🌙",
+     "🍦",
+     "🐰",
+     "🌵",
+     "🌻",
+     "⚽",
+     "🚀",
+     "🔑",
+     "🍕",
+     "🐵",
+     "🍫",
+     "🍰"
+    ],
+    "probe": [
+     "👑",
+     "🚀",
+     "🍕",
+     "🍍",
+     "🍫",
+     "🌙",
+     "🌲",
+     "🍦"
+    ],
+    "expect": "no",
+    "kind": "recall"
+   }
+  },
+  {
+   "flavour": "pictures",
+   "score": 17,
+   "step": 18,
+   "history": [
+    [
+     "📻",
+     "🍍",
+     "🌲",
+     "🍑",
+     "🚕",
+     "🌙",
+     "🍦",
+     "🐰",
+     "🌵",
+     "🌻",
+     "⚽",
+     "🚀",
+     "🔑",
+     "🍕",
+     "🐵",
+     "🍫",
+     "🍰"
+    ],
+    [
+     "📌",
+     "🍇",
+     "🌲",
+     "🍕",
+     "⭐",
+     "🐼",
+     "🍟",
+     "🌻",
+     "🏀",
+     "👑",
+     "🚗",
+     "🍋",
+     "⚽",
+     "⛵",
+     "🚒",
+     "🍫"
+    ]
+   ],
+   "plan": {
+    "shown": [
+     "🌮",
+     "⛵",
+     "🚂",
+     "🎂",
+     "🌵",
+     "🏐",
+     "🔑",
+     "🎳",
+     "🎈",
+     "🎹",
+     "🔒",
+     "🎲",
+     "🍒",
+     "🔔",
+     "🚕",
+     "🔥",
+     "🚀",
+     "🎁"
+    ],
+    "probe": [
+     "🎈",
+     "🔑",
+     "🌵",
+     "🎳",
+     "🌮",
+     "🚂",
+     "🎁",
+     "🍒"
+    ],
+    "expect": "yes",
+    "kind": "recall"
+   }
+  },
+  {
+   "flavour": "pictures",
+   "score": 18,
+   "step": 19,
+   "history": [
+    [
+     "🌮",
+     "⛵",
+     "🚂",
+     "🎂",
+     "🌵",
+     "🏐",
+     "🔑",
+     "🎳",
+     "🎈",
+     "🎹",
+     "🔒",
+     "🎲",
+     "🍒",
+     "🔔",
+     "🚕",
+     "🔥",
+     "🚀",
+     "🎁"
+    ],
+    [
+     "📻",
+     "🍍",
+     "🌲",
+     "🍑",
+     "🚕",
+     "🌙",
+     "🍦",
+     "🐰",
+     "🌵",
+     "🌻",
+     "⚽",
+     "🚀",
+     "🔑",
+     "🍕",
+     "🐵",
+     "🍫",
+     "🍰"
+    ]
+   ],
+   "plan": {
+    "shown": [
+     "🎲",
+     "🔨",
+     "🐹",
+     "🐨",
+     "🎁",
+     "🏈",
+     "⏰",
+     "🍓",
+     "🎾",
+     "🌴",
+     "🚕",
+     "🎱",
+     "🍩",
+     "📷",
+     "🌻",
+     "🔑",
+     "🌊",
+     "🐰",
+     "🎹"
+    ],
+    "probe": [
+     "🐹",
+     "🌻",
+     "⏰",
+     "🌊",
+     "🚕",
+     "🎲",
+     "🐨",
+     "🔑"
+    ],
+    "expect": "yes",
+    "kind": "recall"
+   }
+  },
+  {
+   "flavour": "pictures",
+   "score": 19,
+   "step": 20,
+   "history": [
+    [
+     "🎲",
+     "🔨",
+     "🐹",
+     "🐨",
+     "🎁",
+     "🏈",
+     "⏰",
+     "🍓",
+     "🎾",
+     "🌴",
+     "🚕",
+     "🎱",
+     "🍩",
+     "📷",
+     "🌻",
+     "🔑",
+     "🌊",
+     "🐰",
+     "🎹"
+    ],
+    [
+     "🌮",
+     "⛵",
+     "🚂",
+     "🎂",
+     "🌵",
+     "🏐",
+     "🔑",
+     "🎳",
+     "🎈",
+     "🎹",
+     "🔒",
+     "🎲",
+     "🍒",
+     "🔔",
+     "🚕",
+     "🔥",
+     "🚀",
+     "🎁"
+    ]
+   ],
+   "plan": {
+    "shown": [
+     "🚂",
+     "🎂",
+     "🎹",
+     "🍦",
+     "📌",
+     "🍟",
+     "🎻",
+     "🐨",
+     "💡",
+     "📚",
+     "🌊",
+     "🚌",
+     "🏓",
+     "👑",
+     "🏉",
+     "🐱",
+     "📷",
+     "🎷",
+     "🐰",
+     "🍓"
+    ],
+    "probe": [
+     "🎳",
+     "🎲",
+     "⛵",
+     "🍒",
+     "🚀",
+     "🚂",
+     "🔔",
+     "🔑"
+    ],
+    "expect": "yes",
+    "kind": "back"
+   }
+  },
+  {
+   "flavour": "pictures",
+   "score": 20,
+   "step": 21,
+   "history": [
+    [
+     "🚂",
+     "🎂",
+     "🎹",
+     "🍦",
+     "📌",
+     "🍟",
+     "🎻",
+     "🐨",
+     "💡",
+     "📚",
+     "🌊",
+     "🚌",
+     "🏓",
+     "👑",
+     "🏉",
+     "🐱",
+     "📷",
+     "🎷",
+     "🐰",
+     "🍓"
+    ],
+    [
+     "🎲",
+     "🔨",
+     "🐹",
+     "🐨",
+     "🎁",
+     "🏈",
+     "⏰",
+     "🍓",
+     "🎾",
+     "🌴",
+     "🚕",
+     "🎱",
+     "🍩",
+     "📷",
+     "🌻",
+     "🔑",
+     "🌊",
+     "🐰",
+     "🎹"
+    ]
+   ],
+   "plan": {
+    "shown": [
+     "🌲",
+     "🎻",
+     "🐷",
+     "🍌",
+     "🎵",
+     "🌮",
+     "🍕",
+     "🍎",
+     "⚾",
+     "🎁",
+     "🎤",
+     "📌",
+     "💎",
+     "⚽",
+     "🍑",
+     "🍔",
+     "🍰",
+     "🍄",
+     "📚",
+     "🐸"
+    ],
+    "probe": [
+     "🐸",
+     "📌",
+     "🎁",
+     "🍕",
+     "📚",
+     "🍰",
+     "🍌",
+     "🍄"
+    ],
+    "expect": "yes",
+    "kind": "recall"
+   }
+  },
+  {
+   "flavour": "pictures",
+   "score": 21,
+   "step": 22,
+   "history": [
+    [
+     "🌲",
+     "🎻",
+     "🐷",
+     "🍌",
+     "🎵",
+     "🌮",
+     "🍕",
+     "🍎",
+     "⚾",
+     "🎁",
+     "🎤",
+     "📌",
+     "💎",
+     "⚽",
+     "🍑",
+     "🍔",
+     "🍰",
+     "🍄",
+     "📚",
+     "🐸"
+    ],
+    [
+     "🚂",
+     "🎂",
+     "🎹",
+     "🍦",
+     "📌",
+     "🍟",
+     "🎻",
+     "🐨",
+     "💡",
+     "📚",
+     "🌊",
+     "🚌",
+     "🏓",
+     "👑",
+     "🏉",
+     "🐱",
+     "📷",
+     "🎷",
+     "🐰",
+     "🍓"
+    ]
+   ],
+   "plan": {
+    "shown": [
+     "🔔",
+     "⭐",
+     "🚀",
+     "🏐",
+     "🐻",
+     "🔒",
+     "🚑",
+     "⛵",
+     "🎈",
+     "📷",
+     "🚁",
+     "📻",
+     "🍇",
+     "🏈",
+     "🌲",
+     "🐹",
+     "🍿",
+     "🚂",
+     "🍕",
+     "🍦"
+    ],
+    "probe": [
+     "🚜",
+     "📻",
+     "🍕",
+     "🏈",
+     "🔔",
+     "⭐",
+     "🌲",
+     "🍿"
+    ],
+    "expect": "no",
+    "kind": "recall"
+   }
+  },
+  {
+   "flavour": "pictures",
+   "score": 22,
+   "step": 23,
+   "history": [
+    [
+     "🔔",
+     "⭐",
+     "🚀",
+     "🏐",
+     "🐻",
+     "🔒",
+     "🚑",
+     "⛵",
+     "🎈",
+     "📷",
+     "🚁",
+     "📻",
+     "🍇",
+     "🏈",
+     "🌲",
+     "🐹",
+     "🍿",
+     "🚂",
+     "🍕",
+     "🍦"
+    ],
+    [
+     "🌲",
+     "🎻",
+     "🐷",
+     "🍌",
+     "🎵",
+     "🌮",
+     "🍕",
+     "🍎",
+     "⚾",
+     "🎁",
+     "🎤",
+     "📌",
+     "💎",
+     "⚽",
+     "🍑",
+     "🍔",
+     "🍰",
+     "🍄",
+     "📚",
+     "🐸"
+    ]
+   ],
+   "plan": {
+    "shown": [
+     "🐮",
+     "🎾",
+     "🌮",
+     "🚗",
+     "🎤",
+     "📷",
+     "🐻",
+     "🐱",
+     "🚒",
+     "🍿",
+     "🍩",
+     "🍟",
+     "⚾",
+     "🐨",
+     "🍀",
+     "🔔",
+     "🍍",
+     "🐼",
+     "🐹",
+     "🎈"
+    ],
+    "probe": [
+     "💎",
+     "🍕",
+     "🍑",
+     "🍌",
+     "🐷",
+     "🍎",
+     "🍔",
+     "🎵"
+    ],
+    "expect": "yes",
+    "kind": "back"
+   }
+  },
+  {
+   "flavour": "pictures",
+   "score": 23,
+   "step": 24,
+   "history": [
+    [
+     "🐮",
+     "🎾",
+     "🌮",
+     "🚗",
+     "🎤",
+     "📷",
+     "🐻",
+     "🐱",
+     "🚒",
+     "🍿",
+     "🍩",
+     "🍟",
+     "⚾",
+     "🐨",
+     "🍀",
+     "🔔",
+     "🍍",
+     "🐼",
+     "🐹",
+     "🎈"
+    ],
+    [
+     "🔔",
+     "⭐",
+     "🚀",
+     "🏐",
+     "🐻",
+     "🔒",
+     "🚑",
+     "⛵",
+     "🎈",
+     "📷",
+     "🚁",
+     "📻",
+     "🍇",
+     "🏈",
+     "🌲",
+     "🐹",
+     "🍿",
+     "🚂",
+     "🍕",
+     "🍦"
+    ]
+   ],
+   "plan": {
+    "shown": [
+     "🐼",
+     "🌙",
+     "🚂",
+     "🍐",
+     "🎤",
+     "🐻",
+     "🎈",
+     "📌",
+     "🚒",
+     "🐱",
+     "🍀",
+     "🍟",
+     "🌞",
+     "🌭",
+     "🏀",
+     "🐸",
+     "⛵",
+     "🏉",
+     "🍍",
+     "🔔"
+    ],
+    "probe": [
+     "📷",
+     "🌲",
+     "🍿",
+     "🔔",
+     "🎳",
+     "🍇",
+     "🍕",
+     "🐹"
+    ],
+    "expect": "no",
+    "kind": "back"
+   }
+  },
+  {
+   "flavour": "pictures",
+   "score": 24,
+   "step": 25,
+   "history": [
+    [
+     "🐼",
+     "🌙",
+     "🚂",
+     "🍐",
+     "🎤",
+     "🐻",
+     "🎈",
+     "📌",
+     "🚒",
+     "🐱",
+     "🍀",
+     "🍟",
+     "🌞",
+     "🌭",
+     "🏀",
+     "🐸",
+     "⛵",
+     "🏉",
+     "🍍",
+     "🔔"
+    ],
+    [
+     "🐮",
+     "🎾",
+     "🌮",
+     "🚗",
+     "🎤",
+     "📷",
+     "🐻",
+     "🐱",
+     "🚒",
+     "🍿",
+     "🍩",
+     "🍟",
+     "⚾",
+     "🐨",
+     "🍀",
+     "🔔",
+     "🍍",
+     "🐼",
+     "🐹",
+     "🎈"
+    ]
+   ],
+   "plan": {
+    "shown": [
+     "🏐",
+     "🍪",
+     "🍫",
+     "🚗",
+     "🚀",
+     "🍰",
+     "🏈",
+     "🚜",
+     "🚁",
+     "🐼",
+     "🍩",
+     "🏉",
+     "🍀",
+     "🎹",
+     "🔑",
+     "🌭",
+     "🍄",
+     "🚌",
+     "📻",
+     "🐵"
+    ],
+    "probe": [
+     "🔦",
+     "🐹",
+     "🎾",
+     "🐼",
+     "🐱",
+     "🚗",
+     "🔔",
+     "🍩"
+    ],
+    "expect": "no",
+    "kind": "back"
+   }
+  }
+ ],
+ "record_detail": {
+  "1": "<@U1> scored *1* in *iMemory* — lists of up to *1* words, in *12.3s* of thinking time.",
+  "2": "<@U1> scored *2* in *iMemory* — lists of up to *2* words, in *12.3s* of thinking time.",
+  "5": "<@U1> scored *5* in *iMemory* — lists of up to *5* words, in *12.3s* of thinking time.",
+  "19": "<@U1> scored *19* in *iMemory* — lists of up to *19* words, in *12.3s* of thinking time.",
+  "20": "<@U1> scored *20* in *iMemory* — lists of up to *20* words, in *12.3s* of thinking time.",
+  "25": "<@U1> scored *25* in *iMemory* — lists of up to *20* words, in *12.3s* of thinking time."
+ },
+ "correct_line": ":white_check_mark: *Correct*  —  the next list has one more word."
+}

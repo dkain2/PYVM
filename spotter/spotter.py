@@ -34,10 +34,16 @@ A MESSAGE THAT FILLS IN SEVERAL DAYS ("isteps 8474 on 19th Nov", one line a day)
 
 A REACTION FOR A BIG DAY (AMOUNT_REACTIONS)
     On top of the activity emoji and the one occasion emoji (both unchanged), a post that takes
-    a day past a line gets that line's emoji: isteps 10k :salute-jb:, 15k :mountie-salute:,
+    a day past a line gets that line's emoji: isteps 10k :blob_salute:, 15k :mountie-salute:,
     20k :salute:, 25k :faint: (the highest line crossed only). Other activities are one line
     each in AMOUNT_REACTIONS. Input `amount_reactions` (on | off, blank = on); off adds nothing.
     Output amount_reaction: the emoji added, "" for none.
+
+SETS ARE ADDED UP IN PYTHON (SUM_SETS_MODES)
+    "Ipushups 9 sets: 20,20,20,25,10,10,10,10,10" is 135; the model said 155. Input `sum_sets`
+    (on | off, blank = on): on has the model copy each set and Python add them up, in the
+    extraction and in the channel-record check; a total that disagrees with its sets is in the
+    warnings. off is the old behaviour: the model's own total.
 
 Input and output schemas: spotter_input_schema.json / spotter_output_schema.json
 """
@@ -4031,6 +4037,58 @@ EXTRACT_SYSTEM = (
     "turns it into a real date."
 )
 
+# >>> sets added up in Python
+# The model reads well and adds badly. "Ipushups 9 sets: 20,20,20,25,10,10,10,10,10" (135) came
+# back as 155, with the largest set right (25): the extra 20 went into the person's total, their
+# personal best and the channel record, and the record check (confirm_amount), asked to add the
+# same nine numbers, agreed with it. `sum_sets` (on | off, blank = SUM_SETS_DEFAULT):
+#   on   the model also lists each set as written (`sets`), and Python adds them up: the total is
+#        their sum and max_per_set their largest. A day with no list keeps the model's total.
+#        A total that disagrees with its sets is said in the warnings. confirm_amount works the
+#        same way, so a right sum is not withheld by a second wrong one.
+#   off  the old behaviour: the model's own total.
+SUM_SETS_MODES = ("on", "off")
+SUM_SETS_DEFAULT = "on"
+MAX_LISTED_SETS = 100
+EXTRACT_SETS_NOTE = (
+    "\n\nAlso return, for each day:\n"
+    "  sets         every amount the message lists one by one for that day -- sets, rounds, "
+    "holds, attempts or sessions, such as '20,20,25', '15 + 15 + 10', '26, 25 and a 10' or "
+    "'3 sets of 12' (12, 12, 12) -- in order, each in the activity's unit. Copy them; do NOT "
+    "add them up, the caller does. The number OF sets is not a set: '9 sets: 20,20,20' lists "
+    "20, 20 and 20, never 9. A range ('40-50') is one amount, its lower bound. When the day "
+    "has a single figure, return an empty list.\n"
+    "Still fill in total and max_per_set as before.")
+CONFIRM_SETS_NOTE = (
+    " If the message lists the amounts one by one (sets, rounds, holds), also return them "
+    "in order as \"sets\": [..], copied and not added up; the number OF sets is not a set.")
+
+
+def sum_sets_mode(value):
+    """"on" or "off": the `sum_sets` input, blank = SUM_SETS_DEFAULT."""
+    value = str(value or "").strip().lower()
+    return value if value in SUM_SETS_MODES else SUM_SETS_DEFAULT
+
+
+def listed_sets(value):
+    """The sets a model listed, as whole numbers, or [] when there is no usable list: not a
+    list, too long, or anything in it that is not a positive number."""
+    if not isinstance(value, list) or not 0 < len(value) <= MAX_LISTED_SETS:
+        return []
+    sets = []
+    for amount in value:
+        if isinstance(amount, bool):
+            return []
+        try:
+            number = float(amount)
+        except (TypeError, ValueError):
+            return []
+        if not number > 0 or number != number or number == float("inf"):
+            return []
+        sets.append(int(round(number)))
+    return sets
+# <<< sets added up in Python
+
 
 # Spelled-out quantities, so "iplanked for half an hour" still counts as
 # carrying a number even though it has no digits.
@@ -4057,8 +4115,10 @@ def carries_a_number(text):
     return any(word in lowered for word in NUMBER_WORDS)
 
 
-def _extract_once(llm, text, keywords, insist=False):
-    """One extraction call. Returns {keyword: [entry, ...]} or None on failure."""
+def _extract_once(llm, text, keywords, insist=False, sum_sets=False):
+    """One extraction call. Returns {keyword: [entry, ...]} or None on failure.
+
+    sum_sets: the model also lists each set and Python adds them up (see SUM_SETS_MODES)."""
     spec = []
     for key in keywords:
         a = ACTIVITIES[key]
@@ -4068,7 +4128,8 @@ def _extract_once(llm, text, keywords, insist=False):
     user = ("Message:\n{}\n\nActivities to extract:\n{}\n\n"
             "Return JSON shaped exactly like:\n"
             '{{"{}": {{"entries": [{{"day": "today", "total": 0, '
-            '"max_per_set": 0}}]}}}}'.format(text, "\n".join(spec), keywords[0]))
+            '"max_per_set": 0{}}}]}}}}'.format(text, "\n".join(spec), keywords[0],
+                                              ', "sets": []' if sum_sets else ""))
 
     if insist:
         user += ("\n\nYour previous attempt returned nothing. This message DOES "
@@ -4079,7 +4140,8 @@ def _extract_once(llm, text, keywords, insist=False):
 
     # One entry per day, about 40 tokens each: a three-week catch-up is more than 700.
     lines = len([l for l in str(text).splitlines() if l.strip()])
-    reply = llm.chat(EXTRACT_SYSTEM, user, json_mode=True, temperature=0,
+    system = EXTRACT_SYSTEM + (EXTRACT_SETS_NOTE if sum_sets else "")
+    reply = llm.chat(system, user, json_mode=True, temperature=0,
                      max_tokens=min(3000, max(700, 200 + 50 * lines)))
     if not reply:
         return None
@@ -4097,8 +4159,19 @@ def _extract_once(llm, text, keywords, insist=False):
         for item in raw or []:
             if not isinstance(item, dict):
                 continue
-            total = correct_range_sum(text, _num(item.get("total")))
-            per_set = _num(item.get("max_per_set")) or total
+            sets = listed_sets(item.get("sets")) if sum_sets else []
+            if sets:
+                # The model copied the sets; Python adds them. Its own sum is only checked.
+                said = _num(item.get("total"))
+                total, per_set = sum(sets), max(sets)
+                if said and said != total:
+                    llm.errors.append(
+                        "extract: {} total read as {} but its sets {} add up to {}; "
+                        "{} used".format(key, said, sets, total, total))
+                total = correct_range_sum(text, total)
+            else:
+                total = correct_range_sum(text, _num(item.get("total")))
+                per_set = _num(item.get("max_per_set")) or total
             total, per_set = correct_sets(text, total, per_set)
             if total <= 0:
                 continue
@@ -4110,13 +4183,13 @@ def _extract_once(llm, text, keywords, insist=False):
     return out
 
 
-def extract_counts(llm, text, keywords, attempts=EXTRACT_ATTEMPTS):
+def extract_counts(llm, text, keywords, attempts=EXTRACT_ATTEMPTS, sum_sets=False):
     """{keyword: [{"day": str, "total": n, "max_per_set": n}, ...]}
 
     Retries only when EVERY activity came back empty while the message plainly
     contains a number -- the one failure that silently refuses a real session.
     A message where some activities have counts and others do not is normal and
-    is accepted first time.
+    is accepted first time. sum_sets: see SUM_SETS_MODES.
     """
     blank = {k: [] for k in keywords}
 
@@ -4126,7 +4199,7 @@ def extract_counts(llm, text, keywords, attempts=EXTRACT_ATTEMPTS):
 
     seen, result = [], None
     for attempt in range(max(1, attempts)):
-        parsed = _extract_once(llm, text, keywords, insist=attempt > 0)
+        parsed = _extract_once(llm, text, keywords, insist=attempt > 0, sum_sets=sum_sets)
         if parsed is None:
             continue
         seen.append(parsed)
@@ -4156,25 +4229,32 @@ def extract_counts(llm, text, keywords, attempts=EXTRACT_ATTEMPTS):
     return result, bool(seen)
 
 
-def confirm_amount(llm, text, keyword, claimed):
+def confirm_amount(llm, text, keyword, claimed, sum_sets=False):
     """Second opinion on a value that would take a channel record.
 
     Returns the confirmed number, or 0 if the second read disagrees. Only ever
     called for record-breaking claims, so it costs nothing on a normal day.
+    sum_sets: the second read lists the sets too and Python adds them (see SUM_SETS_MODES),
+    so it is the model's reading that is checked, not its adding.
     """
     a = ACTIVITIES[keyword]
     system = ("You verify a single number extracted from a Slack message. "
               "Reply with JSON only: {\"total\": <number>}. Return the total "
               "for the named activity, in the named unit. If the message does "
               "not support the number, return your own reading. Never guess.")
+    if sum_sets:
+        system += CONFIRM_SETS_NOTE
     user = ("Message:\n{}\n\nActivity: {} measured in {}\n"
             "A first pass read the total as {}. Read it yourself and report "
             "the total.".format(text, a["name"], a["unit_plural"], claimed))
-    reply = llm.chat(system, user, json_mode=True, temperature=0, max_tokens=80)
+    reply = llm.chat(system, user, json_mode=True, temperature=0,
+                     max_tokens=400 if sum_sets else 80)
     if not reply:
         return claimed          # cannot verify; do not block the log
     try:
-        second = _num((json.loads(reply) or {}).get("total"))
+        answer = json.loads(reply) or {}
+        sets = listed_sets(answer.get("sets")) if sum_sets else []
+        second = sum(sets) if sets else _num(answer.get("total"))
     except (ValueError, AttributeError):
         return claimed
     # No usable second reading is "cannot verify", not "disagrees". Only a real
@@ -5330,14 +5410,14 @@ def occasion_reaction(occasion, taken, rng=random):
 #
 # "Crossed" is by this post: the day's total before it was under the line and after it is at or
 # over it. The day's total includes earlier posts the same day, so 6k in the morning and 6k at
-# night gets :salute-jb: on the second post, and a later +1k (13k) gets nothing new. In a
+# night gets :blob_salute: on the second post, and a later +1k (13k) gets nothing new. In a
 # message that fills in several days, the biggest line any of its days crossed counts.
 #
 # To add an activity, add a line here: "IPUSHUP": ((50, "muscle"), (100, "100")). Names carry
 # no colons; a custom one must be in slack_emojis/emojis.json (test_spotter.py checks).
 # The `amount_reactions` input: on | off, blank = on; off adds nothing (the old behaviour).
 AMOUNT_REACTIONS = {
-    "ISTEPS": ((10000, "salute-jb"), (15000, "mountie-salute"), (20000, "salute"),
+    "ISTEPS": ((10000, "blob_salute"), (15000, "mountie-salute"), (20000, "salute"),
                (25000, "faint")),
 }
 AMOUNT_REACTIONS_MODES = ("on", "off")
@@ -6017,6 +6097,9 @@ def main(input):
     # The extra reaction for a day past a line, e.g. 10k steps (see AMOUNT_REACTIONS).
     # on | off, blank = on; off adds nothing, as before.
     amount_marks = amount_reactions_mode(input.get("amount_reactions")) == "on"
+    # The model lists each set and Python adds them up (see SUM_SETS_MODES).
+    # on | off, blank = on; off takes the model's own total, as before.
+    sum_sets = sum_sets_mode(input.get("sum_sets")) == "on"
     # Name and timezone always come from users.info -- one source of truth, and
     # the timezone stays correct across DST without anyone updating a field.
     user_name = user_id
@@ -6143,7 +6226,7 @@ def main(input):
     # are held back from the extractor entirely and given their count directly.
     countable_keywords = [k for k in keywords if k not in FIXED_COUNT]
     if countable_keywords:
-        counts, extracted = extract_counts(llm, text, countable_keywords)
+        counts, extracted = extract_counts(llm, text, countable_keywords, sum_sets=sum_sets)
     else:
         counts, extracted = {}, True
     for key in keywords:
@@ -6288,7 +6371,7 @@ def main(input):
         if (CONFIRM_RECORDS and records["any"]
                 and str(records["headline"]).startswith("channel")):
             raw_claim = max(e["total"] for e in entries)
-            confirmed = confirm_amount(llm, text, key, raw_claim)
+            confirmed = confirm_amount(llm, text, key, raw_claim, sum_sets=sum_sets)
             if confirmed != raw_claim:
                 result["warnings"].append(
                     "channel record for {} withheld: the two reads disagreed"

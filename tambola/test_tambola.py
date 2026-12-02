@@ -1345,6 +1345,8 @@ class World(object):
         self.rows = {}                # record id -> {column name: value, "$record_id": id}
         self.calls = []
         self.not_in_channel = set()   # people Slack will not post a private note to in the channel (they are not in it)
+        self.bot_outside = set()      # channels the bot is not in (any post there: not_in_channel)
+        self.joinable = set()         # ... of those, the public ones conversations.join lets it into
 
     # -- time
     def next_ts(self):
@@ -1409,6 +1411,13 @@ class World(object):
             del self.messages[key]
             self.deleted.append(key)
             return {"ok": True}, None
+        if endpoint == "conversations.join":
+            if payload["channel"] in self.joinable:
+                self.bot_outside.discard(payload["channel"])
+                return {"ok": True, "channel": {"id": payload["channel"]}}, None
+            return {"ok": False, "error": "method_not_supported_for_channel_type"}, None
+        if endpoint in ("chat.postEphemeral", "chat.postMessage") and payload.get("channel") in self.bot_outside:
+            return {"ok": False, "error": "not_in_channel"}, None
         if endpoint == "chat.postEphemeral":
             if payload["user"] in self.not_in_channel:
                 return {"ok": False, "error": "user_not_in_channel"}, None
@@ -3915,6 +3924,103 @@ class TestGames(unittest.TestCase):
                 self.assertIn(":white_check_mark: {}".format(number), all_text(self.world.panel(HOST)))
                 row = [t.player_from_row(r) for r in self.world.rows_of(t.PLAYER_ROW) if r["group_id"] == HOST][0]
                 self.assertIn(number, row["marks"], "and it is kept, as anyone's marks are")
+
+
+class TestHomeStart(unittest.TestCase):
+    """Start Tambola on DiceUp's Home tab: the press reaches this step through the click recipe (its action id contains
+    tambola_click_) and does what typing itambola in the channel picked there does. TestGames' world and helpers, not
+    its tests."""
+
+    CHANNEL, via, KEY_OF = TestGames.CHANNEL, TestGames.via, TestGames.KEY_OF
+    setUp, use_world, people, open_game = TestGames.setUp, TestGames.use_world, TestGames.people, TestGames.open_game
+
+    HOME_ID = "diceup_home_start_tambola_click_home"
+
+    def home_press(self, user, channel="", **extra):
+        """The press the way the click recipe hands it over: its field mappings (channel.id is blank: a home tab press
+        has no channel) plus `payload`, the whole interaction, whose view state holds the picker."""
+        picker = {"type": "conversations_select", "selected_conversation": channel or None}
+        payload = {"type": "block_actions", "user": {"id": user, "username": "someone", "team_id": "T0TEST"},
+                   "container": {"type": "view", "view_id": "V0HOME"}, "trigger_id": "1.2.x",
+                   "view": {"type": "home", "private_metadata": "{}",
+                            "state": {"values": {"diceup_home_where": {"diceup_home_channel": picker}}}},
+                   "actions": [{"type": "button", "block_id": "dh_card_1", "action_id": self.HOME_ID, "value": "tambola",
+                                "action_ts": self.world.tick()}]}
+        given = {"slack_bot_token": "xoxb-test", "workato_api_token": "wk-test", "user_id": user, "channel": "",
+                 "action_ts": payload["actions"][0]["action_ts"], "action_value": "tambola", "source_ts": "",
+                 "action_id": self.HOME_ID, "response_url": "", "text": "",
+                 "payload": json.dumps({"block_actions:button": payload})}
+        given.update(extra)
+        return t.main(given)
+
+    def setup_card(self, user, channel):
+        notes = [e for e in self.world.events(user) if e["channel"] == channel]
+        self.assertTrue(notes, "no note for {} in {}".format(user, channel))
+        return notes[-1]["blocks"]
+
+    def test_the_id_passes_the_click_recipes_filter(self):
+        self.assertIn(t.ACTION_PREFIX, self.HOME_ID)
+        self.assertIn(t.HOME_ACTION, self.HOME_ID)
+
+    def test_it_opens_the_setup_card_in_the_picked_channel(self):
+        self.people(3)
+        out = self.home_press(HOST, self.CHANNEL)
+        self.assertTrue(out["ok"], out)
+        self.assertEqual((out["mode"], out["channel"], out["user_id"]), ("setup", self.CHANNEL, HOST))
+        blocks = self.setup_card(HOST, self.CHANNEL)
+        self.assertTrue(button_named(blocks, "set_all"))
+        self.assertEqual(self.world.posts, [])                  # nothing public until a way of joining is chosen
+
+    def test_the_same_card_as_typing_the_word(self):
+        self.people(3)
+        self.home_press(HOST, self.CHANNEL)
+        from_home = self.setup_card(HOST, self.CHANNEL)
+        self.use_world()
+        self.people(3)
+        self.world.type_word(HOST, self.CHANNEL, "itambola")
+        typed = self.setup_card(HOST, self.CHANNEL)
+        names = lambda blocks: sorted(b["action_id"] for b in buttons_of(blocks))
+        self.assertEqual(names(from_home), names(typed))
+
+    def test_the_game_then_goes_on_as_ever(self):
+        ids = self.people(3)
+        self.home_press(HOST, self.CHANNEL)
+        out = self.world.click(HOST, button_named(self.setup_card(HOST, self.CHANNEL), "set_all"), self.CHANNEL)
+        self.assertTrue(out["ok"], out)
+        self.assertTrue(self.world.channel_messages(self.CHANNEL))     # the lobby is up
+        self.assertEqual(len(self.world.rows_of(t.GAME_ROW)), 1)
+        self.assertEqual(len(ids), 3)
+
+    def test_no_channel_picked_does_nothing(self):
+        out = self.home_press(HOST, "")
+        self.assertTrue(out["ok"], out)
+        self.assertTrue(out["skipped"])
+        self.assertEqual(self.world.calls, [])
+
+    def test_a_host_gets_their_controls_back(self):
+        ids = self.people(3)
+        self.open_game(ids)
+        out = self.home_press(HOST, self.CHANNEL)
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["mode"], "panel")
+
+    def test_it_joins_a_public_channel_it_is_not_in(self):
+        self.people(3)
+        self.world.bot_outside.add(self.CHANNEL)
+        self.world.joinable.add(self.CHANNEL)
+        out = self.home_press(HOST, self.CHANNEL)
+        self.assertTrue(out["ok"], out)
+        self.assertTrue(button_named(self.setup_card(HOST, self.CHANNEL), "set_all"))
+
+    def test_a_channel_it_cannot_get_into_messages_the_person(self):
+        for channel in ("GPRIVATE1", "C0LOCKED1"):
+            self.use_world()
+            self.world.bot_outside.add(channel)
+            out = self.home_press(HOST, channel)
+            self.assertFalse(out["ok"])
+            dm = [m for (c, _ts), m in self.world.messages.items() if c == "D" + HOST]
+            self.assertEqual(len(dm), 1, channel)
+            self.assertIn("/invite", dm[0]["text"])
 
 
 class TestGamesByPayload(TestGames):

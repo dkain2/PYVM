@@ -239,6 +239,115 @@
     "parse_output": "boolean_conversion"
   },
   {
+    "control_type": "checkbox",
+    "label": "Jira requested",
+    "name": "jira_requested",
+    "type": "boolean",
+    "optional": true,
+    "render_input": "boolean_conversion",
+    "parse_output": "boolean_conversion"
+  },
+  {
+    "control_type": "text",
+    "label": "Jira summary",
+    "name": "jira_summary",
+    "type": "string",
+    "optional": true
+  },
+  {
+    "control_type": "text",
+    "label": "Jira description",
+    "name": "jira_description",
+    "type": "string",
+    "optional": true
+  },
+  {
+    "control_type": "text",
+    "label": "Jira business value",
+    "name": "jira_business_value",
+    "type": "string",
+    "optional": true
+  },
+  {
+    "control_type": "text",
+    "label": "Jira impact",
+    "name": "jira_impact",
+    "type": "string",
+    "optional": true
+  },
+  {
+    "control_type": "text",
+    "label": "Jira priority",
+    "name": "jira_priority",
+    "type": "string",
+    "optional": true
+  },
+  {
+    "control_type": "text",
+    "label": "Jira labels",
+    "name": "jira_labels",
+    "type": "string",
+    "optional": true
+  },
+  {
+    "control_type": "text",
+    "label": "Jira context",
+    "name": "jira_context",
+    "type": "string",
+    "optional": true
+  },
+  {
+    "control_type": "text",
+    "label": "Jira issue key",
+    "name": "jira_issue_key",
+    "type": "string",
+    "optional": true
+  },
+  {
+    "control_type": "text",
+    "label": "Jira issue URL",
+    "name": "jira_issue_url",
+    "type": "string",
+    "optional": true
+  },
+  {
+    "control_type": "checkbox",
+    "label": "Jira posted",
+    "name": "jira_posted",
+    "type": "boolean",
+    "optional": true,
+    "render_input": "boolean_conversion",
+    "parse_output": "boolean_conversion"
+  },
+  {
+    "control_type": "text",
+    "label": "Jira reporter email",
+    "name": "jira_reporter_email",
+    "type": "string",
+    "optional": true
+  },
+  {
+    "control_type": "text",
+    "label": "Jira assignee email",
+    "name": "jira_assignee_email",
+    "type": "string",
+    "optional": true
+  },
+  {
+    "control_type": "text",
+    "label": "Jira attachment path",
+    "name": "jira_attachment_path",
+    "type": "string",
+    "optional": true
+  },
+  {
+    "control_type": "text",
+    "label": "Jira attachment name",
+    "name": "jira_attachment_name",
+    "type": "string",
+    "optional": true
+  },
+  {
     "control_type": "text",
     "label": "Error log row action",
     "name": "row_action",

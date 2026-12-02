@@ -517,12 +517,43 @@
         "off"
       ]
     ],
-    "hint": "Blank = on: Azure OpenAI writes the explanation and decides whether a re-run would help (needs the Azure key). Off = no AI at all: Azure is never called, the email has no AI text (the built-in playbook explains the error), and with Retry decision by = Azure only nothing is retried automatically. Rules only still retries temporary errors without AI.",
+    "hint": "Blank = on: Azure OpenAI writes the explanation and decides whether a re-run would help (needs the Azure key). Off = no AI at all: Azure is never called and the alert is still written in full from the built-in playbook. Retries are then decided by matching the error text against the built-in keyword list (timeouts, rate limits, concurrency and locks, server and network errors ... retry; duplicates, validation, access, missing data ... do not). Add your own words in Retry keywords.",
     "toggle_hint": "Select from list",
     "toggle_field": {
       "control_type": "text",
       "label": "AI (on / off)",
       "name": "ai",
+      "type": "string",
+      "optional": true,
+      "toggle_hint": "Use custom value"
+    }
+  },
+  {
+    "control_type": "select",
+    "label": "Run mode",
+    "name": "run_mode",
+    "type": "string",
+    "optional": true,
+    "pick_list": [
+      [
+        "Alert: one error (default)",
+        "alert"
+      ],
+      [
+        "Summary: the daily error summary",
+        "summary"
+      ],
+      [
+        "Repeat: rerun flagged jobs",
+        "repeat"
+      ]
+    ],
+    "hint": "Blank = alert: one error, as every recipe calls it today. summary = what 'Email Notification Summary- SCH' did: reads the logged, never-emailed errors, groups them by recipe, and for each group over its error limit or older than its frequency builds ONE summary email per recipient (output Emails) and marks the rows Notified. repeat = what 'Failure Jobs Repeater - SCH' did: reruns the jobs flagged for reprocessing (Reprocess_Flag true, Reprocess Count below 3, logged in the last 3 days) and marks them Reprocessed. summary and repeat log no error row and never call Azure.",
+    "toggle_hint": "Select from list",
+    "toggle_field": {
+      "control_type": "text",
+      "label": "Run mode",
+      "name": "run_mode",
       "type": "string",
       "optional": true,
       "toggle_hint": "Use custom value"
@@ -1268,7 +1299,7 @@
         "both"
       ]
     ],
-    "hint": "Blank = Azure only. If Azure gives no answer the job is not retried. Rules only = the built-in list of temporary errors."
+    "hint": "Blank = Azure only (with AI off, the built-in keyword list decides instead). If Azure gives no answer the job is not retried. Rules only = the built-in keyword list of temporary errors plus your Retry keywords, Azure is not asked. Both = Azure and the keyword list must agree."
   },
   {
     "control_type": "select",
@@ -1291,6 +1322,14 @@
       ]
     ],
     "hint": "Blank = medium"
+  },
+  {
+    "control_type": "text",
+    "label": "Retry keywords (extra)",
+    "name": "retry_keywords",
+    "type": "string",
+    "optional": true,
+    "hint": "Optional. Extra words, comma separated, that make an error worth a re-run, for example: ZZ-BUSY, vendor is warming up. If one of them is in the error text (the message, the job's own error or a failed record's error, any capitals), the error is retried with high confidence, even when the built-in keyword list would not retry it. Used when AI is off (or Retry decision by = Rules); with AI on, Azure decides. The built-in list already covers timeouts, rate limits, concurrency and locks, server and network errors, busy databases and warehouses, and more."
   },
   {
     "control_type": "select",
@@ -1382,6 +1421,311 @@
       "optional": true,
       "toggle_hint": "Use custom value"
     }
+  },
+  {
+    "control_type": "checkbox",
+    "label": "Reprocess via Slack",
+    "render_input": "boolean_conversion",
+    "parse_output": "boolean_conversion",
+    "name": "reprocess_via_slack",
+    "type": "boolean",
+    "optional": true,
+    "toggle_hint": "Select from option list",
+    "toggle_field": {
+      "label": "Reprocess via Slack",
+      "control_type": "text",
+      "toggle_hint": "Use custom value",
+      "name": "reprocess_via_slack",
+      "type": "boolean",
+      "optional": true
+    },
+    "hint": "Blank = true: the Slack alert has a Reprocess button. False = no Reprocess button (the other buttons stay)."
+  },
+  {
+    "control_type": "checkbox",
+    "label": "Allow Jira ticket creation",
+    "render_input": "boolean_conversion",
+    "parse_output": "boolean_conversion",
+    "name": "allowed_jira_ticket_creation",
+    "type": "boolean",
+    "optional": true,
+    "toggle_hint": "Select from option list",
+    "toggle_field": {
+      "label": "Allow Jira ticket creation",
+      "control_type": "text",
+      "toggle_hint": "Use custom value",
+      "name": "allowed_jira_ticket_creation",
+      "type": "boolean",
+      "optional": true
+    },
+    "hint": "Blank = false. True = the Slack alert has a 'Create Jira ticket' button: a click creates a Jira task filled in from this alert's analysis (summary, description, business value, impact, priority) and posts the ticket in the alert's thread with who asked."
+  },
+  {
+    "control_type": "checkbox",
+    "label": "Create a Jira ticket for every error",
+    "render_input": "boolean_conversion",
+    "parse_output": "boolean_conversion",
+    "name": "auto_create_jira_ticket",
+    "type": "boolean",
+    "optional": true,
+    "toggle_hint": "Select from option list",
+    "toggle_field": {
+      "label": "Create a Jira ticket for every error",
+      "control_type": "text",
+      "toggle_hint": "Use custom value",
+      "name": "auto_create_jira_ticket",
+      "type": "boolean",
+      "optional": true
+    },
+    "hint": "Blank = false. True = a Jira ticket for every error that is notified, with no button (output Jira create is true and the recipe's Jira step creates it). Never for an error being retried automatically or a call with frequency / error limit."
+  },
+  {
+    "control_type": "checkbox",
+    "label": "Jira ticket via Slack",
+    "render_input": "boolean_conversion",
+    "parse_output": "boolean_conversion",
+    "name": "jira_ticket_via_slack",
+    "type": "boolean",
+    "optional": true,
+    "toggle_hint": "Select from option list",
+    "toggle_field": {
+      "label": "Jira ticket via Slack",
+      "control_type": "text",
+      "toggle_hint": "Use custom value",
+      "name": "jira_ticket_via_slack",
+      "type": "boolean",
+      "optional": true
+    },
+    "hint": "Blank = follows 'Allow Jira ticket creation'. True = the Slack alert has the Create Jira ticket button (the same as Allow). False = no Create Jira ticket button on the Slack alert (only the button goes)."
+  },
+  {
+    "control_type": "text",
+    "label": "Jira labels",
+    "name": "jira_labels",
+    "type": "string",
+    "optional": true,
+    "hint": "The ticket's labels, comma-separated. Blank = workato-error. The kind of error (e.g. duplicate) is always added."
+  },
+  {
+    "control_type": "text",
+    "label": "Summary to",
+    "name": "summary_to",
+    "type": "string",
+    "optional": true,
+    "hint": "Run mode summary. Blank = each error's own address (the Email column, which is the to_email_address its recipe passed). An address here gets the whole summary, every recipe in one email."
+  },
+  {
+    "control_type": "text",
+    "label": "Summary statuses",
+    "name": "summary_statuses",
+    "type": "string",
+    "optional": true,
+    "hint": "Run mode summary. Blank = Created, Failed Again: the error log statuses that are waiting. A Failed Again row counts only when its call set a frequency or an error limit (otherwise it was emailed at once)."
+  },
+  {
+    "control_type": "integer",
+    "label": "Summary default frequency (days)",
+    "name": "summary_default_frequency",
+    "type": "integer",
+    "optional": true,
+    "parse_output": "integer_conversion",
+    "render_input": "integer_conversion",
+    "hint": "Run mode summary. Blank = 7, as the old summary recipe: the frequency of a row that has none. A group is due when its oldest error is older than its frequency."
+  },
+  {
+    "control_type": "integer",
+    "label": "Summary default error limit",
+    "name": "summary_default_error_limit",
+    "type": "integer",
+    "optional": true,
+    "parse_output": "integer_conversion",
+    "render_input": "integer_conversion",
+    "hint": "Run mode summary. Blank = 20, as the old summary recipe: the limit of a row that has none. A group is due when it has more errors than its limit."
+  },
+  {
+    "control_type": "checkbox",
+    "label": "Summary: send every group",
+    "render_input": "boolean_conversion",
+    "parse_output": "boolean_conversion",
+    "name": "summary_send_all",
+    "type": "boolean",
+    "optional": true,
+    "toggle_hint": "Select from option list",
+    "toggle_field": {
+      "label": "Summary: send every group",
+      "control_type": "text",
+      "toggle_hint": "Use custom value",
+      "name": "summary_send_all",
+      "type": "boolean",
+      "optional": true
+    },
+    "hint": "Run mode summary. Blank = false: only the groups that are due. True = every waiting group now (a manual 'send everything')."
+  },
+  {
+    "control_type": "checkbox",
+    "label": "Summary: mark rows Notified",
+    "render_input": "boolean_conversion",
+    "parse_output": "boolean_conversion",
+    "name": "summary_mark_notified",
+    "type": "boolean",
+    "optional": true,
+    "toggle_hint": "Select from option list",
+    "toggle_field": {
+      "label": "Summary: mark rows Notified",
+      "control_type": "text",
+      "toggle_hint": "Use custom value",
+      "name": "summary_mark_notified",
+      "type": "boolean",
+      "optional": true
+    },
+    "hint": "Run mode summary. Blank = true: the rows in the summary get Status Notified, so the next summary does not repeat them. False = leave them."
+  },
+  {
+    "control_type": "integer",
+    "label": "Summary latest rows",
+    "name": "summary_recent_rows",
+    "type": "integer",
+    "optional": true,
+    "parse_output": "integer_conversion",
+    "render_input": "integer_conversion",
+    "hint": "Run mode summary. Blank = 5: the newest errors listed under each recipe (0 to 25)."
+  },
+  {
+    "control_type": "checkbox",
+    "label": "Summary: show what is still collecting",
+    "render_input": "boolean_conversion",
+    "parse_output": "boolean_conversion",
+    "name": "summary_show_pending",
+    "type": "boolean",
+    "optional": true,
+    "toggle_hint": "Select from option list",
+    "toggle_field": {
+      "label": "Summary: show what is still collecting",
+      "control_type": "text",
+      "toggle_hint": "Use custom value",
+      "name": "summary_show_pending",
+      "type": "boolean",
+      "optional": true
+    },
+    "hint": "Run mode summary. Blank = true: a small list of the groups that are not due yet, with when they will be."
+  },
+  {
+    "control_type": "checkbox",
+    "label": "Summary: show source and target",
+    "render_input": "boolean_conversion",
+    "parse_output": "boolean_conversion",
+    "name": "summary_show_systems",
+    "type": "boolean",
+    "optional": true,
+    "toggle_hint": "Select from option list",
+    "toggle_field": {
+      "label": "Summary: show source and target",
+      "control_type": "text",
+      "toggle_hint": "Use custom value",
+      "name": "summary_show_systems",
+      "type": "boolean",
+      "optional": true
+    },
+    "hint": "Run mode summary. Blank = false: no line under the recipe name. True = one short line of systems, e.g. Chili Piper → SFDC Services (no objects)."
+  },
+  {
+    "control_type": "text",
+    "label": "Summary subject format",
+    "name": "summary_subject_format",
+    "type": "string",
+    "optional": true,
+    "hint": "Run mode summary. Blank = '{env} | Error summary · {errors} in {recipes}'. Placeholders: {env} {ENV} {errors} {recipes} {error_count} {recipe_count} {date}."
+  },
+  {
+    "control_type": "integer",
+    "label": "Summary read limit",
+    "name": "summary_read_limit",
+    "type": "integer",
+    "optional": true,
+    "parse_output": "integer_conversion",
+    "render_input": "integer_conversion",
+    "hint": "Run mode summary. Blank = 5000: the most waiting rows read in one run (newest first)."
+  },
+  {
+    "control_type": "text",
+    "label": "Slack channel ID",
+    "name": "slack_channel_id",
+    "type": "string",
+    "optional": true,
+    "hint": "Alert mode: stored on the error log row, so the summary posts this recipe's errors to this channel."
+  },
+  {
+    "control_type": "text",
+    "label": "Summary in Slack",
+    "name": "summary_slack",
+    "type": "string",
+    "optional": true,
+    "hint": "Run mode summary. Blank = yes: one Slack message and CSV per recipe and channel (output Slack summaries)."
+  },
+  {
+    "control_type": "text",
+    "label": "Summary reads error files",
+    "name": "summary_fetch_files",
+    "type": "string",
+    "optional": true,
+    "hint": "Run mode summary. Blank = yes: copy each run's error file into the CSV."
+  },
+  {
+    "control_type": "text",
+    "label": "Extra people who may create Jira tickets",
+    "name": "allowed_jira_user_ids",
+    "type": "string",
+    "optional": true,
+    "hint": "Alert mode: Slack user IDs, comma separated. Stored on the error log row, so the daily summary's Create Jira ticket button allows them."
+  },
+  {
+    "control_type": "integer",
+    "label": "Repeat limit",
+    "name": "repeat_limit",
+    "type": "integer",
+    "optional": true,
+    "parse_output": "integer_conversion",
+    "render_input": "integer_conversion",
+    "hint": "Run mode repeat. Blank = 10: the most jobs rerun in one run, oldest first (the old repeater did 5)."
+  },
+  {
+    "control_type": "integer",
+    "label": "Repeat max count",
+    "name": "repeat_max_count",
+    "type": "integer",
+    "optional": true,
+    "parse_output": "integer_conversion",
+    "render_input": "integer_conversion",
+    "hint": "Run mode repeat. Blank = 3, as the old repeater: a row is rerun while its Reprocess Count is below this. A refused rerun also adds 1, so a job is never tried more than this many times."
+  },
+  {
+    "control_type": "integer",
+    "label": "Repeat max age (days)",
+    "name": "repeat_max_age_days",
+    "type": "integer",
+    "optional": true,
+    "parse_output": "integer_conversion",
+    "render_input": "integer_conversion",
+    "hint": "Run mode repeat. Blank = 3: only rows logged in the last N days are rerun, so an old flag never reruns a job from weeks ago."
+  },
+  {
+    "control_type": "checkbox",
+    "label": "Dry run",
+    "render_input": "boolean_conversion",
+    "parse_output": "boolean_conversion",
+    "name": "dry_run",
+    "type": "boolean",
+    "optional": true,
+    "toggle_hint": "Select from option list",
+    "toggle_field": {
+      "label": "Dry run",
+      "control_type": "text",
+      "toggle_hint": "Use custom value",
+      "name": "dry_run",
+      "type": "boolean",
+      "optional": true
+    },
+    "hint": "Run mode summary or repeat. Blank = false. True = build everything and return it, but mark no row and rerun no job (to check a summary before it goes out)."
   },
   {
     "control_type": "integer",

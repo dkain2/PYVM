@@ -36,6 +36,12 @@ THE GROUPS
     TestAiSwitch       ai = on / off: off never calls Azure, shows no AI text and makes no AI retry decision
     TestCalm           look = calm: failure headline, real error code, counts, retry, owner and the job button
                        first; history, AI guess, records, details below; three colour families, no emoji / pills / hover
+    TestSummary        run_mode = summary: the waiting rows grouped like the old SCH, one violet email per recipient, rows
+                       marked Notified; frequency / limit defaults, Failed Again, dry run, its own colours
+    TestRepeat         run_mode = repeat: flagged rows rerun through repeat_jobs (one call per recipe), Reprocessed + count
+    TestRunMode        blank / alert is the error alert as before; unknown modes and aliases
+    TestJira           the Jira ticket: off by default; allowed = the Slack button's fields in alert_json; auto = jira_create for a
+                       notified error only; priority map, labels, wiki markup escaped, emails masked, a failure never costs the email
     TestSchemas        the schema files match what main() reads and returns
     TestRealExport     the exported data table (skipped when the CSV isn't there)
 """
@@ -442,7 +448,8 @@ class TestOldRecipe(Patched):
         for value in (True, False, "true", "false", "no", ""):
             out = en.main(simple(ai="no", history="no", reprocess=value))
             self.assertEqual((out["action"], out["send_email"]), ("notify", True), value)
-            self.assertEqual(out["reprocess_source"], "none", value)                     # no Azure: nothing is retried
+            self.assertEqual(out["reprocess_source"], "rules", value)                    # no Azure: the error's own words decide
+            self.assertFalse(out["reprocessable"], value)                                # and this one (a broken connection) needs a fix
             self.assertFalse(out["table_row"]["reprocess_flag"], value)
 
     def test_repeated_run_is_failed_again(self):
@@ -783,7 +790,7 @@ class TestHeader(Patched):
     def test_without_an_azure_answer_the_pill_says_it_will_not_auto_retry(self):
         out = self.retry(ai="no")
         self.assertIn("⛔ Will not auto retry</span>", out["html"])
-        self.assertIn("AI is switched off (ai = off)", out["html"])                 # in the pill's hover text
+        self.assertIn("The error points to authentication / access", out["html"])    # in the pill's hover text: the keywords that matched
         self.assertIn("Retry: Will not auto retry", out["text_body"])
         self.assertNotIn("Reprocess from the calling recipe", out["html"])         # the caller's input plays no part
 
@@ -1943,9 +1950,25 @@ class TestAlertJson(Patched):
         self.assertEqual(facts["retry"]["head"], "Will not auto retry")
         self.assertNotIn("<", facts["headline"])
 
-    def test_a_deferred_call_has_none(self):
-        out, _ = self.run_main(sample(ai="no", frequency=7))
-        self.assertEqual(out["alert_json"], "")
+    def test_reprocess_via_slack_is_true_unless_set_false(self):
+        # user, 2026-12-01: "reprocess via slack ... true by default, making it false wont show the reprocess button"
+        for given, expected in ((None, True), ("", True), (True, True), ("true", True), (False, False), ("false", False), ("no", False)):
+            data = sample(ai="no")
+            if given is not None:
+                data["reprocess_via_slack"] = given
+            out, _ = self.run_main(data)
+            self.assertIs(json.loads(out["alert_json"])["reprocess_via_slack"], expected, given)
+        self.assertIn("reprocess_via_slack", en.INPUT_NAMES)
+
+    def test_a_deferred_call_only_says_it_was_deferred(self):
+        # user, 2026-12-02: "if frequency and threshold is set, no Slack alert". An empty alert_json made the Slack step post its
+        # bare fallback alert, so a deferred call hands on a marker that only says it was deferred (no alert, no Jira).
+        for extra in ({"frequency": 7}, {"error_limit": 50}, {"frequency": 2, "error_limit": 50}):
+            out, _ = self.run_main(sample(ai="no", allowed_jira_ticket_creation="true", jira_ticket_via_slack="true", **extra))
+            facts = json.loads(out["alert_json"])
+            self.assertEqual((facts["deferred"], facts["send_email"], out["look_used"], out["html"]), (True, False, "log_only", ""), extra)
+            self.assertNotIn("jira", facts)
+            self.assertEqual((out["jira_button"], out["jira_create"], out["jira_summary"]), (False, False, ""), extra)
 
     def test_a_failure_building_it_never_touches_the_email(self):
         original = en.alert_facts
@@ -2276,7 +2299,8 @@ class TestAiSwitch(Patched):
             self.assertFalse([c for c in fake.calls if "openai" in c[1]], off)
             self.assertEqual(out["explanation_source"], "playbook")
             self.assertEqual((out["reprocessable"], out["reprocess_attempted"]), (False, False))
-            self.assertEqual(out["reprocess_reason"], "AI is switched off (ai = off), so nothing is retried automatically.")
+            self.assertEqual(out["reprocess_source"], "rules")                      # the error's own words decide (RETRY_SIGNALS)
+            self.assertIn("duplicate record", out["reprocess_reason"])                 # this sample is a duplicate-key error: needs a fix
             self.assertNotIn("AI-assisted", out["html"])
             self.assertNotIn("Azure", out["html"])
             self.assertTrue(out["send_email"])
@@ -2297,6 +2321,782 @@ class TestAiSwitch(Patched):
     def test_the_switch_is_near_the_top_of_the_inputs(self):
         names = list(en.INPUT_NAMES)
         self.assertEqual(names[names.index("azure_api_key") + 1], "ai")
+
+    def test_off_still_gives_the_whole_alert_written_from_the_playbook(self):
+        """user, 2026-12-02: "if they do not want Azure, do not call it at all, and still format the response beautifully"."""
+        data = sample(workato_api_token="t", azure_api_key="k", ai="off", allowed_jira_ticket_creation="true")
+        out, fake = self.run_main(data, FakeHttp(azure=AZURE_YES))
+        self.assertFalse([c for c in fake.calls if "openai" in c[1]])
+        facts = json.loads(out["alert_json"])
+        story = facts["story"]
+        self.assertEqual(story["source"], "playbook")
+        for part in ("functional", "technical"):
+            self.assertTrue(story[part].strip(), part)                                      # the same parts the AI story has
+        self.assertTrue(story["causes"] and story["steps"])
+        self.assertTrue(facts["headline"].strip())
+        self.assertTrue(facts["jira"]["summary"].strip() and facts["jira"]["description"].strip())   # the Jira ticket needs no AI
+        self.assertTrue(out["jira_button"])
+        self.assertTrue(out["html"].strip().startswith("<"))
+        self.assertIn(story["steps"][0], out["html"])                                       # what to do next is in the email
+
+    def test_the_recipe_trigger_has_the_switch(self):
+        with open(os.path.join(HERE, "..", "error_alert_recipe_input_schema.json"), encoding="utf-8") as handle:
+            trigger = {f["name"]: f for f in json.load(handle)}
+        field = trigger["ai"]
+        self.assertEqual([v for _, v in field["pick_list"]], ["on", "off"])
+        self.assertIn("ai", en.INPUT_NAMES)                                                 # the step reads what the trigger passes
+        self.assertTrue(field["optional"])
+        for value in ("on", "off"):                                                         # a trigger value is the same as a typed one
+            self.assertEqual(en.settings(sample(ai=value))[0]["ai"], value == "on")
+        self.assertTrue(en.settings(sample(ai=""))[0]["ai"])                                   # blank = on
+
+
+class TestRetryKeywords(Patched):
+    """The retry decision when the AI is off (user, 2026-12-02): the error is matched against RETRY_SIGNALS (timeout, rate limit,
+    concurrency / locks, server and network errors ... against duplicates, validation, access, missing data ...) and the caller's
+    own retry_keywords."""
+
+    def decide(self, message, **extra):
+        out = en.main(simple(ai="off", history="no", error_details=message, **extra))
+        return out["reprocessable"], out["reprocess_reason"], out
+
+    RETRY = (
+        "Read timed out. (read timeout=60)", "Net::ReadTimeout with #<TCPSocket:(closed)>", "ETIMEDOUT connecting to host",
+        "Gateway Timeout", "429 Too Many Requests: rate limit exceeded", "HTTP 429", "ThrottlingException: Rate exceeded",
+        "S3 SlowDown: Please reduce your request rate", "REQUEST_LIMIT_EXCEEDED: ConcurrentPerOrgLongTxn Limit exceeded",
+        "UNABLE_TO_LOCK_ROW: unable to obtain exclusive access to this record", "Concurrent request limit exceeded",
+        "too many concurrent requests", "deadlock detected", "ORA-00060: deadlock detected while waiting for resource",
+        "could not serialize access due to concurrent update", "Lock wait timeout exceeded; try restarting transaction",
+        "503 Service Unavailable", "502 Bad Gateway", "HTTP 504", "status code: 500 Internal Server Error", "Internal Server Error",
+        "The server is overloaded, try again later", "Service temporarily unavailable", "We are down for maintenance",
+        "UNKNOWN_EXCEPTION: An unexpected error occurred. Please include this ErrorId if you contact support",
+        "Connection reset by peer", "ECONNRESET", "Remote end closed connection without response", "Broken pipe",
+        "Temporary failure in name resolution", "getaddrinfo ENOTFOUND api.example.com", "Failed to open TCP connection to host:443",
+        "SSL: UNEXPECTED_EOF_WHILE_READING", "too many connections", "Snowflake warehouse COMPUTE_WH is suspended and resuming",
+        "Statement reached its statement or warehouse timeout", "Batch is not yet complete", "Resource temporarily unavailable",
+        "The on-prem agent is not connected", "Server hung up")
+    FIX = (
+        "DUPLICATE_VALUE: duplicate value found", "FIELD_CUSTOM_VALIDATION_EXCEPTION: Phone is invalid",
+        "REQUIRED_FIELD_MISSING: Required fields are missing: [LastName]", "INVALID_FIELD: No such column 'Foo__c' on sObject",
+        "INVALID_CROSS_REFERENCE_KEY: invalid cross reference id", "STRING_TOO_LONG: Name: data value too large",
+        "401 Unauthorized", "invalid_grant: expired access/refresh token", "403 Forbidden", "INSUFFICIENT_ACCESS_OR_READONLY",
+        "404 Not Found", "Recipe is stopped, cannot call a stopped recipe", "undefined method `[]' for nil:NilClass",
+        "KeyError: 'email'", "json.decoder.JSONDecodeError: Expecting value", "SSL: CERTIFICATE_VERIFY_FAILED",
+        "REQUEST_LIMIT_EXCEEDED: TotalRequests Limit exceeded.", "STORAGE_LIMIT_EXCEEDED", "Payload too large (413)",
+        "The job exceeded the maximum job runtime", "ENTITY_IS_LOCKED: this record is locked", "400 Bad Request",
+        "Error: 503 records failed to load",                 # a count, not the status code
+        "Error Occurred while processing records from S3 Bucket to Salesforce Total Records : 35909 Records Failed: 4",   # no keyword at all
+        "Something odd happened")
+
+    def test_temporary_errors_are_worth_a_re_run(self):
+        for message in self.RETRY:
+            yes, reason, out = self.decide(message)
+            self.assertTrue(yes, (message, reason))
+            self.assertEqual(out["reprocess_source"], "rules", message)
+            self.assertNotIn("Azure", reason)
+
+    def test_errors_that_need_a_fix_are_not_retried(self):
+        for message in self.FIX:
+            yes, reason, _ = self.decide(message)
+            self.assertFalse(yes, (message, reason))
+
+    def test_the_reason_names_what_matched(self):
+        yes, reason, _ = self.decide("Read timed out. (read timeout=60)")
+        self.assertIn('timeout ("Read timed out")', reason)
+        self.assertIn("usually temporary", reason)
+        yes, reason, _ = self.decide("DUPLICATE_VALUE: duplicate value found")
+        self.assertIn('duplicate record ("DUPLICATE_VALUE")', reason)
+        self.assertIn("fail the same way", reason)
+        yes, reason, _ = self.decide("Something odd happened")
+        self.assertIn("didn't match a known temporary cause", reason)
+
+    def test_a_fix_outweighs_a_hint_of_a_temporary_cause(self):
+        for message in ("Timeout while validating field Phone: invalid phone", "Request timed out after 30 seconds; INVALID_CROSS_REFERENCE_KEY",
+                        "503 Service Unavailable then DUPLICATE_VALUE on the retry"):
+            self.assertFalse(self.decide(message)[0], message)
+
+    def test_a_weak_hint_alone_is_not_enough(self):
+        yes, reason, out = self.decide("The server said no")                    # only the word "server"
+        self.assertTrue(yes)
+        self.assertEqual(out["reprocess_confidence"], "low")
+        self.assertIn("general wording", reason)
+        self.assertFalse(en.main(simple(ai="off", history="no", error_details="The server said no", workato_api_token="t",
+                                        reprocess_min_confidence="medium"))["reprocess_enqueued"])    # low is below the floor: no auto retry
+
+    def test_the_confidence_follows_the_strongest_and_the_number_of_kinds(self):
+        self.assertEqual(self.decide("Read timed out")[2]["reprocess_confidence"], "high")
+        self.assertEqual(self.decide("Unexpected error from server")[2]["reprocess_confidence"], "medium")
+        self.assertEqual(self.decide("Read timed out; 503 Service Unavailable; ECONNRESET")[2]["reprocess_confidence"], "high")
+
+    def test_the_callers_own_keywords_win(self):
+        data = dict(error_details="Vendor says ZZ-BUSY-77 for this batch", history="no", ai="off")
+        self.assertFalse(en.main(simple(**data))["reprocessable"])
+        for words in ("zz-busy", "other, ZZ-BUSY-77", "x;y\nzz-busy-77", "  zz-busy  ,, "):
+            out = en.main(simple(retry_keywords=words, **data))
+            self.assertTrue(out["reprocessable"], words)
+            self.assertEqual(out["reprocess_confidence"], "high")
+            self.assertIn('your retry keyword ("', out["reprocess_reason"])
+        out = en.main(simple(retry_keywords="zz-busy", **dict(data, error_details="ZZ-BUSY-77 and DUPLICATE_VALUE")))
+        self.assertTrue(out["reprocessable"])                                  # the caller knows their systems: it wins over a built-in fix
+        self.assertFalse(en.main(simple(retry_keywords="nothing here", **data))["reprocessable"])
+        self.assertEqual(en.parse_keywords("a, b ;c\n\n A ,"), ["a", "b", "c"])
+        self.assertEqual(en.parse_keywords(None), [])
+        out = en.main(simple(config_json=json.dumps({"retry_keywords": "zz-busy"}), **data))   # config_json works too
+        self.assertTrue(out["reprocessable"])
+
+    def test_the_recipe_hands_ai_and_the_keywords_in_config_json(self):
+        """The error recipe (44908641) passes run_mode, the Jira switches, ai and retry_keywords to this step as one config_json,
+        every value as text, blank when the caller gave nothing (a Ruby to_json, so any quote or line break is safe)."""
+        blank = json.dumps({"run_mode": "", "summary_to": "", "dry_run": "", "allowed_jira_ticket_creation": "",
+                            "auto_create_jira_ticket": "", "jira_ticket_via_slack": "", "ai": "", "retry_keywords": ""})
+        out, fake = self.run_main(simple(workato_api_token="t", azure_api_key="k", config_json=blank), FakeHttp(azure=AZURE_YES))
+        self.assertTrue([c for c in fake.calls if "openai" in c[1]])                 # blank = AI on, as before
+        self.assertEqual(out["reprocess_source"], "ai")
+        off = json.dumps({"run_mode": "", "ai": "off", "retry_keywords": 'say "later", ZZ-BUSY\nline two'})
+        out, fake = self.run_main(simple(workato_api_token="t", azure_api_key="k", config_json=off, error_details="the vendor says ZZ-BUSY"),
+                                  FakeHttp(azure=AZURE_YES))
+        self.assertFalse([c for c in fake.calls if "openai" in c[1]])                # ai = off from config_json: Azure is never called
+        self.assertEqual((out["reprocessable"], out["reprocess_source"]), (True, "rules"))
+        self.assertEqual(en.parse_keywords('say "later", ZZ-BUSY\nline two'), ['say "later"', "ZZ-BUSY", "line two"])
+
+    def test_the_keywords_are_found_in_the_failed_records_too(self):
+        def records(message):
+            return [{"value1": "A-%d" % n, "value2": "P-%d" % n, "value3": message} for n in (1, 2, 3)]
+        base = dict(ai="off", history="no", error_details="Error Occurred while processing records. Total Records : 3 Records Failed: 3",
+                    column1Name="Application Id", column2Name="Application Primary Id", column3Name="Error Message")
+        yes = en.main(simple(dataArray=records("UNABLE_TO_LOCK_ROW: unable to obtain exclusive access to this record"), **base))
+        self.assertTrue(yes["reprocessable"])
+        self.assertIn("concurrency / lock", yes["reprocess_reason"])
+        no = en.main(simple(dataArray=records("DUPLICATE_VALUE: duplicate value found"), **base))
+        self.assertFalse(no["reprocessable"])
+        self.assertFalse(en.main(simple(dataArray=records("fine"), **base))["reprocessable"])        # nothing to match
+
+    def test_the_same_error_again_and_again_is_trusted_less(self):
+        rows = [log_row(i, days_ago=0, message="Read timed out", job="j-old-%d" % i) for i in range(1, 7)]
+        out = en.main(simple(ai="off", error_details="Read timed out", history_rows_json=json.dumps(rows)))
+        self.assertTrue(out["reprocessable"])
+        self.assertEqual(out["reprocess_confidence"], "medium")                  # high, one level down
+        self.assertIn("times in 7 days", out["reprocess_reason"])
+
+    def test_with_ai_off_a_temporary_error_is_re_run_by_the_step(self):
+        out, fake = self.run_main(simple(workato_api_token="t", ai="off", error_details="503 Service Unavailable", history="no"),
+                                  FakeHttp(azure=AZURE_YES))
+        self.assertFalse([c for c in fake.calls if "openai" in c[1]])
+        self.assertEqual(len(fake.urls("/repeat_jobs")), 1)
+        self.assertTrue(out["reprocess_enqueued"])
+        self.assertEqual((out["action"], out["send_email"]), ("log_only", False))
+        self.assertEqual(out["reprocess_source"], "rules")
+
+    def test_with_ai_off_a_fix_it_error_is_emailed_and_not_re_run(self):
+        out, fake = self.run_main(simple(workato_api_token="t", ai="off", error_details="DUPLICATE_VALUE: duplicate value found", history="no"),
+                                  FakeHttp(azure=AZURE_YES))
+        self.assertEqual(fake.urls("/repeat_jobs"), [])
+        self.assertEqual((out["action"], out["send_email"]), ("notify", True))
+
+    def test_with_ai_on_azure_still_decides(self):
+        no = dict(AZURE_YES, reprocessable="no", reprocess_reason="A re-run would fail the same way.")
+        out, _ = self.run_main(simple(workato_api_token="t", azure_api_key="k", error_details="503 Service Unavailable", history="no"),
+                               FakeHttp(azure=no))
+        self.assertEqual((out["reprocessable"], out["reprocess_source"]), (False, "ai"))          # the keywords play no part
+
+    def test_the_policy_rules_uses_the_same_keywords_with_ai_on(self):
+        out, fake = self.run_main(simple(workato_api_token="t", azure_api_key="k", reprocess_policy="rules", history="no",
+                                         error_details="429 Too Many Requests"), FakeHttp(azure=AZURE_YES))
+        self.assertEqual((out["reprocessable"], out["reprocess_source"]), (True, "rules"))
+
+    def test_a_repeat_is_never_re_run_again(self):
+        out = en.main(simple(workato_api_token="t", ai="off", error_details="503 Service Unavailable", history="no", is_Repeated=True))
+        self.assertTrue(out["reprocessable"])
+        self.assertFalse(out["reprocess_enqueued"])                              # already a repeat: the existing guard holds
+
+    def test_every_pattern_compiles_and_the_catalogue_is_deep(self):
+        total = 0
+        for key, verdict, weight, label, patterns in en.RETRY_SIGNALS:
+            self.assertIn(verdict, ("retry", "fix"))
+            self.assertIn(weight, (1, 2, 3))
+            for pattern in patterns:
+                re.compile(pattern, re.I)
+                total += 1
+        self.assertGreater(total, 600)
+        for word in ("timeout", "concurren", "server", "rate limit", "deadlock", "unavailable", "throttl", "connection reset", "lock"):
+            self.assertTrue(any(word in p.lower() for _, v, _, _, ps in en.RETRY_SIGNALS if v == "retry" for p in ps), word)
+
+    def test_a_long_error_is_searched_quickly(self):
+        import time
+        text = ("Total Records : 35909 " + "x" * 40 + " connection ") * 150
+        began = time.time()
+        en.main(simple(ai="off", history="no", error_details=text))
+        self.assertLess(time.time() - began, 3)
+
+
+def log_row(rid, days_ago=0, recipe="Lead Sync - RealTime", recipe_id=RECIPE_ID, status="Created", frequency=7,
+            limit=None, email="team@example.com", target_obj="Lead", flag=False, count=0, job=None, hour=2,
+            message="Object:Lead Total Records: 2630 Failed Records: 14"):
+    """One error log record as the data table query returns it (with its $record_id)."""
+    stamp = (en.parse_date("2026-11-19") - en.timedelta(days=days_ago)).isoformat()
+    job = job or "j-{}".format(rid)
+    return {"$record_id": rid, "Date": stamp, "Error TimeStamp": "{}T{:02d}:05:00-08:00".format(stamp, hour),
+            "Recipe Name": recipe, "Recipie Id": recipe_id, "Error Message": message, "Status": status,
+            "Frequency": frequency, "Error Limit": limit, "Email": email, "Source System": "EDS", "Source Object": "EDS Table",
+            "Target System": "SFDC Enterprise", "Target Object": target_obj, "Job Id": job, "Master Job ID": job,
+            "Job URL": "https://app.workato.com/recipes/{}/job/{}".format(recipe_id, job), "Reprocess_Flag": flag,
+            "Reprocess Count": count}
+
+
+def scheduled(mode, **extra):
+    data = {"run_mode": mode, "to_email_address": "fallback@example.com", "subject": "Scheduled", "recipe_name": "SCH",
+            "job_url": "https://app.workato.com/recipes/60797826/job/j-sch", "error_details": "scheduled run",
+            "workato_api_token": "t", "env": "prod", "now": NOW}
+    data.update(extra)
+    return data
+
+
+def slack_row(rid, channel="C0AAA", jira="yes", **kw):
+    row = log_row(rid, **kw)
+    row.update({"Alert Slack Channel": channel, "Alert Jira Allowed": jira})
+    return row
+
+
+class NoAlertColumnsHttp(FakeHttp):
+    """A table that does not have the two Slack columns yet: it refuses any query or write that names them."""
+
+    def __call__(self, method, url, headers, payload=None, timeout=12):
+        if "data-tables" in url and "Alert Slack Channel" in json.dumps(payload):
+            self.calls.append((method, url, payload, dict(headers or {})))
+            return None, "data-tables.workato.com 422: unknown column"
+        return FakeHttp.__call__(self, method, url, headers, payload, timeout)
+
+
+class TestSummarySlack(Patched):
+    """user, 2026-12-02: the summary also goes to each recipe's own Slack channel, one message and CSV per recipe."""
+
+    FILE = "https://file-storage.workato.com/sharing/files/abc"
+
+    def go(self, rows, fake=None, files=None, **extra):
+        asked, original = [], en.http_text
+
+        def reader(url, timeout=8, limit=0):
+            asked.append(url)
+            return (files or {}).get(url, ""), None
+        en.http_text = reader
+        try:
+            out, fake = self.run_main(scheduled("summary", **extra), fake or FakeHttp(rows=rows))
+        finally:
+            en.http_text = original
+        return out, fake, asked
+
+    def test_one_item_per_recipe_and_channel_with_all_errors_in_the_csv(self):
+        rows = [slack_row("r1", days_ago=8), slack_row("r2", days_ago=3),
+                slack_row("r3", days_ago=9, recipe="Other", recipe_id="555", channel="C0BBB", jira="no"),
+                log_row("r4", days_ago=9, recipe="No Slack", recipe_id="777")]
+        out, _, _ = self.go(rows)
+        items = out["slack_summaries"]
+        self.assertEqual([(i["recipe_name"], i["channel"], i["errors"], i["jira_button"]) for i in items],
+                         [("Lead Sync - RealTime", "C0AAA", 2, True), ("Other", "C0BBB", 1, False)])
+        self.assertEqual(items[0]["csv"].count("\r\n"), 3)                 # the header and the two errors
+        self.assertTrue(items[0]["file_name"].endswith(".csv"))
+        facts = json.loads(items[0]["alert_json"])
+        self.assertEqual((facts["kind"], facts["count"], len(facts["table"])), ("summary", 2, 2))
+        self.assertTrue(facts["master"].startswith("summary-"))
+        self.assertIn("2 errors", facts["jira"]["summary"])
+        self.assertIsNone(json.loads(items[1]["alert_json"])["jira"])
+        self.assertIn("2 messages for Slack", out["run_note"])
+
+    def test_error_files_are_copied_into_the_csv_only_from_workato(self):
+        rows = [slack_row("r1", days_ago=8), slack_row("r2", days_ago=8)]
+        rows[0]["Error File Sharable URL"] = self.FILE
+        rows[1]["Error File Sharable URL"] = "https://example.com/x"
+        out, _, asked = self.go(rows, files={self.FILE: "=HYPERLINK failed record 42"})
+        self.assertEqual(asked, [self.FILE])
+        self.assertIn("'=HYPERLINK failed record 42", out["slack_summaries"][0]["csv"])
+        _, _, asked = self.go(rows, summary_fetch_files="no")
+        self.assertEqual(asked, [])
+
+    def test_summary_slack_no_and_not_due_give_nothing(self):
+        self.assertEqual(self.go([slack_row("r1", days_ago=8)], summary_slack="no")[0]["slack_summaries"], [])
+        self.assertEqual(self.go([slack_row("r1", days_ago=1)])[0]["slack_summaries"], [])
+
+    def test_a_table_without_the_columns_still_sends_the_email(self):
+        out, _, _ = self.go([], fake=NoAlertColumnsHttp(rows=[log_row("r1", days_ago=8)]))
+        self.assertEqual((out["ok"], len(out["emails"]), out["slack_summaries"]), (True, 1, []))
+
+    def alert_run(self, fake=None, **extra):
+        data = scheduled("alert", frequency="2", error_limit="50", **extra)
+        data.pop("now")
+        return self.run_main(data, fake)
+
+    def test_an_alert_with_a_channel_stores_it_with_the_jira_switch(self):
+        out, fake = self.alert_run(slack_channel_id="C0AAA", allowed_jira_ticket_creation="true")
+        document = [w for w in fake.writes if w[0] == "POST"][0][2]
+        self.assertEqual((document["Alert Slack Channel"], document["Alert Jira Allowed"]), ("C0AAA", "yes"), out["warnings"])
+        _, fake = self.alert_run(config_json=json.dumps({"slack_channel_id": "C0AAA"}))
+        self.assertEqual([w for w in fake.writes if w[0] == "POST"][0][2]["Alert Jira Allowed"], "no")
+        _, fake = self.alert_run()
+        self.assertNotIn("Alert Slack Channel", [w for w in fake.writes if w[0] == "POST"][0][2])
+
+    def test_the_extra_jira_people_are_stored_and_reach_the_summary(self):
+        _, fake = self.alert_run(slack_channel_id="C0AAA", allowed_jira_user_ids="u1, U2")
+        self.assertEqual([w for w in fake.writes if w[0] == "POST"][0][2]["Alert Jira Users"], "U1,U2")
+        _, fake = self.alert_run(config_json=json.dumps({"slack_channel_id": "C0AAA",
+                                                         "allowed_jira_user_ids": '{"C0AAA": "U3", "C0ZZZ": "U4"}'}))
+        self.assertEqual([w for w in fake.writes if w[0] == "POST"][0][2]["Alert Jira Users"], "U3")
+        row = slack_row("r1", days_ago=8)
+        row["Alert Jira Users"] = "U1,U2"
+        facts = json.loads(self.go([row])[0]["slack_summaries"][0]["alert_json"])
+        self.assertEqual(facts["allowed_jira_user_ids"], "U1,U2")
+
+    def test_a_table_without_only_the_newest_column_keeps_the_channel(self):
+        class NoUsersColumn(FakeHttp):
+            def __call__(self, method, url, headers, payload=None, timeout=12):
+                if "data-tables" in url and "Alert Jira Users" in json.dumps(payload):
+                    self.calls.append((method, url, payload, dict(headers or {})))
+                    return None, "data-tables.workato.com 400: FIELD_NOT_FOUND"
+                return FakeHttp.__call__(self, method, url, headers, payload, timeout)
+        out, fake = self.alert_run(NoUsersColumn(), slack_channel_id="C0AAA")
+        self.assertEqual([w for w in fake.writes if w[0] == "POST"][0][2]["Alert Slack Channel"], "C0AAA", out["warnings"])
+        out, _, _ = self.go([], fake=NoUsersColumn(rows=[slack_row("r1", days_ago=8)]))
+        self.assertEqual(len(out["slack_summaries"]), 1)
+
+    def test_the_row_is_still_logged_when_the_columns_are_missing(self):
+        out, fake = self.alert_run(NoAlertColumnsHttp(), slack_channel_id="C0AAA")
+        self.assertTrue(out["row_logged"], out["row_error"])
+        self.assertTrue([w for w in out["warnings"] if "Alert Slack Channel" in w])
+
+
+class RepeatFake(FakeHttp):
+    """repeat_jobs answers per job id; the ids in `refuse` are refused."""
+
+    def __init__(self, refuse=(), **kw):
+        FakeHttp.__init__(self, **kw)
+        self.refuse = set(refuse)
+
+    def __call__(self, method, url, headers, payload=None, timeout=12):
+        if url.endswith("/repeat_jobs"):
+            self.calls.append((method, url, payload, dict(headers or {})))
+            ids = payload["job_ids"]
+            results = [{"requested_job_id": j, "status": "failed", "error": "job is too old"} if j in self.refuse else
+                       {"requested_job_id": j, "status": "enqueued", "job": {"id": "new-" + j}} for j in ids]
+            ok = len([j for j in ids if j not in self.refuse])
+            return {"results": results, "summary": {"total_requested": len(ids), "total_enqueued": ok}}, None
+        return FakeHttp.__call__(self, method, url, headers, payload, timeout)
+
+
+class TestSummary(Patched):
+    """run_mode = summary: the daily summary of the errors that were logged but never emailed (the old SCH + Func)."""
+
+    def go(self, rows, **extra):
+        return self.run_main(scheduled("summary", **extra), FakeHttp(rows=rows))
+
+    def puts(self, fake):
+        return [w for w in fake.writes if w[0] == "PUT"]
+
+    def test_a_group_older_than_its_frequency_is_emailed_once_and_marked_notified(self):
+        rows = [log_row("r1", days_ago=8), log_row("r2", days_ago=3)]
+        out, fake = self.go(rows)
+        self.assertTrue(out["ok"], out["error"])
+        self.assertEqual((out["run_mode"], out["action"], out["send_email"], out["html"]), ("summary", "summary", False, ""))
+        self.assertEqual(len(out["emails"]), 1)
+        email = out["emails"][0]
+        self.assertEqual((email["to_email"], email["errors"], email["recipes"]), ("team@example.com", 2, 1))
+        self.assertEqual(email["subject"], "Prod | Error summary · 2 errors in 1 recipe")
+        self.assertIn("Lead Sync - RealTime", email["html"])
+        self.assertIn("7-day summary · oldest 8 days old", email["html"])
+        self.assertIn("Lead · 14 of 2,630 records failed", email["html"])
+        self.assertEqual(sorted(rid for _, rid, _ in self.puts(fake)), ["r1", "r2"])
+        self.assertTrue(all(doc == {"Status": "Notified"} for _, _, doc in self.puts(fake)))
+        self.assertEqual((out["rows_marked"], out["rows_mark_failed"], out["summary_due"]), (2, 0, 1))
+        self.assertFalse([w for w in fake.writes if w[0] == "POST"])            # no error row of its own
+        self.assertFalse(fake.urls("openai.azure.com"))
+        self.assertIn("1 email to team@example.com", out["run_note"])
+
+    def test_the_query_asks_for_the_waiting_statuses(self):
+        _, fake = self.go([])
+        query = fake.urls("/query")[0]
+        self.assertEqual(query[2]["where"], {"Status": {"$in": ["Created", "Failed Again"]}})
+        self.assertEqual(query[3]["Authorization"], "Bearer t")
+        _, fake = self.go([], summary_statuses="Created")
+        self.assertEqual(fake.urls("/query")[0][2]["where"], {"Status": {"$in": ["Created"]}})
+
+    def test_a_young_small_group_is_not_due(self):
+        out, fake = self.go([log_row("r1", days_ago=2), log_row("r2", days_ago=1)])
+        self.assertEqual((out["emails"], out["summary_groups"], out["summary_due"]), ([], 1, 0))
+        self.assertFalse(fake.writes)
+        self.assertIn("none due yet", out["run_note"])
+
+    def test_more_errors_than_the_limit_is_due_at_once_but_equal_is_not(self):
+        out, _ = self.go([log_row("r{}".format(i), limit=20) for i in range(21)])
+        self.assertEqual(len(out["emails"]), 1)
+        self.assertIn("Over the limit · 21 of 20", out["emails"][0]["html"])
+        out, _ = self.go([log_row("r{}".format(i), limit=20) for i in range(20)])
+        self.assertEqual(out["emails"], [])
+
+    def test_blank_frequency_and_limit_are_7_days_and_20(self):
+        out, _ = self.go([log_row("r1", days_ago=8, frequency=None)])
+        self.assertEqual(len(out["emails"]), 1)
+        out, _ = self.go([log_row("r1", days_ago=6, frequency=None)])
+        self.assertEqual(out["emails"], [])
+        out, _ = self.go([log_row("r{}".format(i), frequency=None) for i in range(21)])
+        self.assertEqual(len(out["emails"]), 1)
+        out, _ = self.go([log_row("r1", days_ago=3, frequency=2)], summary_default_frequency=30)
+        self.assertEqual(len(out["emails"]), 1)                                 # a row's own frequency wins
+
+    def test_one_email_per_recipient_with_all_of_its_recipes(self):
+        rows = [log_row("a1", days_ago=9), log_row("b1", days_ago=9, recipe="Contact Sync", recipe_id="70000002"),
+                log_row("c1", days_ago=9, recipe="Billing Sync", email="other@example.com")]
+        out, _ = self.go(rows)
+        self.assertEqual([(e["to_email"], e["recipes"]) for e in out["emails"]],
+                         [("other@example.com", 1), ("team@example.com", 2)])
+        team = out["emails"][1]["html"]
+        self.assertIn("Lead Sync - RealTime", team)
+        self.assertIn("Contact Sync", team)
+        self.assertNotIn("Billing Sync", team)
+        out, _ = self.go(rows, summary_to="all@example.com")
+        self.assertEqual([(e["to_email"], e["recipes"]) for e in out["emails"]], [("all@example.com", 3)])
+
+    def test_a_row_without_an_email_goes_to_the_callers_address(self):
+        out, _ = self.go([log_row("r1", days_ago=9, email="")])
+        self.assertEqual(out["emails"][0]["to_email"], "fallback@example.com")
+
+    def test_one_recipe_with_several_objects_is_one_card(self):
+        rows = [log_row("r1", days_ago=9), log_row("r2", days_ago=9, target_obj="Contact"),
+                log_row("r3", days_ago=9, target_obj="Contact")]
+        out, _ = self.go(rows)
+        email = out["emails"][0]
+        self.assertEqual((email["recipes"], out["summary_due"]), (1, 2))
+        self.assertEqual(email["html"].count("Open recipe"), 1)
+
+    def test_no_source_or_object_line_under_the_recipe_unless_asked(self):
+        rows = [log_row("r1", days_ago=9), log_row("r2", days_ago=9, target_obj="Contact")]
+        html = self.go(rows)[0]["emails"][0]["html"]
+        for noise in ("EDS Table", "SFDC Enterprise", "Contact", " › "):
+            self.assertNotIn(noise, html)
+        html = self.go(rows, summary_show_systems=True)[0]["emails"][0]["html"]
+        self.assertEqual(html.count("EDS → SFDC Enterprise"), 1)               # systems only, once per recipe
+        self.assertNotIn("EDS Table", html)
+        self.assertNotIn("Contact", html)
+
+    def test_a_system_named_twice_is_named_once(self):
+        row = dict(log_row("r1", days_ago=9), **{"Source System": "OpenAI ChatGPT", "Target System": "OpenAI ChatGPT"})
+        html = self.go([row], summary_show_systems=True)[0]["emails"][0]["html"]
+        self.assertIn(">OpenAI ChatGPT<", html)
+        self.assertNotIn("OpenAI ChatGPT → OpenAI ChatGPT", html)
+
+    def test_no_empty_bar_chart_when_every_error_is_older_than_two_weeks(self):
+        html = self.go([log_row("r1", days_ago=20), log_row("r2", days_ago=30)])[0]["emails"][0]["html"]
+        self.assertNotIn("errors a day", html)
+        html = self.go([log_row("r1", days_ago=9)])[0]["emails"][0]["html"]
+        self.assertIn("errors a day, last 14 days", html)
+
+    def test_failed_again_waits_only_when_its_call_was_deferred(self):
+        rows = [log_row("r1", days_ago=9, status="Failed Again"),
+                log_row("r2", days_ago=9, status="Failed Again", frequency=None, recipe="Emailed Already"),
+                log_row("r3", days_ago=9, status="Notified", recipe="Old News"),
+                log_row("r4", days_ago=9, status="Reprocessed", recipe="Rerun Already")]
+        out, fake = self.go(rows)
+        html = out["emails"][0]["html"]
+        self.assertIn("1 failed again after a retry", html)
+        for name in ("Emailed Already", "Old News", "Rerun Already"):
+            self.assertNotIn(name, html)
+        self.assertEqual([rid for _, rid, _ in self.puts(fake)], ["r1"])
+
+    def test_dry_run_builds_the_email_and_changes_nothing(self):
+        out, fake = self.go([log_row("r1", days_ago=9)], dry_run=True)
+        self.assertEqual(len(out["emails"]), 1)
+        self.assertFalse(fake.writes)
+        self.assertIn("nothing marked", out["run_note"])
+        out, fake = self.go([log_row("r1", days_ago=9)], summary_mark_notified=False)
+        self.assertEqual((len(out["emails"]), fake.writes), (1, []))
+
+    def test_send_all_sends_what_is_not_due_yet(self):
+        out, _ = self.go([log_row("r1", days_ago=1)], summary_send_all=True)
+        self.assertEqual(len(out["emails"]), 1)
+        self.assertIn("Sent on request", out["emails"][0]["html"])
+
+    def test_groups_not_due_yet_are_listed_and_not_marked(self):
+        rows = [log_row("r1", days_ago=9), log_row("p1", days_ago=1, recipe="Young Recipe")]
+        out, fake = self.go(rows)
+        html = out["emails"][0]["html"]
+        self.assertIn("Still collecting", html)
+        self.assertIn("Young Recipe", html)
+        self.assertEqual([rid for _, rid, _ in self.puts(fake)], ["r1"])
+        out, _ = self.go(rows, summary_show_pending=False)
+        self.assertNotIn("Still collecting", out["emails"][0]["html"])
+
+    def test_its_own_colours_not_the_alerts(self):
+        out, _ = self.go([log_row("r1", days_ago=9)])
+        html = out["emails"][0]["html"]
+        self.assertIn(en.S_PRIMARY, html)
+        self.assertIn(en.S_DEEP, html)
+        for alert_colour in ("#0056D2", "#DC2626", "#EEF1F4"):
+            self.assertNotIn(alert_colour, html)
+        self.assertLess(len(html.encode("utf-8")), 100 * 1024)
+
+    def test_a_row_that_cannot_be_marked_is_reported(self):
+        fake = FakeHttp(rows=[log_row("r1", days_ago=9), log_row("r2", days_ago=9)], fail=["/records/r2"])
+        out, _ = self.run_main(scheduled("summary"), fake)
+        self.assertEqual((out["rows_marked"], out["rows_mark_failed"]), (1, 1))
+        self.assertTrue([w for w in out["warnings"] if "not marked Notified" in w])
+        self.assertTrue(out["ok"])
+
+    def test_a_table_that_cannot_be_read_fails_the_run_cleanly(self):
+        out, _ = self.run_main(scheduled("summary"), FakeHttp(fail=["/query"]))
+        self.assertFalse(out["ok"])
+        self.assertIn("boom", out["error"])
+        self.assertEqual(out["emails"], [])
+        out, _ = self.run_main(scheduled("summary", workato_api_token=""), FakeHttp())
+        self.assertFalse(out["ok"])
+        self.assertIn("workato_api_token", out["error"])
+
+    def test_given_rows_make_a_preview_without_writes(self):
+        rows = [dict(log_row("r1", days_ago=9))]
+        out, fake = self.run_main(scheduled("summary", history_rows_json=json.dumps(rows)), FakeHttp())
+        self.assertEqual(len(out["emails"]), 1)
+        self.assertFalse(fake.calls)
+
+    def test_the_text_body_says_the_same(self):
+        out, _ = self.go([log_row("r1", days_ago=9)])
+        text = out["emails"][0]["text_body"]
+        self.assertIn("1 error in 1 recipe", text)
+        self.assertIn("Lead Sync - RealTime: 1 error · 7-day summary", text)
+        self.assertIn("Recipe: https://app.workato.com/recipes/{}".format(RECIPE_ID), text)
+
+
+class TestRepeat(Patched):
+    """run_mode = repeat: the rerun sweep of 'Failure Jobs Repeater - SCH'."""
+
+    def go(self, rows, refuse=(), **extra):
+        return self.run_main(scheduled("repeat", **extra), RepeatFake(rows=rows, refuse=refuse))
+
+    def flagged(self, rid, **kw):
+        kw.setdefault("flag", True)
+        kw.setdefault("frequency", None)
+        return log_row(rid, **kw)
+
+    def test_flagged_jobs_are_rerun_and_marked_reprocessed(self):
+        out, fake = self.go([self.flagged("r1"), self.flagged("r2", days_ago=1, count=1)])
+        self.assertTrue(out["ok"], out["error"])
+        calls = fake.urls("/repeat_jobs")
+        self.assertEqual(len(calls), 1)                                          # one call per recipe
+        self.assertTrue(calls[0][1].endswith("/recipes/{}/repeat_jobs".format(RECIPE_ID)))
+        self.assertEqual(calls[0][2], {"job_ids": ["j-r2", "j-r1"]})             # oldest first
+        docs = {rid: doc for _, rid, doc in fake.writes}
+        self.assertEqual(docs["r1"], {"Status": "Reprocessed", "Reprocess Count": 1})
+        self.assertEqual(docs["r2"], {"Status": "Reprocessed", "Reprocess Count": 2})
+        self.assertEqual((out["repeat_checked"], out["repeat_enqueued"], out["repeat_failed"]), (2, 2, 0))
+        self.assertEqual(out["repeat_results"][0]["new_job_id"], "new-j-r2")
+        self.assertEqual((out["emails"], out["html"], out["send_email"]), ([], "", False))
+        self.assertIn("2 jobs rerun in 1 recipe", out["run_note"])
+
+    def test_the_query_is_flagged_rows_of_the_last_days(self):
+        _, fake = self.go([])
+        where = fake.urls("/query")[0][2]["where"]
+        self.assertEqual(where, {"$and": [{"Reprocess_Flag": {"$eq": True}}, {"Date": {"$gte": "2026-11-17"}}]})
+
+    def test_rows_that_must_not_be_rerun_are_left_alone(self):
+        rows = [self.flagged("max", count=3), self.flagged("done", status="Reprocessed"),
+                self.flagged("mailed", status="Notified"), self.flagged("noflag", flag=False),
+                self.flagged("nocount", count=None), self.flagged("old", days_ago=5),
+                self.flagged("norecipe", recipe_id="")]
+        out, fake = self.go(rows)
+        self.assertFalse(fake.urls("/repeat_jobs"))
+        self.assertFalse(fake.writes)
+        self.assertEqual(out["repeat_checked"], 0)
+        self.assertIn("no job is waiting", out["run_note"])
+
+    def test_a_refused_rerun_uses_a_try_and_keeps_its_status(self):
+        out, fake = self.go([self.flagged("r1"), self.flagged("r2")], refuse=["j-r2"])
+        docs = {rid: doc for _, rid, doc in fake.writes}
+        self.assertEqual(docs["r2"], {"Reprocess Count": 1})
+        self.assertEqual(docs["r1"]["Status"], "Reprocessed")
+        self.assertEqual((out["repeat_enqueued"], out["repeat_failed"]), (1, 1))
+        self.assertTrue([w for w in out["warnings"] if "job is too old" in w])
+
+    def test_one_call_per_recipe(self):
+        out, fake = self.go([self.flagged("r1"), self.flagged("r2", recipe="Other", recipe_id="70000002")])
+        self.assertEqual(sorted(c[1].rsplit("/", 2)[1] for c in fake.urls("/repeat_jobs")), [RECIPE_ID, "70000002"])
+
+    def test_at_most_repeat_limit_a_run(self):
+        out, fake = self.go([self.flagged("r{:02d}".format(i)) for i in range(12)])
+        self.assertEqual(len(fake.urls("/repeat_jobs")[0][2]["job_ids"]), 10)
+        self.assertEqual((out["repeat_checked"], out["repeat_enqueued"]), (12, 10))
+        self.assertTrue([w for w in out["warnings"] if "repeat_limit" in w])
+
+    def test_dry_run_reruns_nothing(self):
+        out, fake = self.go([self.flagged("r1")], dry_run=True)
+        self.assertFalse(fake.urls("/repeat_jobs"))
+        self.assertFalse(fake.writes)
+        self.assertEqual(out["repeat_results"][0]["error"], "dry run: not rerun")
+        self.assertIn("dry run", out["run_note"])
+
+    def test_the_whole_answer_is_read_when_results_have_no_ids(self):
+        fake = FakeHttp(repeat={"summary": {"total_requested": 2, "total_enqueued": 2}})
+        original = en.http_json
+        en.http_json = fake
+        try:
+            cfg, _ = en.settings({"workato_api_token": "t"})
+            got = en.repeat_jobs_call(cfg, RECIPE_ID, ["a", "b"], en.time.time() + 20)
+        finally:
+            en.http_json = original
+        self.assertTrue(got["a"]["enqueued"] and got["b"]["enqueued"])
+
+
+class TestRunMode(Patched):
+    def test_blank_and_alert_are_the_error_alert(self):
+        out, _ = self.run_main(simple(ai="no"))
+        self.assertEqual((out["run_mode"], out["emails"], out["look_used"]), ("alert", [], "new"))
+        alert, _ = self.run_main(simple(ai="no", run_mode="alert"))
+        self.assertEqual(alert["html"], out["html"])
+
+    def test_an_unknown_mode_is_an_alert_with_a_warning(self):
+        out, _ = self.run_main(simple(ai="no", run_mode="weekly"))
+        self.assertEqual(out["run_mode"], "alert")
+        self.assertTrue([w for w in out["warnings"] if "run_mode 'weekly'" in w])
+
+    def test_aliases(self):
+        cfg, _ = en.settings({"run_mode": "Digest"})
+        self.assertEqual(cfg["run_mode"], "summary")
+        cfg, _ = en.settings({"run_mode": "rerun"})
+        self.assertEqual(cfg["run_mode"], "repeat")
+
+
+class TestJira(Patched):
+    """user, 2026-12-02: allowed_jira_ticket_creation (the Slack button), auto_create_jira_ticket (a ticket for every notified
+    error, no button), jira_ticket_via_slack (the button only). The fields come from the alert's own analysis."""
+
+    def facts(self, out):
+        return json.loads(out["alert_json"])
+
+    def test_off_by_default(self):
+        out, _ = self.run_main(sample(ai="no"))
+        self.assertEqual((out["jira_create"], out["jira_button"], out["jira_summary"], out["jira_description"]), (False, False, "", ""))
+        facts = self.facts(out)
+        self.assertEqual((facts["jira"], facts["jira_button"], facts["jira_auto"], facts["jira_via_slack"]), (None, False, False, True))
+
+    def test_allowed_gives_the_button_and_the_fields(self):
+        out, _ = self.run_main(sample(ai="no", allowed_jira_ticket_creation="true"))
+        self.assertEqual([w for w in out["warnings"] if "jira" in w.lower()], [])
+        self.assertEqual((out["jira_create"], out["jira_button"]), (False, True))
+        self.assertTrue(out["jira_summary"].startswith("[PROD] Salesforce - AWS S3 UOL Application files Process - Function: 4 of 35,909"))
+        self.assertLessEqual(len(out["jira_summary"]), 250)
+        self.assertNotIn("\n", out["jira_summary"])
+        self.assertEqual(out["jira_priority"], "High (P1)")                          # the alert's priority, in Jira's words
+        self.assertEqual(out["jira_labels"], "workato-error,duplicate")
+        d = out["jira_description"]
+        for needle in ("h3. What happened", "h3. Impact", "h3. Error", "{noformat}", "Records Failed: 4",
+                       "Error codes in the failed records: DUPLICATE_VALUE ×4", "h3. Likely cause", "From the playbook",
+                       "h3. Next steps", "# Check the source", "h3. Details",
+                       "* *Recipe:* [Salesforce - AWS S3 UOL Application files Process - Function|https://app.workato.com/recipes/70000001]",
+                       "* *Job:* [j-TestJob1-abcdef-CD|", "* *Records:* 35,909 processed · 4 failed", "* *Reference:* #"):
+            self.assertIn(needle, d, needle)
+        self.assertNotIn("auto_create_jira_ticket", d)                                # only an automatic ticket says so
+        self.assertIn("Why it matters: 4 of 35,909 UOL Application records didn't reach SFDC Services", out["jira_business_value"])
+        self.assertIn("When it is fixed: UOL Application data from Amazon S3 reaches SFDC Services again.", out["jira_business_value"])
+        self.assertIn("Will not auto retry", out["jira_impact"])
+        facts = self.facts(out)
+        self.assertEqual((facts["jira_button"], facts["jira_auto"]), (True, False))
+        self.assertEqual(facts["jira"]["summary"], out["jira_summary"])
+        self.assertLess(len(facts["jira"]["description_short"]), len(facts["jira"]["description"]))
+        self.assertIn("h3. Details", facts["jira"]["description_short"])
+
+    def test_no_failed_record_rows_go_in(self):
+        out, _ = self.run_main(sample(ai="no", allowed_jira_ticket_creation="true"))
+        data = sample()
+        values = [r["value1"] for r in data["dataArray"] if r.get("value1")]
+        for value in values:
+            self.assertNotIn(value, out["jira_description"])
+            self.assertNotIn(value, out["jira_business_value"])
+
+    def test_via_slack_off_takes_only_the_button_away(self):
+        out, _ = self.run_main(sample(ai="no", allowed_jira_ticket_creation="true", jira_ticket_via_slack="false"))
+        self.assertEqual((out["jira_button"], out["jira_create"]), (False, False))
+        self.assertTrue(out["jira_summary"])
+        self.assertIs(self.facts(out)["jira_via_slack"], False)
+
+    def test_via_slack_true_alone_gives_the_button(self):
+        # user, 2026-12-02: a call with only "Jira ticket via Slack = true" expected the button
+        for value in ("true", "yes", True):
+            out, _ = self.run_main(sample(ai="no", jira_ticket_via_slack=value))
+            self.assertEqual((out["jira_button"], out["jira_create"]), (True, False), value)
+            self.assertTrue(out["jira_summary"])
+        out, _ = self.run_main(sample(ai="no", config_json=json.dumps({"jira_ticket_via_slack": "true"})))
+        self.assertTrue(out["jira_button"])                                         # the recipe passes it inside config_json
+        out, _ = self.run_main(sample(ai="no", config_json=json.dumps({"jira_ticket_via_slack": "true",
+                                                                       "allowed_jira_ticket_creation": ""})))
+        self.assertTrue(out["jira_button"])                                         # a blank switch is not a "no"
+        out, _ = self.run_main(sample(ai="no", jira_ticket_via_slack="true", allowed_jira_ticket_creation="false"))
+        self.assertEqual((out["jira_button"], out["jira_summary"]), (False, ""))   # "not allowed" wins
+        out, _ = self.run_main(sample(ai="no", config_json=json.dumps({"jira_ticket_via_slack": "", "allowed_jira_ticket_creation": ""})))
+        self.assertEqual((out["jira_button"], out["jira_summary"]), (False, ""))   # both blank: off, as before
+
+    def test_auto_creates_for_a_notified_error_without_a_button(self):
+        out, _ = self.run_main(sample(ai="no", auto_create_jira_ticket="true"))
+        self.assertEqual((out["send_email"], out["jira_create"], out["jira_button"]), (True, True, False))
+        self.assertTrue(out["jira_description"].endswith(en.JIRA_AUTO_FOOTER))
+        facts = self.facts(out)
+        self.assertEqual((facts["jira_auto"], facts["jira_button"]), (True, False))
+        self.assertNotIn("auto_create_jira_ticket", facts["jira"]["description"])   # the button's copy has no auto footer
+        both, _ = self.run_main(sample(ai="no", auto_create_jira_ticket="yes", allowed_jira_ticket_creation="yes"))
+        self.assertEqual((both["jira_create"], both["jira_button"]), (True, False))  # auto wins: never a ticket twice
+
+    def test_auto_never_for_a_deferred_call(self):
+        out, _ = self.run_main(sample(ai="no", auto_create_jira_ticket="true", frequency="7"))
+        self.assertEqual((out["send_email"], out["look_used"], out["jira_create"], out["jira_summary"]), (False, "log_only", False, ""))
+
+    def test_auto_never_for_an_error_being_retried(self):
+        out, fake = self.run_main(simple(workato_api_token="t", azure_api_key="k", auto_create_jira_ticket="true"),
+                                  FakeHttp(azure=AZURE_YES))
+        self.assertTrue(out["reprocess_enqueued"])
+        self.assertEqual((out["send_email"], out["jira_create"]), (False, False))
+        self.assertTrue(out["jira_summary"])                                         # worked out, just not created
+
+    def test_the_ai_story_is_used_when_azure_answered(self):
+        answer = dict(AZURE_YES, reprocessable="no", reprocess_reason="Reconnect first.")
+        out, fake = self.run_main(simple(workato_api_token="t", azure_api_key="k", allowed_jira_ticket_creation="true"),
+                                  FakeHttp(azure=answer))
+        self.assertEqual(out["explanation_source"], "ai")
+        self.assertEqual(len(fake.urls("openai.azure.com")), 1)                       # no second AI call for the ticket
+        self.assertTrue(out["jira_summary"].startswith("[PROD] Lead Sync - RealTime: Salesforce sign-in failed for Lead Sync"))
+        self.assertIn("*Salesforce sign-in failed for Lead Sync.*\nLeads did not sync.", out["jira_description"])
+        self.assertIn("From the AI analysis of this alert: check it before acting.", out["jira_description"])
+        self.assertIn("* Token expired", out["jira_description"])
+        self.assertIn("# Reconnect", out["jira_description"])
+        self.assertIn("Salesforce sign-in failed for Lead Sync. Leads did not sync.", out["jira_business_value"])
+
+    def test_priorities_and_their_override(self):
+        for given, want in (("Critical", "Highest (P0)"), ("High", "High (P1)"), ("Medium", "Medium (P2)"), ("Low", "Low (P3)"),
+                            ("", "Medium (P2)")):
+            out, _ = self.run_main(simple(ai="no", priority=given, allowed_jira_ticket_creation="true"))
+            self.assertEqual(out["jira_priority"], want, given)
+        out, _ = self.run_main(simple(ai="no", priority="Critical", allowed_jira_ticket_creation="true",
+                                      config_json=json.dumps({"jira_priorities": {"critical": "High (P1)"}})))
+        self.assertEqual(out["jira_priority"], "High (P1)")
+
+    def test_labels_input(self):
+        out, _ = self.run_main(simple(ai="no", allowed_jira_ticket_creation="true", jira_labels="integration, on call"))
+        self.assertEqual(out["jira_labels"], "integration,on-call,auth")
+
+    def test_wiki_markup_is_escaped_and_emails_masked(self):
+        out, _ = self.run_main(simple(ai="no", allowed_jira_ticket_creation="true", recipe_name="[FIN] Pay | sync",
+                                      error_details="No user for jane.doe@example.com in {org} [x]"))
+        d, b = out["jira_description"], out["jira_business_value"]
+        self.assertNotIn("jane.doe@example.com", d + b + out["jira_summary"] + out["jira_impact"])
+        self.assertIn("•••@example.com", d)
+        self.assertIn("{noformat}\nNo user for •••@example.com in {org} [x]\n{noformat}", d)   # as it is, inside noformat
+        self.assertIn("* *Recipe:* [FIN Pay sync|https://app.workato.com/recipes/70000001]", d)   # a link label cannot hold [ ] |
+        self.assertNotIn("[[FIN]", d)
+        self.assertIn("\\[FIN\\] Pay \\| sync", d)                                  # the recipe name in prose: escaped
+
+    def test_a_failing_draft_never_costs_the_email(self):
+        original = en.jira_draft
+        en.jira_draft = lambda ctx: 1 / 0
+        try:
+            out, _ = self.run_main(sample(ai="no", allowed_jira_ticket_creation="true"))
+        finally:
+            en.jira_draft = original
+        self.assertTrue(out["html"])
+        self.assertEqual((out["jira_button"], out["jira_summary"]), (False, ""))
+        self.assertTrue(any(w.startswith("Jira ticket fields not built: ZeroDivisionError") for w in out["warnings"]))
+        self.assertIsNone(self.facts(out)["jira"])
 
 
 class TestSchemas(unittest.TestCase):

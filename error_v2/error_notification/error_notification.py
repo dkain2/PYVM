@@ -16,8 +16,19 @@ quieter one-column email (below); old is the email of the old recipe. All three 
 the retry and alert_json (the Slack step's input) do not depend on the look.
 
 AI ON / OFF (input `ai`, near the top of the inputs). Blank or on: Azure OpenAI writes the explanation and decides whether a
-re-run would help (it needs azure_api_key). off: no AI at all. Azure is never called, the email has no AI text (the
-built-in playbook explains the error), and with the default retry policy (Azure only) nothing is retried automatically.
+re-run would help (it needs azure_api_key). off: no AI at all. Azure is never called, the email and the Slack alert are still
+written in full from the built-in playbook, and the error's own words decide the retry (RETRY KEYWORDS, below).
+
+RETRY KEYWORDS (user, 2026-12-02; see RETRY_SIGNALS). With AI off, or reprocess_policy = rules, the error text (the message, the
+job's own error from Workato, the error column of the failed records) is matched against a catalogue of about 800 patterns:
+timeouts, rate limits and throttling, concurrency and record or row locks, deadlocks, server errors and 5xx codes, service
+unavailable or maintenance, network and DNS and TLS-handshake failures, busy or starting databases and warehouses, "not ready
+yet", vendor wording (Salesforce, NetSuite, AWS, Google, Azure, OpenAI, Snowflake ...) say "retry"; duplicates, validation, missing
+data, field and mapping errors, bad references, access and authentication, not found, bad requests, recipe logic, code errors,
+too much data, quotas that stay used up and certificate problems say "fix". Temporary only: retried (confidence from the
+strongest hit, one up when two kinds agree, one down when the same error keeps coming back). Both: the fix wins unless the
+temporary hint is stronger. Neither: not retried. The input `retry_keywords` adds the caller's own words (comma separated, any
+capitals): one in the error means retry, with high confidence, whatever else matched. The same guards as for AI apply (see below).
 
     calm   one quiet column, about 640 px: slate text, one blue for actions, one muted red for the error, on very light
            surfaces; no emoji, pills, banners, tiles, charts or hover effects. Top to bottom:
@@ -76,23 +87,40 @@ drops some.
     hero_layout = pills (2.0 called it new): logos, then one row of pills (priority, retry verdict, category, repeats,
     records, time), then the recipe name as the title.
 
+RUN MODES (input `run_mode`, user 2026-12-01). The scheduler recipes call the same error recipe, and this step does their
+whole job; see SCHEDULED RUNS near the end.
+    alert    (blank, the default) one error, everything below. Every recipe that calls the error recipe today gets this.
+    summary  the daily summary ('Email Notification Summary- SCH' and '- Func'): the logged, never-emailed errors, grouped by
+             recipe, one violet summary email per recipient in output `emails` (the recipe sends each), rows marked Notified.
+    repeat   the rerun sweep ('Failure Jobs Repeater - SCH'): reruns the jobs flagged for reprocessing, marks them Reprocessed.
+summary and repeat write no error row, never call Azure, return html empty, and change nothing with dry_run = yes.
+
 FREQUENCY AND ERROR LIMIT. A caller that sets `frequency` (in days) and/or `error_limit` is saying "don't email me
 for every error": the step only LOGS it (Status Created, the two numbers stored in the row) and sends nothing, whatever
-the other switches say. It does not count errors or watch the calendar; the daily 'Email Notification Summary- SCH'
-recipe does, and emails one summary when more than `error_limit` errors have piled up (default 20) or the oldest is
-older than `frequency` days (default 7). Because these are the recipes that fail most, such a call also skips the
+the other switches say. It does not count errors or watch the calendar; run_mode = summary does (called daily by
+'Email Notification Summary- SCH'), and emails one summary when more than `error_limit` errors have piled up (default 20)
+or the oldest is older than `frequency` days (default 7). Because these are the recipes that fail most, such a call also skips the
 lookups and the html only the email needs: html is then empty and look_used is 'log_only' (always_render=yes
-builds them anyway). The reprocess decision and the master job id are still worked out for the logged row.
+builds them anyway). The reprocess decision and the master job id are still worked out for the logged row. Slack gets no
+alert either (user, 2026-12-02: "if frequency and threshold is set, no Slack alert"): alert_json only says the call was deferred,
+so the Slack step skips it (an empty alert_json made it post its bare fallback alert). No Jira ticket or button either.
 
-AZURE DECIDES WHAT IS RETRIED. For every error Azure says whether a re-run would help (a timeout, a rate limit, a network
+AZURE DECIDES WHAT IS RETRIED (unless AI is off: then the keywords above do). For every error Azure says whether a re-run would help (a timeout, a rate limit, a network
 error, a 5xx, a record lock: yes; data, mapping, access or configuration problems, a stop on purpose, an ambiguous
 match: no). Only Azure decides: the caller's `reprocess` input is ignored (callers do not have to pass anything), and if
-Azure gives no answer (no key, AI off, the call failed) the job is NOT retried and the error is emailed. When Azure says
+Azure gives no answer (no key, the call failed) the job is NOT retried and the error is emailed. When Azure says
 yes the step repeats the master job through the Workato API (auto_reprocess, YES by default; set it to no to stop all
 retries and the decision with them). The loop guards: a job is repeated at most max_auto_repeats times (default 1), never
-when the run is itself a retry, and only when Azure is at least reprocess_min_confidence sure (default medium). A retried
+when the run is itself a retry, and only when the decision (Azure's, or the keywords') is at least reprocess_min_confidence sure (default medium). A retried
 error is only logged (Status Reprocessed); an error that is NOT retried is emailed: Azure said no, a guard stopped it, the
 repeat call failed, or the retry itself failed again.
+
+JIRA TICKET (user, 2026-12-02; see "the Jira ticket" near alert_facts). allowed_jira_ticket_creation = yes puts a "Create Jira
+ticket" button on the Slack alert (error_slack.py handles the click; the recipe's Jira step creates the task and the ticket is
+posted in the alert's thread with who asked). auto_create_jira_ticket = yes creates one for every notified error instead, with no
+button: output jira_create is true and the recipe's Jira step after this one creates it. jira_ticket_via_slack = yes shows the
+button as well; = no takes it off Slack only. The fields (jira_summary, jira_description, jira_business_value, jira_impact, jira_priority, jira_labels)
+come from what the alert already knows (the Azure story, else the playbook): no second AI call.
 
 THE STEP WRITES THE ERROR LOG ROW. As soon as the row is known (after the reprocess decision and the master job id, before
 the email is built) the step upserts it into "Error Notification - TBL", keyed on Master Job ID like the old recipe's two
@@ -112,13 +140,17 @@ Run it locally (no Workato needed):
     python3 error_notification.py testdata/sample_input.json --out /tmp/alert.html
     python3 error_notification.py testdata/sample_input.json \
         --history-csv ../data_table_error_notification_tbl.csv --out /tmp/alert.html
+    python3 error_notification.py testdata/sample_input.json --set run_mode=summary --set summary_send_all=yes \
+        --history-csv ../data_table_error_notification_tbl.csv --out /tmp/summary.html     (the first summary email; no writes)
 """
 
 import colorsys
 import concurrent.futures
+import csv
 import difflib
 import hashlib
 import html as htmllib
+import io
 import json
 import math
 import re
@@ -137,7 +169,7 @@ try:
 except ImportError:  # Python < 3.9
     ZoneInfo = None
 
-VERSION = "2.1.0"
+VERSION = "2.2.0"
 
 AZURE_URL = ("https://cour-servicenow-1.openai.azure.com/openai/deployments/"
              "gpt-4o/chat/completions?api-version=2024-10-21")
@@ -199,6 +231,7 @@ SETTINGS = (
     ("workato_api_token", "secret", ""),
     ("azure_api_key", "secret", ""),
     ("ai", "bool", True),
+    ("run_mode", "str", "alert"),               # user, 2026-12-01: alert | summary (daily digest) | repeat (rerun sweep)
     ("look", "str", "new"),
     ("integration_name", "str", ""),
     ("owner", "str", ""),
@@ -255,10 +288,35 @@ SETTINGS = (
     ("log_row", "bool", True),
     ("reprocess_policy", "str", "ai"),
     ("reprocess_min_confidence", "str", "medium"),
+    ("retry_keywords", "str", ""),               # user, 2026-12-02: extra words (comma separated) that make an error worth a re-run, see rules_decision
     ("auto_reprocess", "bool", True),
     ("max_auto_repeats", "int", 1, 0, 10),
     ("email_when_reprocessable", "bool", False),
     ("notify_on_repeat_failure", "bool", True),
+    ("reprocess_via_slack", "bool", True),       # user, 2026-12-01: false = no Reprocess button on the Slack alert (rides in alert_json)
+    ("allowed_jira_ticket_creation", "bool", False),   # user, 2026-12-02: true = a "Create Jira ticket" button on the Slack alert
+    ("auto_create_jira_ticket", "bool", False),        # true = a Jira ticket for every notified error, no button (jira_create)
+    ("jira_ticket_via_slack", "bool", True),           # true = the button too (as allowed does); false = no button in Slack
+    ("jira_labels", "str", "workato-error"),           # the ticket's labels; the kind of error is added
+    ("summary_to", "str", ""),                   # run_mode = summary: one address for the whole summary (blank = each row's Email)
+    ("summary_statuses", "str", "Created, Failed Again"),
+    ("summary_default_frequency", "int", 7, 1, 365),
+    ("summary_default_error_limit", "int", 20, 0, 1000000),
+    ("summary_send_all", "bool", False),
+    ("summary_mark_notified", "bool", True),
+    ("summary_recent_rows", "int", 5, 0, 25),
+    ("summary_show_pending", "bool", True),
+    ("summary_show_systems", "bool", False),     # user, 2026-12-02: the source/object lines under a recipe were noise
+    ("summary_subject_format", "str", ""),
+    ("summary_read_limit", "int", 5000, 200, 20000),
+    ("slack_channel_id", "str", ""),             # alert: stored on the row, so the summary knows where this recipe's errors go
+    ("summary_slack", "bool", True),             # run_mode = summary: build one Slack message + CSV per recipe and channel
+    ("summary_fetch_files", "bool", True),       # ... and copy each run's error file (failed records) into that CSV
+    ("allowed_jira_user_ids", "str", ""),        # alert: extra Slack ids (comma list) who may create a ticket from the summary
+    ("repeat_limit", "int", 10, 1, 100),         # run_mode = repeat
+    ("repeat_max_count", "int", 3, 1, 20),
+    ("repeat_max_age_days", "int", 3, 1, 90),
+    ("dry_run", "bool", False),
     ("max_table_rows", "int", 25, 1, 500),
     ("max_error_chars", "int", 3000, 200, 20000),
     ("max_signals", "int", 6, 0, 12),
@@ -271,6 +329,12 @@ SETTINGS = (
     ("data_tables_base", "str", DATA_TABLES_API),
 )
 CONFIG_ONLY = {"data_tables_base"}
+# run_mode: alert (default: one error, as the error recipe has always been called) | summary | repeat. The scheduler recipes
+# call the same error recipe with summary (daily) or repeat (every 3 hours); see SCHEDULED RUNS below.
+RUN_MODES = ("alert", "summary", "repeat")
+RUN_MODE_ALIASES = {"": "alert", "error": "alert", "notify": "alert", "notification": "alert", "digest": "summary",
+                    "summarise": "summary", "summarize": "summary", "rerun": "repeat", "repeater": "repeat",
+                    "reprocess": "repeat", "retry": "repeat"}
 # look: new (default) | calm | old. "detailed" is another name for new.
 LOOK_ALIASES = {"detailed": "new", "rich": "new"}
 # hero_layout: error (default: the main error is the title) | pills (the 2.0 header: pills, then the recipe name; "new"
@@ -309,6 +373,12 @@ TABLE_ROW_KEYS = (
     ("sharable_link_expires_on", "Sharable Link Expires on"),
 )
 
+# What the daily summary needs to know about the call that logged the row (user, 2026-12-02: one Slack message per recipe, in
+# the recipe's own channel, with a Create Jira ticket button). Written only for a call with a slack_channel_id, and dropped
+# when the table does not have the columns yet, so logging never depends on them.
+ALERT_COLUMNS = (("alert_slack_channel", "Alert Slack Channel"), ("alert_jira", "Alert Jira Allowed"),
+                 ("alert_jira_users", "Alert Jira Users"))
+
 OUTPUT_DEFAULTS = (
     ("ok", False), ("error", ""), ("warnings", []),
     ("action", "notify"), ("send_email", True), ("to_email", ""),
@@ -333,6 +403,11 @@ OUTPUT_DEFAULTS = (
     ("recent_jobs_failed", 0),
     ("signals", []), ("html_bytes", 0), ("elapsed_ms", 0),
     ("alert_json", ""),
+    ("jira_create", False), ("jira_button", False), ("jira_summary", ""), ("jira_description", ""),
+    ("jira_business_value", ""), ("jira_impact", ""), ("jira_priority", ""), ("jira_labels", ""),
+    ("run_mode", "alert"), ("run_note", ""), ("emails", []), ("slack_summaries", []),
+    ("summary_groups", 0), ("summary_due", 0), ("summary_errors", 0), ("rows_marked", 0), ("rows_mark_failed", 0),
+    ("repeat_checked", 0), ("repeat_enqueued", 0), ("repeat_failed", 0), ("repeat_results", []),
 )
 
 # ------------------------------------------------------------------------------ look
@@ -1238,6 +1313,12 @@ def settings(inp):
             if number is None:
                 number = default
             cfg[name] = max(spec[3], min(spec[4], number))
+    mode = cfg["run_mode"].lower()
+    mode = RUN_MODE_ALIASES.get(mode, mode)
+    if mode not in RUN_MODES:
+        warnings.append("run_mode '{}' is not alert, summary or repeat, so alert was used".format(cfg["run_mode"]))
+        mode = "alert"
+    cfg["run_mode"] = mode
     look = cfg["look"].lower()
     look = LOOK_ALIASES.get(look, look)
     if look not in ("calm", "new", "old"):
@@ -2571,32 +2652,425 @@ def explain(ctx, deadline, warnings):
 #      master job id. This step can now really repeat the job (auto_reprocess).
 
 
+# ------------------------------------------------------------ retry keywords (the decision when the AI is off)
+#
+# user, 2026-12-02: "if AI is off, match the error against a comprehensive list of keywords (timeout, concurrency, server ...) and
+# work out whether it needs a re-run; be as deep as possible", and "an input like retry_keywords where I can add extra keywords".
+# Every entry is (key, verdict, weight, label, patterns):
+#   verdict  "retry": the cause is usually temporary and clears up when the same job runs again
+#            "fix":   a re-run would fail the same way (data, mapping, access, configuration, a limit that stays used up)
+#   weight   3 = decisive on its own, 2 = strong, 1 = a hint that only counts together with others
+# The text searched is the error message, the job's own error from the Workato API and the error column of the failed records
+# (see retry_text). All patterns are case-insensitive and bounded (no open-ended nesting), so a long error cannot slow them down.
+# How the hits become a yes or a no is rules_decision below.
+HTTP_WORD = r"(?:status(?:[ _]?code)?|http|code|error|response|returned|received|failed with|got)"
+
+
+def http_code(codes):
+    """A status code that is a status code: after a word like status / HTTP / error, and not the start of a longer number or a count
+    ("Error: 503 records failed")."""
+    return HTTP_WORD + r"\W{0,12}(?:" + codes + r")\b(?![,.]?\d)(?!\s*(?:records?|rows?|items?|jobs?|files?|errors?))"
+
+
+RETRY_SIGNALS = (
+    # ---- timeouts: the other side was slow, so the same call may be fast next time
+    ("timeout", "retry", 3, "timeout", (
+        r"read[ _-]?timed?[ _-]?out", r"connect(?:ion)?[ _-]?timed?[ _-]?out", r"ETIMEDOUT", r"ReadTimeout", r"ConnectTimeout",
+        r"gateway time-?out", r"request time[ds]?[ -]?out", r"operation timed[ -]?out", r"timed[ -]?out (?:while|after|waiting|when)",
+        r"deadline[ _]exceeded", r"QUERY_TIMEOUT", r"SSS_CONNECTION_TIME_OUT", r"statement[ _]time-?out", r"execution expired",
+        r"socket[ _]?time-?out", r"Net::(?:Read|Open|Write)Timeout", r"Timeout::Error", r"TimeoutError", r"TimeoutException",
+        r"timeout (?:error|exceeded|expired|reached|occurred|was reached|has been reached)",
+        r"exceeded (?:the )?(?:maximum )?(?:wait )?(?:time|timeout)\b", r"took too long", r"no activity within",
+        r"(?:did not|didn'?t|failed to|not|never) respond", r"no response (?:from|within|received)", r"not responding",
+        r"REQUEST_RUNNING_TOO_LONG", r"request (?:was )?running too long", r"sql execution canceled", r"query (?:was )?cancel+ed",
+        r"lock wait timeout", r"lock request time out", r"transaction (?:timed out|timeout)", r"session timed out")),
+    ("timeout", "retry", 2, "timeout", (r"time[ds]?[ -]?out", r"timing out", r"too slow", r"taking too long", r"slow response")),
+    # ---- rate limits and throttling: wait, then it goes through
+    ("rate_limit", "retry", 3, "rate limit", (
+        r"too many requests", r"rate[ -]?limit(?:s|ed|ing)?\b", r"ratelimit(?:ed|exceeded)", r"request rate (?:is )?too (?:high|large)",
+        r"throttl(?:e|ed|es|ing)\b", r"ThrottlingException", r"TooManyRequests", r"\bSlowDown\b", r"reduce your request rate",
+        r"ProvisionedThroughputExceeded", r"RequestLimitExceeded", r"RequestThrottled", r"exceeded your limit of",
+        r"requests? per (?:second|minute|hour|three seconds|10 seconds)", r"slow down", r"calls? per (?:second|minute)",
+        r"userRateLimitExceeded", r"rateLimitExceeded", r"Exceeded rate limits", r"Service invoked too many times in a short time",
+        r"\bratelimited\b", r"Rate limit reached", r"retry[- ]after", r"back ?off", r"limit exceeded for (?:the )?(?:last|this) (?:second|minute|hour)",
+        http_code(r"429"), r"\b429\b[ :-]{0,3}too many")),
+    # ---- concurrency and locks: someone else had the record or the slot at that moment
+    ("concurrency", "retry", 3, "concurrency / lock", (
+        r"UNABLE_TO_LOCK_ROW", r"unable to (?:obtain|get|acquire) (?:an )?(?:exclusive )?(?:access|lock)", r"record currently unavailable",
+        r"could not (?:obtain|acquire|get) (?:a |the )?lock", r"concurrent (?:api )?request limit", r"ConcurrentPerOrgLongTxn",
+        r"concurrent (?:requests?|connections?|sessions?|jobs?|executions?|calls?|users?|updates?|modifications?|writes?|access)",
+        r"concurrency (?:limit|conflict|error|exceeded|violation)", r"too many concurrent", r"max(?:imum)? (?:number of )?concurrent",
+        r"ConcurrentModification", r"WS_CONCUR_SESSION_DISALLWD", r"SSS_REQUEST_LIMIT_EXCEEDED", r"optimistic[ -]?lock",
+        r"StaleObjectState", r"stale (?:object|data|record|state)", r"was modified by another", r"updated or deleted by another",
+        r"deadlock", r"ORA-00060", r"ORA-00054", r"could not serialize access", r"SQLSTATE[ =:]*(?:40001|40P01)", r"serializ(?:ation|able) (?:failure|error|conflict)",
+        r"tuple concurrently updated", r"database is locked", r"table is locked", r"lock (?:wait|timeout|timed out|contention|conflict)",
+        r"locked by another", r"(?:being|is being) (?:updated|edited|processed|modified|used) by another", r"resource busy",
+        r"another (?:process|job|session|transaction|user|request|instance) (?:is|has|was|holds|already)")),
+    ("concurrency", "retry", 2, "concurrency / lock", (
+        r"already (?:running|in progress|being processed|processing|executing)", r"in use by", r"currently (?:running|in use|processing|busy)",
+        r"concurren(?:t|cy)", r"lock(?:ed)? (?:on|for|by) ", r"mutex", r"semaphore", r"contention")),
+    # ---- the other system or the network in between is down or busy
+    ("server_error", "retry", 3, "server error / unavailable", (
+        r"internal server error", r"InternalServerError", r"InternalFailure", r"ServiceFailure", r"\bInternalError\b",
+        r"we encountered an internal error", r"server[ _](?:is )?(?:busy|overloaded|unavailable|not available|too busy|down|temporarily)",
+        r"SERVER_UNAVAILABLE", r"service[ _](?:is )?(?:unavailable|temporarily|not available|down|overloaded|busy)", r"SERVICE_UNAVAILABLE",
+        r"ServiceUnavailable", r"temporarily unavailable", r"temporarily (?:down|offline|overloaded|unable|not available)",
+        r"temporary (?:error|failure|problem|issue|outage|glitch|network|server)", r"bad gateway", r"gateway (?:error|timeout|time-out)",
+        r"UNKNOWN_EXCEPTION", r"please include this errorid", r"upstream (?:connect|request|server|error|timeout|service)",
+        r"backend (?:error|unavailable|failed|not available)", r"\bbackendError\b", r"jobBackendError", r"origin (?:error|server|is unreachable)",
+        r"web server (?:is )?(?:down|returned)", r"(?:server|service) (?:encountered|had|returned) (?:an? )?(?:unexpected |internal )?error",
+        r"server had an error while processing your request", r"\binternal_error\b", r"\bfatal_error\b", r"\bservice_unavailable\b",
+        r"\brequest_timeout\b", r"TEMPORARILY_UNAVAILABLE", r"(?:under|scheduled|planned|ongoing|undergoing) maintenance", r"maintenance (?:window|mode)",
+        r"down for maintenance", r"overloaded", r"over capacity", r"at capacity", r"high (?:load|traffic|demand|volume of requests)",
+        r"(?:try|retry) (?:the request |your request |the operation )?again(?: later| in| after|\.|$)", r"please (?:try|retry) (?:again|later)",
+        r"retry (?:later|after|in)\b", r"transient", r"(?:request|call|operation) (?:may|might|can) be retried", r"is retryable", r"retryable",
+        http_code(r"502|503|504|52[0-4]|529|59[89]"),
+        r"\b(?:502|503|504|52[0-4]|529)\b[ :-]{0,3}(?:bad gateway|service|gateway|server|timeout|origin|web server|a timeout|site is overloaded|overloaded)",
+        r"\b5xx\b", r"HTTP/[0-9.]+ 5\d\d")),
+    ("server_error", "retry", 2, "server error / unavailable", (
+        http_code(r"500"), r"\b500\b[ :-]{0,3}internal", r"unexpected error", r"UNEXPECTED_ERROR", r"unknown error",
+        r"an error occurred while processing your request", r"server (?:error|side|failure|fault|exception)", r"internal (?:error|failure|exception)",
+        r"workato (?:internal|platform|server) (?:error|issue)", r"(?:service|server|system|platform|api) (?:issue|outage|incident|degraded|degradation)",
+        r"degraded", r"outage", r"thrift server", r"proxy error", r"load balancer", r"service (?:error|failure)")),
+    ("server_error", "retry", 1, "server wording", (r"\bserver\b", r"\bservice\b", r"\bunexpected\b", r"something went wrong", r"\bglitch\b", r"\bintermittent", r"\bupstream\b", r"\bgateway\b")),
+    ("network", "retry", 3, "network / connection", (
+        r"connection (?:was )?(?:reset|aborted|closed|lost|dropped|terminated|broken)", r"connection reset by peer", r"ECONNRESET", r"ECONNABORTED",
+        r"ENOTFOUND", r"EAI_AGAIN", r"\bEPIPE\b", r"ENETUNREACH", r"EHOSTUNREACH", r"EHOSTDOWN", r"ENETDOWN", r"ECONNREFUSED",
+        r"broken pipe", r"remote end closed connection", r"remote host (?:closed|terminated)", r"(?:server|peer|host) (?:closed|disconnected|hung up|dropped|reset) (?:the )?connection",
+        r"unexpected eof", r"EOFError", r"premature end", r"IncompleteRead", r"ChunkedEncodingError", r"ProtocolError",
+        r"socket (?:hang up|error|closed|exception|is closed)", r"SocketException", r"SocketTimeoutException", r"UnknownHostException",
+        r"NoRouteToHostException", r"ConnectException", r"ConnectionError", r"ConnectionResetError", r"ConnectionRefusedError",
+        r"no route to host", r"network (?:is )?(?:unreachable|error|down|failure|issue|problem|timeout|connectivity)", r"temporary failure in name resolution",
+        r"name or service not known", r"getaddrinfo", r"could not resolve host", r"unable to resolve", r"dns (?:error|failure|lookup|resolution|timeout)",
+        r"failed to (?:connect|establish)", r"unable to (?:connect|reach)", r"could not (?:connect|reach)", r"can'?t connect", r"cannot connect",
+        r"host (?:is )?unreachable", r"connection (?:to .{1,60} )?failed", r"connection refused", r"failed to open tcp", r"httpsconnectionpool",
+        r"ssl: ?.{0,40}eof", r"ssl (?:handshake|syscall)", r"SSL_ERROR_SYSCALL", r"SSLEOFError", r"tls handshake", r"handshake (?:timeout|timed out|failed|failure)",
+        r"transport[- ]level error", r"agent (?:is )?(?:not connected|offline|disconnected|unavailable)", r"on-?prem(?:ise)? (?:agent|connection)",
+        r"SFTP.{0,40}(?:connection|channel) (?:closed|lost|timed out)", r"ssh[_ ]?(?:exception|timeout)", r"connection.{0,20}timed? ?out")),
+    ("network", "retry", 1, "network wording", (r"\bnetwork\b", r"\bsocket\b", r"\bconnection\b", r"\bdns\b", r"\bproxy\b", r"unreachable", r"\bpeer\b")),
+    # ---- databases and warehouses that are busy, starting or failing over
+    ("database_busy", "retry", 3, "database / warehouse busy", (
+        r"too many connections", r"connection pool (?:exhausted|timeout|is full|timed out)", r"pool timeout", r"max_user_connections",
+        r"remaining connection slots", r"too many clients", r"database (?:is )?(?:starting up|unavailable|busy|in recovery|not available)",
+        r"database system is (?:starting up|in recovery|shutting down)", r"server is in recovery", r"fail-?over", r"read-only (?:mode|replica)",
+        r"lost connection to (?:mysql|database|server)", r"mysql server has gone away", r"SQLSTATE\[HY000\] \[2002\]", r"ORA-(?:12541|03113|03135|12170|12514|12537)",
+        r"TNS:", r"login timeout", r"Statement reached its statement or warehouse timeout", r"warehouse .{0,40}(?:suspended|resuming|starting|is not running)",
+        r"(?:snowflake|warehouse|cluster) (?:is )?(?:busy|unavailable|overloaded|queued|starting|pending|terminating|not ready)",
+        r"cluster .{0,60}(?:starting|pending|terminating|not ready|being created)", r"serverless .{0,30}(?:cold|starting)", r"too many (?:open )?(?:files|sessions|cursors)",
+        r"snapshot too old", r"resource (?:limit|pool) (?:reached|exceeded)", r"queue (?:is )?full")),
+    # ---- not ready yet
+    ("not_ready", "retry", 2, "not ready yet", (
+        r"still (?:processing|running|in progress|being processed|pending|queued)", r"not yet (?:ready|available|complete[d]?|finished|processed)", r"\bnot ready\b",
+        r"(?:job|batch|operation|export|report|file|task) (?:is )?(?:still )?(?:queued|in ?progress|processing|pending|running)",
+        r"\bInProgress\b", r"result (?:is )?not (?:yet )?available", r"eventual consistency", r"eventually consistent", r"replication lag",
+        r"try again after", r"check back", r"come back later", r"Batch is not yet complete")),
+    # ---- platform and file hiccups
+    ("platform", "retry", 2, "platform / system hiccup", (
+        r"resource temporarily unavailable", r"\bEAGAIN\b", r"\bEWOULDBLOCK\b", r"\bEBUSY\b", r"text file busy", r"sharing violation",
+        r"file (?:is )?(?:in use|locked|being (?:used|written|modified|processed))", r"being used by another process",
+        r"(?:job|recipe|run) (?:was )?(?:cancel+ed|aborted|interrupted|terminated|killed) (?:by|due to|because of) (?:the )?(?:system|platform|deployment|upgrade|maintenance|restart)",
+        r"worker (?:crash(?:ed)?|died|terminated|restart(?:ed)?)", r"(?:recipe|job) (?:was )?restart(?:ed)?", r"workato (?:is )?(?:experiencing|having)",
+        r"(?:421|450|451|452)\b.{0,40}(?:service|requested|action|closing|try again|insufficient|local error)", r"mailbox (?:busy|temporarily)",
+        r"greylist", r"deferred", r"queued for (?:retry|delivery)")),
+    # ---- the HTTP status codes that mean 'later'
+    ("http_status", "retry", 3, "HTTP status that means try later", (http_code(r"408|423|425|509"),)),
+    # ======================================================= a re-run would fail the same way
+    ("duplicate", "fix", 3, "duplicate record", (
+        r"DUPLICATE_VALUE", r"DUPLICATES_DETECTED", r"duplicate (?:external )?id", r"duplicate value", r"duplicate key", r"duplicate record",
+        r"duplicate entry", r"already exists", r"unique (?:constraint|key|index)", r"violates unique", r"UNIQUE_VIOLATION", r"ORA-00001",
+        r"primary key (?:violation|constraint)", r"ConditionalCheckFailed", r"EntityAlreadyExists", r"BucketAlreadyExists", r"is already (?:taken|in use|used|registered)")),
+    ("validation", "fix", 3, "data validation", (
+        r"FIELD_CUSTOM_VALIDATION_EXCEPTION", r"REQUIRED_FIELD_MISSING", r"STRING_TOO_LONG", r"INVALID_EMAIL_ADDRESS", r"restricted picklist",
+        r"INVALID_OR_NULL_FOR_RESTRICTED_PICKLIST", r"FIELD_INTEGRITY_EXCEPTION", r"INVALID_TYPE_ON_FIELD", r"NUMBER_OUTSIDE_VALID_RANGE",
+        r"invalid (?:date|number|email|format|value|input|type|enum|json|xml|uuid|character|encoding|byte|phone|zip|postal|country|state)",
+        r"not a valid", r"must be (?:a|an|one of|greater|less|between|unique|positive|numeric|at least|at most)", r"validation (?:error|failed|failure|exception|rule)",
+        r"constraint (?:violation|failed)", r"violates (?:not-null|check|foreign key|constraint)", r"foreign key constraint", r"ORA-(?:02291|01400|12899|01722|01843)",
+        r"incorrect (?:string|integer|date|datetime|decimal) value", r"data truncat(?:ed|ion)", r"value too long", r"too long for", r"exceeds (?:the )?(?:maximum )?(?:length|size) of",
+        r"cannot be null", r"null value in column", r"not null constraint", r"data value too large", r"input data too big", r"maximum (?:length|number of characters)",
+        r"incorrect format", r"wrong number of (?:columns|fields)", r"unexpected (?:number of )?(?:columns|fields)", r"column count", r"header (?:mismatch|missing)",
+        r"JSONDecodeError", r"json (?:parse|decode) error", r"Unexpected token", r"Unterminated string", r"malformed (?:json|xml|csv|payload|input|data|record)",
+        r"UnicodeDecodeError", r"codec can'?t (?:decode|encode)", r"not valid json", r"schema (?:mismatch|validation)", r"does not match (?:the )?schema")),
+    ("missing_input", "fix", 3, "missing required value", (
+        r"must be present", r"\bis required\b", r"missing required", r"missing (?:mandatory|field value)", r"mandatory field", r"is mandatory",
+        r"can'?t be (?:blank|empty)", r"cannot be (?:blank|empty)", r"must not be (?:empty|null|blank)", r"please enter value", r"was not provided",
+        r"not provided", r"no value (?:provided|specified|given)", r"required (?:field|property|parameter|attribute|column|value|header)",
+        r"value is missing", r"is missing")),
+    ("field_mapping", "fix", 3, "field / mapping problem", (
+        r"INVALID_FIELD", r"unable to create/update fields", r"no such column", r"not (?:writeable|writable|editable|insertable|updateable|updatable)",
+        r"INVALID_TYPE\b", r"sObject type .{0,60}not supported", r"INVALID_QUERY_FILTER_OPERATOR", r"MALFORMED_QUERY", r"invalid (?:soql|sql|query)",
+        r"INVALID_QUERY_LOCATOR", r"syntax error", r"parse error", r"ORA-(?:00904|00942)", r"invalid (?:column|object) name", r"relation .{0,60} does not exist",
+        r"no such table", r"unknown (?:field|column|property|attribute|parameter)", r"unrecognized (?:field|column|parameter)", r"invalid identifier")),
+    ("invalid_reference", "fix", 3, "invalid reference", (
+        r"INVALID_CROSS_REFERENCE_KEY", r"invalid cross reference", r"INVALID_ID_FIELD", r"ENTITY_IS_DELETED", r"ENTITY_IS_ARCHIVED", r"MALFORMED_ID",
+        r"invalid reference", r"is not a valid (?:salesforce )?id", r"reference (?:key )?(?:not found|invalid)", r"no (?:matching )?parent",
+        r"invalid (?:parent|owner|lookup|record ?type|picklist)", r"INVALID_STATUS", r"CIRCULAR_DEPENDENCY", r"DELETE_FAILED", r"DEPENDENCY_EXISTS",
+        r"CANNOT_UPDATE_CONVERTED_LEAD", r"converted lead", r"ALL_OR_NONE_OPERATION_ROLLED_BACK", r"PROCESSING_HALTED", r"OPERATION_TOO_LARGE")),
+    ("record_state", "fix", 3, "record is locked or closed for a reason", (
+        r"ENTITY_IS_LOCKED", r"this record is locked", r"contact your (?:system )?admin", r"locked (?:for editing|in approval|pending approval)", r"approval process",
+        r"CANNOT_INSERT_UPDATE_ACTIVATE_ENTITY", r"read-only (?:field|record|object)", r"cannot be (?:changed|updated|deleted|modified)", r"(?:is )?not allowed to", r"is not permitted")),
+    ("auth", "fix", 3, "authentication / access", (
+        r"unauthori[sz]ed", r"invalid_grant", r"invalid_client", r"invalid_token", r"access_denied", r"INVALID_SESSION_ID",
+        r"connection is broken", r"please (?:re)?connect", r"re-?authori[sz]e", r"re-?authenticate", r"token (?:has )?(?:expired|been revoked)", r"expired token",
+        r"refresh token", r"authentication (?:failed|failure|error|required)", r"invalid (?:api )?key", r"invalid credentials", r"incorrect (?:username|password)",
+        r"login (?:failed|denied)", r"LOGIN_MUST_USE_SECURITY_TOKEN", r"API_DISABLED_FOR_ORG", r"api (?:is )?not enabled", r"password (?:expired|incorrect|invalid|has expired)",
+        r"account (?:is )?(?:locked|disabled|suspended|inactive|deactivated)", r"user (?:is )?(?:inactive|disabled|deactivated|locked)", r"IP (?:is )?(?:restricted|not allowed|blocked)",
+        r"AccessDenied", r"SignatureDoesNotMatch", r"InvalidAccessKeyId", r"ExpiredToken", r"InvalidClientTokenId", r"UnrecognizedClientException", r"AuthFailure",
+        http_code(r"401"))),
+    ("permission", "fix", 3, "permission denied", (
+        r"forbidden", r"INSUFFICIENT_ACCESS", r"insufficient (?:access|privileges?|permissions?|scope|rights)", r"not authori[sz]ed to", r"permission denied",
+        r"access (?:is )?(?:denied|blocked|restricted)", r"not (?:permitted|entitled|licensed)", r"license (?:expired|invalid|limit)",
+        r"subscription (?:is )?(?:inactive|expired|cancel+ed)", r"TRANSFER_REQUIRES_READ", http_code(r"403"))),
+    ("not_found", "fix", 2, "not found", (
+        r"not found", r"does not exist", r"doesn'?t exist", r"no such (?:file|key|bucket|object|record|entity|resource|user|folder|directory)", r"NoSuchKey", r"NoSuchBucket",
+        r"RESOURCE_NOT_FOUND", r"NOT_FOUND", r"\bENOENT\b", r"FileNotFound", r"unknown (?:record|entity|user|resource)", r"(?:could|can)(?:n'?t| not) find",
+        r"unable to find", r"no records? (?:found|matched|exist)", r"(?:was|been|is) deleted", http_code(r"404|410"))),
+    ("bad_request", "fix", 3, "request rejected", (
+        r"bad request", r"invalid request", r"malformed", r"unprocessable", r"unsupported media type", r"method not allowed", r"not acceptable",
+        http_code(r"400|405|406|411|414|415|422|431"))),
+    ("workato_logic", "fix", 3, "recipe logic or configuration", (
+        r"call a stopped recipe", r"recipe is stopped", r"recipe is not running", r"recipe was stopped", r"callable recipe .{0,60}(?:stopped|not found|deleted)",
+        r"no connection", r"connection .{0,40}(?:not (?:set|selected|configured)|deleted|removed|not found|invalid|disconnected)",
+        r"please (?:select|choose|set|configure) a connection", r"stop job", r"stopped by (?:the )?(?:recipe|user|admin|logic)",
+        r"not configured", r"misconfigured")),
+    ("configuration", "fix", 2, "configuration / unsupported", (
+        r"invalid (?:configuration|setting|config|parameter|argument|option)", r"unsupported", r"not supported",
+        r"no longer (?:supported|available|exists)", r"has been (?:removed|retired|discontinued)", r"deprecated")),
+    ("code_error", "fix", 3, "formula or code error", (
+        r"undefined method", r"NoMethodError", r"for nil\b", r"nil:NilClass", r"TypeError", r"KeyError", r"AttributeError", r"NameError", r"ValueError",
+        r"IndexError", r"ZeroDivisionError", r"ArgumentError", r"SyntaxError", r"IndentationError", r"ModuleNotFoundError", r"ImportError", r"Traceback \(most recent",
+        r"NullPointerException", r"ClassCastException", r"formula (?:error|failed)", r"error calculating input", r"invalid formula",
+        r"undefined (?:local )?variable", r"cannot read propert(?:y|ies) of (?:undefined|null)", r"is not a function", r"is not defined")),
+    ("size_limit", "fix", 2, "too much data for one call", (
+        r"payload too large", r"request entity too large", r"response (?:is )?too large", r"exceed(?:s|ed)? (?:the )?(?:maximum )?(?:size|payload|row|record) (?:limit|of)",
+        r"too (?:big|large) to", r"out of memory", r"OutOfMemory", r"MemoryError", r"memory limit", r"heap space", r"limit of \d+ ?(?:mb|kb|gb)\b",
+        r"System\.LimitException", r"Apex CPU time limit", r"Too many (?:SOQL|DML|query rows)", r"governor limit", http_code(r"413"),
+        r"exceeded the maximum (?:job )?(?:run ?time|duration|execution time)", r"max(?:imum)? (?:job )?execution time", r"job (?:is )?(?:taking|ran) too long")),
+    ("quota_used_up", "fix", 3, "a quota that stays used up", (
+        r"TotalRequests Limit exceeded", r"quota (?:has been )?exceeded", r"exceeded (?:your |the )?(?:daily|monthly|hourly|annual) (?:quota|limit|allowance)",
+        r"daily (?:api )?(?:request )?limit", r"dailyLimitExceeded", r"STORAGE_LIMIT_EXCEEDED", r"storage limit", r"usage limit", r"insufficient (?:quota|credits|funds)",
+        r"credit balance", r"payment required", http_code(r"402"), r"out of (?:credits|quota)")),
+    ("tls_certificate", "fix", 3, "certificate problem", (
+        r"certificate verify failed", r"certificate (?:has )?expired", r"self[- ]signed certificate", r"unable to get local issuer", r"hostname .{0,60}doesn'?t match",
+        r"CERTIFICATE_VERIFY_FAILED", r"certificate (?:is )?(?:not trusted|invalid|revoked)", r"unknown ca", r"unable to verify the first certificate")),
+    ("file_problem", "fix", 2, "file problem", (
+        r"file (?:is )?(?:empty|corrupt|corrupted|damaged|truncated|too large|not a valid)", r"empty file", r"no data (?:in|found in) (?:the )?file",
+        r"invalid (?:file|csv|excel|xlsx|zip|gzip|pdf)", r"bad zip", r"not a zip", r"encrypted file", r"password[- ]protected", r"unsupported (?:file|format|encoding|charset)")),
+    # ---- more of the same, by system: the vendor's own wording for "busy / later" and for "this will never work"
+    ("vendor_busy", "retry", 3, "vendor says busy / try later", (
+        # Salesforce, NetSuite, ServiceNow, Workday, Jira, Slack, Google, AWS, Azure, OpenAI, Databricks, Snowflake, Okta, Zendesk, Stripe
+        r"SERVER_UNAVAILABLE", r"EXCEEDED_ID_LIMIT", r"API_CURRENTLY_DISABLED", r"INVALID_QUERY_LOCATOR", r"query timeout", r"SOQL.{0,30}timed? ?out",
+        r"bulk api.{0,40}(?:busy|queued|not available)", r"org (?:is )?(?:locked|in maintenance|being (?:upgraded|migrated|refreshed))", r"sandbox (?:refresh|is being)",
+        r"SSS_(?:USAGE_LIMIT_EXCEEDED|TIME_LIMIT_EXCEEDED|REQUEST_LIMIT_EXCEEDED)", r"netsuite.{0,40}(?:busy|unavailable|concurrency)", r"UNEXPECTED_ERROR.{0,60}netsuite",
+        r"transaction (?:is )?(?:in progress|pending) (?:on|for)", r"instance (?:is )?(?:hibernating|waking|starting|unavailable)", r"hibernat",
+        r"servicenow.{0,40}(?:unavailable|busy|wake)", r"ACCESS_DENIED.{0,30}(?:rate|throttl)", r"workday.{0,40}(?:unavailable|busy|maintenance)",
+        r"jira.{0,40}(?:unavailable|busy|temporarily)", r"slack.{0,20}(?:ratelimited|service_unavailable|internal_error|fatal_error)", r"message_limit_exceeded",
+        r"googleapi.{0,30}(?:backendError|rateLimitExceeded|userRateLimitExceeded|503|500)", r"Service Unavailable.{0,20}google", r"\bbackend_error\b",
+        r"RequestTimeout", r"RequestTimeTooSkewed", r"ServiceUnavailableException", r"InternalServiceError", r"InternalServerException", r"TooManyRequestsException",
+        r"LimitExceededException", r"ThrottledException", r"RequestLimitExceeded", r"EC2ThrottledException", r"TransactionInProgressException", r"ProvisionedThroughputExceededException",
+        r"ServerBusy", r"The server is busy", r"OperationTimedOut", r"ServerTimeout", r"InternalError", r"GatewayTimeout", r"BadGateway",
+        r"azure.{0,40}(?:throttl|busy|unavailable|overloaded)", r"The model is overloaded", r"model (?:is )?(?:currently )?overloaded", r"engine is currently overloaded",
+        r"Rate limit reached for", r"You exceeded your current quota.{0,40}(?:rate|minute)", r"server_error", r"service_unavailable_error", r"overloaded_error",
+        r"databricks.{0,40}(?:TEMPORARILY_UNAVAILABLE|cluster|warehouse).{0,30}(?:starting|pending|unavailable)", r"REQUEST_LIMIT_EXCEEDED.{0,40}concurrent",
+        r"snowflake.{0,40}(?:warehouse|queue|busy|unavailable)", r"okta.{0,30}(?:rate|429|too many)", r"zendesk.{0,30}(?:rate|429|too many|unavailable)",
+        r"stripe.{0,30}(?:rate_limit|lock_timeout|api_connection_error)", r"lock_timeout", r"api_connection_error", r"idempotency.{0,40}(?:in progress|still)",
+        r"hubspot.{0,30}(?:TOO_MANY|RATE_LIMIT|429)", r"RATE_LIMIT", r"TOO_MANY_REQUESTS", r"EXCEEDED_RATE_LIMIT", r"QUOTA_EXCEEDED.{0,40}(?:per|rate)",
+        r"temporarily blocked", r"temporarily (?:throttled|rejected|disabled|locked)", r"try after (?:some|a few) (?:time|minutes|seconds)", r"wait (?:a )?(?:few|some|\d+) (?:seconds|minutes)",
+        r"please wait", r"in a moment", r"later (?:time|date)", r"next (?:window|slot)", r"come back (?:in|after)", r"cooldown", r"cool[- ]?down")),
+    ("transient_runtime", "retry", 3, "temporary runtime / infrastructure error", (
+        r"java\.net\.(?:SocketTimeout|ConnectException|SocketException|UnknownHost|NoRouteToHost)", r"java\.io\.IOException: (?:Broken pipe|Connection reset|Stream closed)",
+        r"javax\.net\.ssl\.SSLHandshakeException: (?:Remote host|Connection)", r"org\.apache\.http\.(?:NoHttpResponse|conn\.ConnectTimeout)", r"NoHttpResponseException",
+        r"requests\.exceptions\.(?:ConnectionError|Timeout|ReadTimeout|ConnectTimeout|ChunkedEncodingError)", r"urllib3\.exceptions\.(?:ReadTimeoutError|ProtocolError|MaxRetryError|NewConnectionError)",
+        r"MaxRetryError", r"NewConnectionError", r"RemoteDisconnected", r"BrokenPipeError", r"ConnectionAbortedError", r"asyncio\.TimeoutError", r"socket\.(?:timeout|gaierror|herror)",
+        r"Errno (?:104|110|111|113|32|11)\b", r"\[Errno (?:-2|-3)\]", r"Net::HTTPServiceUnavailable", r"Net::HTTPGatewayTimeOut", r"Net::HTTPBadGateway", r"Faraday::(?:ConnectionFailed|TimeoutError)",
+        r"OpenSSL::SSL::SSLError.{0,40}(?:eof|reset|timeout)", r"Errno::(?:ECONNRESET|ETIMEDOUT|ECONNREFUSED|EPIPE|EHOSTUNREACH)", r"EOFError", r"Timeout::ExitException",
+        r"Connection pool", r"PG::(?:ConnectionBad|TRSerializationFailure|TRDeadlockDetected|AdminShutdown)", r"Mysql2::Error::(?:ConnectionError|TimeoutError)", r"ActiveRecord::(?:Deadlocked|LockWaitTimeout|ConnectionTimeoutError)",
+        r"SQLTimeoutException", r"SQLTransientException", r"SQLTransientConnectionException", r"CommunicationsException", r"RecoverableException", r"TransientException", r"TransientFailure",
+        r"CannotAcquireLockException", r"LockAcquisitionException", r"PessimisticLockException", r"OptimisticLockException", r"InterruptedException", r"CancellationException.{0,30}timeout",
+        r"\bUNAVAILABLE\b", r"\bABORTED\b.{0,30}(?:retry|transaction|conflict)", r"RESOURCE_EXHAUSTED.{0,40}(?:rate|quota per|retry)", r"grpc.{0,30}(?:UNAVAILABLE|DEADLINE)",
+        r"status\W{0,3}(?:UNAVAILABLE|DEADLINE_EXCEEDED|ABORTED)", r"stream (?:was )?(?:reset|closed) (?:by|unexpectedly)", r"RST_STREAM", r"GOAWAY", r"http2.{0,30}(?:reset|error|goaway)",
+        r"no healthy upstream", r"upstream connect error", r"disconnect/reset before headers", r"connection termination", r"delayed connect error", r"context deadline exceeded",
+        r"i/o timeout", r"dial tcp.{0,60}(?:timeout|refused|reset)", r"EOF$", r"unexpected end of (?:stream|file|json input)", r"truncated (?:response|body|stream)", r"incomplete (?:response|read|body)")),
+    ("permanent_vendor", "fix", 3, "vendor says this will not work", (
+        r"INVALID_SESSION_ID.{0,40}(?:expired|invalid)", r"INVALID_AUTH_HEADER", r"INVALID_LOGIN", r"LOGIN_ERROR", r"INACTIVE_OWNER_OR_USER", r"INACTIVE_PORTAL", r"INVALID_OPERATION",
+        r"INVALID_EMAIL", r"INVALID_BATCH_OPERATION", r"INVALID_LICENSE", r"INVALID_ACCESS_LEVEL", r"INVALID_FIELD_WHEN_USING_TEMPLATE", r"INVALID_ASSIGNMENT_RULE", r"INVALID_PARTNER_NETWORK_STATUS",
+        r"CANNOT_DISABLE_LAST_ADMIN", r"CANNOT_INSERT_UPDATE_ACTIVATE", r"UNSUPPORTED_APEX_TRIGGER_OPERATION", r"SELF_REFERENCE_FROM_TRIGGER", r"TRIGGER_BAD_REQUEST", r"FIELD_FILTER_VALIDATION_EXCEPTION",
+        r"CUSTOM_ENTITY_OR_FIELD_LIMIT", r"MAX_ENTITY_LIMIT", r"TOO_MANY_ENUM_VALUE", r"INSUFFICIENT_ACCESS_ON_CROSS_REFERENCE_ENTITY", r"UNAUTHORIZED_CLIENT", r"INVALID_CLIENT_ID",
+        r"INVALID_SEARCH", r"INVALID_SORT_OPTION", r"INVALID_SUBSCRIPTION", r"INVALID_TYPE_FOR_OPERATION", r"NOT_FOUND\b", r"NO_SUCH_RECORD", r"REQUIRED_FIELD", r"INVALID_ARGUMENT", r"FAILED_PRECONDITION",
+        r"ValidationException", r"InvalidParameterException", r"InvalidParameterValue", r"InvalidRequestException", r"MissingParameter", r"MissingRequiredParameter", r"NoSuchEntity", r"ResourceNotFoundException",
+        r"AccessDeniedException", r"UnauthorizedOperation", r"InvalidClientTokenId", r"NotAuthorizedException", r"UserNotFoundException", r"EntityNotFound", r"ConflictException.{0,30}(?:already|exists)",
+        r"invalid_request_error", r"invalid_api_key", r"insufficient_quota", r"context_length_exceeded", r"content_filter", r"ResponsibleAIPolicyViolation", r"maximum context length", r"unsupported_country",
+        r"InvalidCharacterError", r"InvalidDataException", r"IllegalArgumentException", r"IllegalStateException", r"NumberFormatException", r"ParseException", r"JsonParseException", r"JsonMappingException",
+        r"UnrecognizedPropertyException", r"MismatchedInputException", r"SAXParseException", r"XMLSyntaxError", r"ParserError", r"CsvException", r"ArrayIndexOutOfBounds", r"IndexOutOfBounds",
+        r"AssertionError", r"NotImplementedError", r"RecursionError", r"stack ?overflow", r"UnboundLocalError", r"LookupError", r"OverflowError", r"UnicodeEncodeError", r"binascii\.Error", r"InvalidToken",
+        r"Invalid (?:URL|URI|host|port|scheme|path|header|signature|timestamp|nonce|checksum|MD5|ETag|cron|regex|pattern|expression|credentials format)", r"URL (?:is )?(?:malformed|invalid)", r"No host specified",
+        r"MissingSchema", r"InvalidSchema", r"No connection adapters", r"unknown url type", r"checksum (?:mismatch|failed|error)", r"signature (?:mismatch|invalid|verification failed)",
+        r"hash (?:mismatch|does not match)", r"ETag mismatch", r"version (?:mismatch|conflict).{0,30}(?:schema|api)", r"API version .{0,30}(?:not supported|retired|deprecated)",
+        r"(?:field|column|property|attribute) .{0,60}(?:does not exist|doesn'?t exist|not found|is unknown)", r"table .{0,60}(?:does not exist|doesn'?t exist|not found)",
+        r"(?:index|key|constraint) .{0,60}(?:does not exist|already exists)", r"invalid (?:state|status) transition", r"illegal (?:state|operation|argument)",
+        r"cannot (?:be|find|create|update|delete|insert|access|open|read|write|parse|convert|cast|decode|serialize|deserialize|evaluate|resolve|determine|process)\b.{0,40}(?:because|as|since|invalid|unknown)",
+        r"failed to (?:parse|convert|cast|decode|deserialize|serialize|validate|evaluate|resolve)", r"could not (?:parse|convert|cast|decode|deserialize|validate|evaluate)", r"unable to (?:parse|convert|cast|decode|deserialize|validate|evaluate|map)")),
+)
+PERSISTENT_AFTER = 5            # the same kind of error this many times in 7 days (this one counts): not a blip, so a re-run is trusted less
+RETRY_EVIDENCE_ROWS = 40        # distinct error texts from the failed records that are searched
+RETRY_EVIDENCE_CHARS = 6000
+RETRY_LEVEL = {1: "low", 2: "medium", 3: "high"}
+
+
+def retry_signals():
+    """RETRY_SIGNALS compiled once: [(key, verdict, weight, label, [regex])]."""
+    cached = getattr(retry_signals, "cache", None)
+    if cached is None:
+        cached = []
+        for key, verdict, weight, label, patterns in RETRY_SIGNALS:
+            regs = []
+            for pattern in patterns:
+                try:
+                    regs.append(re.compile(pattern, re.I))
+                except re.error:
+                    continue
+            cached.append((key, verdict, weight, label, regs))
+        retry_signals.cache = cached
+    return cached
+
+
+def parse_keywords(value):
+    """The extra words of retry_keywords: text split at commas, semicolons and line breaks, or a list; blanks and repeats dropped."""
+    items = value if isinstance(value, (list, tuple)) else re.split(r"[,;\n]+", text_of(value))
+    seen, out = set(), []
+    for item in items:
+        word = re.sub(r"\s+", " ", text_of(item)).strip()
+        if len(word) > 2 and word[0] == word[-1] and word[0] in "\"'":          # "quoted" as a whole: the quotes are not part of the word
+            word = word[1:-1].strip()
+        if word and word.lower() not in seen:
+            seen.add(word.lower())
+            out.append(word)
+    return out
+
+
+def retry_text(ctx):
+    """What is searched for retry keywords: the error message, the job's own error (Workato API), and the distinct error texts
+    of the failed records. Tags are removed (plain), capped."""
+    parts = [plain(ctx.error_raw)]
+    job = ctx.job_info or {}
+    parts += [plain(job.get(k)) for k in ("error", "error_type", "error_message")]
+    err_col = ctx.rec.get("err_col") if isinstance(ctx.rec, dict) else None
+    if err_col and ctx.rows:
+        seen = set()
+        for row in ctx.rows:
+            text = text_of(row[err_col]["value"]).strip()
+            key = fingerprint_text(text)
+            if text and key not in seen:
+                seen.add(key)
+                parts.append(plain(text))
+                if len(seen) >= RETRY_EVIDENCE_ROWS:
+                    break
+    return clip("\n".join(p for p in parts if p), RETRY_EVIDENCE_CHARS)
+
+
+def keyword_hits(text, extra_words=()):
+    """[{key, verdict, weight, label, hit}] for every signal that matches `text` (one per key and verdict, its strongest), and the
+    list of the caller's own words that matched."""
+    found = {}
+    for key, verdict, weight, label, regs in retry_signals():
+        for reg in regs:
+            match = reg.search(text)
+            if match:
+                current = found.get((key, verdict))
+                if current is None or weight > current["weight"]:
+                    found[(key, verdict)] = {"key": key, "verdict": verdict, "weight": weight, "label": label,
+                                             "hit": clip(re.sub(r"\s+", " ", match.group(0)).strip(), 40)}
+                break
+    own = [w for w in extra_words if re.search(r"\s*".join(re.escape(p) for p in w.split(" ")), text, re.I)]
+    return list(found.values()), own
+
+
+def said(hits, limit=3):
+    """'timeout ("read timed out"), rate limit ("429 too many")': the strongest hits first. A weight-1 hint (a bare word such as
+    "server") is only named when nothing stronger matched."""
+    strong = [h for h in hits if h["weight"] >= 2]
+    ordered = sorted(strong or hits, key=lambda h: (-h["weight"], h["label"]))
+    return ", ".join('{} ("{}")'.format(h["label"], h["hit"]) for h in ordered[:limit])
+
+
 def rules_decision(ctx):
-    label, _ = category_info(ctx.category, ctx.rules)
-    if ctx.category in TRANSIENT:
-        reason = "{} errors are usually temporary, so running the same job again is likely to work.".format(label)
-        return {"reprocessable": True, "source": "rules", "reason": reason, "confidence": "medium"}
-    if ctx.category == "unknown":
-        reason = "The error didn't match a known temporary cause, so it isn't retried automatically."
-    else:
-        reason = "{} errors need a fix (data, mapping, access or configuration) before a re-run can work.".format(label)
-    return {"reprocessable": False, "source": "rules", "reason": reason, "confidence": "medium"}
+    """Would a re-run help, from the error's own words (no AI). The text is matched against RETRY_SIGNALS and the caller's
+    retry_keywords:
+      - a word from retry_keywords: retry, high confidence, whatever else matched (the caller knows their systems)
+      - temporary-looking hits only: retry; confidence = the strongest hit (3 high, 2 medium, 1 low), one level up when two
+        different kinds agree, one level down when the same kind of error keeps coming back (PERSISTENT_AFTER in 7 days)
+      - 'a re-run will fail the same way' hits only: no
+      - both: no when the fix is decisive (weight 3) or at least as strong as the retry hint (fixing first, then re-running);
+        otherwise retry with one level less confidence
+      - nothing matched: no ("not a known temporary cause")
+    Returns the decision dict (reprocessable, source = rules, reason, confidence) plus `matched`: what it matched on."""
+    cfg = ctx.cfg
+    text = retry_text(ctx)
+    hits, own = keyword_hits(text, parse_keywords(cfg.get("retry_keywords")))
+    # The error rules (ctx.category, which also knows the caller's own category_rules) back the keywords up: only when the words found
+    # nothing of that kind, so the same cause is not counted twice.
+    category = getattr(ctx, "category", "unknown")
+    label, _ = category_info(category, ctx.rules)
+    if category in TRANSIENT and not any(h["verdict"] == "retry" for h in hits):
+        hits.append({"key": category, "verdict": "retry", "weight": 2, "label": label.lower(), "hit": "error type"})
+    elif category == STOP_JOB[0] or (category not in TRANSIENT and category not in ("unknown", "partial_batch")
+                                      and not any(h["verdict"] == "fix" for h in hits)):
+        hits.append({"key": category, "verdict": "fix", "weight": 3 if category == STOP_JOB[0] else 2, "label": label.lower(),
+                     "hit": "error type"})
+    retry = [h for h in hits if h["verdict"] == "retry"]
+    fix = [h for h in hits if h["verdict"] == "fix"]
+    top_retry, top_fix = max((h["weight"] for h in retry), default=0), max((h["weight"] for h in fix), default=0)
+    out = {"source": "rules", "matched": [h["label"] + ": " + h["hit"] for h in sorted(hits, key=lambda h: -h["weight"])][:6] + ["your keyword: " + w for w in own]}
+    if own:
+        out.update({"reprocessable": True, "confidence": "high",
+                    "reason": "The error contains your retry keyword ({}), so a re-run is expected to work.".format(", ".join('"{}"'.format(w) for w in own[:3]))})
+        return out
+    if not hits:
+        out.update({"reprocessable": False, "confidence": "medium",
+                    "reason": "The error didn't match a known temporary cause (timeout, rate limit, lock or concurrency, server or network error), so it isn't retried automatically."})
+        return out
+    if fix and (top_fix >= 3 or top_fix >= top_retry):
+        soft = [h for h in retry if h["weight"] >= 2]
+        mixed = " It also mentions {}, but that would not outweigh it.".format(said(soft, 2)) if soft else ""
+        out.update({"reprocessable": False, "confidence": "medium",
+                    "reason": "The error points to {}: a re-run would fail the same way until that is fixed.{}".format(said(fix), mixed)})
+        return out
+    if not retry:
+        out.update({"reprocessable": False, "confidence": "medium",
+                    "reason": "The error points to {}: that needs a fix before a re-run can work.".format(said(fix))})
+        return out
+    level = top_retry
+    if len({h["key"] for h in retry}) >= 2:
+        level += 1
+    notes = ""
+    if fix:
+        level -= 1
+        notes = " It also mentions {}, which counts against it.".format(said(fix, 2))
+    if top_retry == 1:
+        notes += " Only general wording matched, not a specific error code."
+    h = getattr(ctx, "history", None)
+    if h and (h.get("week_total") or 0) >= PERSISTENT_AFTER:
+        level -= 1
+        notes += " It has happened {} times in 7 days, so it may not be a one-off.".format(h["week_total"])
+    level = max(1, min(3, level))
+    out.update({"reprocessable": True, "confidence": RETRY_LEVEL[level],
+                "reason": "The error points to {}: these are usually temporary, so running the same job again is likely to work.{}".format(said(retry), notes)})
+    return out
 
 
 NO_DECISION = ("", "off", "none")          # decision sources that are not an answer to "would a re-run help?"
 
 
 def decide_reprocess(ctx, warnings):
-    """Would a re-run help? Only Azure says. auto_reprocess off: nothing is retried and nobody is asked. On: Azure's
-    answer (reprocessable yes or no, with its confidence) is the answer; no answer (no key, AI off, the call failed, an
-    answer that is neither yes nor no) means No, so the error is emailed. reprocess_policy rules / both are advanced
-    alternatives: the rules alone, or Azure and the rules must agree."""
+    """Would a re-run help? Azure says, unless AI is off. auto_reprocess off: nothing is retried and nobody is asked. On: Azure's
+    answer (reprocessable yes or no, with its confidence) is the answer; no answer (no key, the call failed, an answer that is
+    neither yes nor no) means No, so the error is emailed. AI off (user, 2026-12-02) or reprocess_policy = rules: the error's
+    own words decide (rules_decision, with the caller's retry_keywords). reprocess_policy = both: Azure and the rules must agree."""
     cfg = ctx.cfg
     if not cfg["auto_reprocess"]:
         return {"reprocessable": False, "source": "off", "reason": "", "confidence": ""}
     rules = rules_decision(ctx)
     policy = cfg["reprocess_policy"].lower()
-    if policy == "rules":
+    if policy == "rules" or not cfg["ai"]:         # AI off (user, 2026-12-02): the error's own words decide, see rules_decision
         return rules
     ai = ctx.story.get("reprocess") if ctx.story.get("source") == "ai" else None
     if ai is None:
@@ -2644,9 +3118,9 @@ def repeat_blocker(ctx):
         return "auto_reprocess is off"
     if not d["reprocessable"]:
         return "not reprocessable"
-    if d["source"] in ("ai", "ai+rules") and CONFIDENCE.get(d["confidence"], 0) < \
+    if d["source"] in ("ai", "ai+rules", "rules") and CONFIDENCE.get(d["confidence"], 0) < \
             CONFIDENCE.get(cfg["reprocess_min_confidence"].lower(), 2):
-        return "AI confidence ({}) is below reprocess_min_confidence".format(d["confidence"] or "none")
+        return "{} confidence ({}) is below reprocess_min_confidence".format("AI" if d["source"] != "rules" else "Keyword", d["confidence"] or "none")
     if ctx.is_repeated or ctx.child_job_id or (ctx.job_info and ctx.job_info["is_repeat"]):
         return "this run is already a repeat, so it isn't repeated again"
     if cfg["max_auto_repeats"] < 1:
@@ -2826,22 +3300,66 @@ def find_record(cfg, master, deadline):
     return records[0] if records else None
 
 
+def jira_user_list(raw, channel):
+    """allowed_jira_user_ids as 'U1,U2'. A comma list; the earlier JSON {channel: ids} form still gives this channel's ids."""
+    text = text_of(raw).strip()
+    try:
+        data = json.loads(text) if text.startswith("{") else None
+    except ValueError:
+        data = None
+    if isinstance(data, dict):
+        wanted = ("*", "ALL", text_of(channel).upper())
+        text = ",".join(",".join(map(text_of, v)) if isinstance(v, list) else text_of(v)
+                        for k, v in data.items() if text_of(k).strip().upper() in wanted)
+    return ",".join(dict.fromkeys(u for u in re.split(r"[\s,;]+", text.upper()) if u))
+
+
+def alert_columns(ctx):
+    """{column: value} of the Slack channel and Jira switch of this call, or {} when it has no channel."""
+    cfg = ctx.cfg
+    channel = cfg["slack_channel_id"]
+    if not channel:
+        return {}
+    allowed, via_slack = given_switch(ctx, "allowed_jira_ticket_creation"), given_switch(ctx, "jira_ticket_via_slack")
+    jira = allowed is not False and via_slack is not False and bool(
+        allowed is True or via_slack is True or cfg["auto_create_jira_ticket"])
+    values = {"alert_slack_channel": channel, "alert_jira": "yes" if jira else "no",
+              "alert_jira_users": jira_user_list(cfg["allowed_jira_user_ids"], channel)}
+    return {table_column(cfg, key, default): values[key] for key, default in ALERT_COLUMNS}
+
+
 def log_row(ctx, deadline):
     """Upsert the error log row into the data table, the way the old recipe's two upserts did (key: Master Job ID).
     -> {"action": "inserted" | "updated", "record_id": str, "note": str}. Raises FetchError when the table refuses."""
     cfg, row = ctx.cfg, ctx.table_row
-    document = {"document": row_document(cfg, row)}
+    plain_document = {"document": row_document(cfg, row)}
+    extra = alert_columns(ctx)
+    document = {"document": dict(plain_document["document"], **extra)}
     master = text_of(row.get("master_job_id")).strip()
     found = find_record(cfg, master, deadline) if master else None
     note = ""
     if found and found[0]:
-        body = table_call(cfg, "PUT", "records/" + urllib_parse.quote(found[0], safe=""), document, deadline)
-        action, rid = "updated", found[0]
+        method, path, action, rid = "PUT", "records/" + urllib_parse.quote(found[0], safe=""), "updated", found[0]
     else:
         if found:
             note = "the row for this master job was found without a record id, so a new row was added"
-        body = table_call(cfg, "POST", "records", document, deadline)
-        action, rid = "inserted", ""
+        method, path, action, rid = "POST", "records", "inserted", ""
+    try:
+        body = table_call(cfg, method, path, document, deadline)
+    except FetchError as exc:
+        if not (extra and re.search(r" 4(00|22): ", str(exc))):           # refused: nothing was written, so this is safe
+            raise
+        users = table_column(cfg, "alert_jira_users", "Alert Jira Users")
+        try:                                          # a table that has the first two columns but not the newest one
+            body = table_call(cfg, method, path, {"document": {k: v for k, v in document["document"].items() if k != users}},
+                              deadline)
+            note = "the error log has no {} column yet: the row was logged without it".format(users)
+        except FetchError as again:
+            if not re.search(r" 4(00|22): ", str(again)):
+                raise
+            body = table_call(cfg, method, path, plain_document, deadline)
+            note = "the error log has no {} columns yet: the row was logged without them, so the summary cannot post to Slack".format(
+                " / ".join(extra))
     saved = decode_records(body)
     return {"action": action, "record_id": (saved[0][0] if saved else "") or rid, "note": note}
 
@@ -5313,6 +5831,998 @@ def build_text(ctx):
     return "\n".join(lines)
 
 
+# ---------------------------------------------------------- scheduled runs: summary and repeat
+#
+# The two scheduler recipes call the error recipe with run_mode, and this step does their whole job (user, 2026-12-01):
+#
+#   summary  'Email Notification Summary- SCH' (daily). Replaces the SCH's grouping and 'Email Notification Summary - Func'.
+#            Reads the error log rows that were logged but never emailed (Status Created, or Failed Again on a deferred call),
+#            groups them like the old SCH (recipient + recipe + frequency + error limit + systems + objects; a blank frequency
+#            counts as 7 days and a blank limit as 20), and a group is due when it has MORE than its error limit or its
+#            oldest row is older than its frequency in days. Every due group of one recipient goes into ONE summary email
+#            (output `emails`, one item per recipient; the recipe sends each). The rows it covers are set to Notified.
+#   repeat   'Failure Jobs Repeater - SCH' (every 3 hours). Reruns the jobs of rows with Reprocess_Flag true, a Reprocess
+#            Count below repeat_max_count (3) and a Status that is not Reprocessed / Notified, logged in the last
+#            repeat_max_age_days (3: an old flag must not rerun a job from months ago), at most repeat_limit (10) per run,
+#            through POST /api/recipes/:id/repeat_jobs. A rerun row becomes Reprocessed with its count + 1; a refused rerun
+#            only adds 1 to its count, so it is tried at most repeat_max_count times and then left to the summary.
+#
+# Neither mode writes a new error row or calls Azure. dry_run = yes builds everything and changes nothing (no row is marked,
+# no job is rerun). In both modes html stays empty, so the recipe's own "if html, send" step sends nothing.
+
+TABLE_COLUMN_NAMES = dict(TABLE_ROW_KEYS + ALERT_COLUMNS)
+REPEAT_OK = ("enqueued", "queued", "success", "succeeded", "ok", "repeated")
+SUMMARY_SUBJECT = "{env} | Error summary · {errors} in {recipes}"
+SUMMARY_WIDTH = 760
+SUMMARY_SPARK_DAYS = 14
+
+# The summary's own colours: violet and indigo on a lilac page, so it is never mistaken for an error alert (blue and grey,
+# or the severity colours). Amber marks a recipe that went over its error limit.
+S_PAGE, S_CARD, S_INK, S_TEXT, S_MUTED = "#F3F0FB", "#FFFFFF", "#1E1B4B", "#3F3D56", "#6B7280"
+S_DEEP, S_PRIMARY, S_ACCENT, S_SOFT, S_LINE = "#3B0764", "#6D28D9", "#8B5CF6", "#F5F3FF", "#DDD6FE"
+S_HEAD_TEXT, S_HEAD_SUB = "#FFFFFF", "#E9D5FF"
+S_AMBER, S_AMBER_SOFT, S_AMBER_LINE = "#B45309", "#FFFBEB", "#FDE68A"
+S_ROW_LINE = "#EEEAF7"
+SUMMARY_CSS = """
+body{margin:0;padding:0;-webkit-text-size-adjust:100%;-ms-text-size-adjust:100%}
+table{border-collapse:collapse;mso-table-lspace:0;mso-table-rspace:0}
+img{border:0;outline:none;text-decoration:none}
+a{color:#6D28D9}
+@media only screen and (max-width:640px){
+ .spx{padding-left:16px!important;padding-right:16px!important}
+ .souter{padding:10px 4px!important}
+ .sstack{display:block!important;width:100%!important;box-sizing:border-box}
+ .stitle{font-size:22px!important}
+ .shide{display:none!important}
+}
+"""
+
+
+def col(cfg, key):
+    """The error log column for a TABLE_ROW_KEYS key (config_json "table_columns" can rename it)."""
+    return table_column(cfg, key, TABLE_COLUMN_NAMES[key])
+
+
+def table_records(body):
+    """[(record_id, fields)] from a query answer: the real API's arrays (decode_records) or a list of objects."""
+    data = body.get("data") if isinstance(body, dict) else None
+    if isinstance(data, list) and data and all(isinstance(d, dict) for d in data):
+        out = []
+        for item in data:
+            doc = item.get("document")
+            if isinstance(doc, list):
+                doc = {d.get("field_name"): d.get("value") for d in doc if isinstance(d, dict)}
+            if not isinstance(doc, dict):
+                doc = {k: v for k, v in item.items() if not text_of(k).startswith("$")}
+            out.append((text_of(first(item, "$record_id", "record_id", "id")).strip(), doc))
+        return out
+    return decode_records(body)
+
+
+def query_records(cfg, where, deadline, max_rows, newest_first=True):
+    """Every error log record that matches `where`, 200 a page. -> (records, cut): cut is True when max_rows stopped the
+    reading before the end. If the API refuses the `order` the rows are read without it."""
+    base = [col(cfg, key) for key, _ in TABLE_ROW_KEYS]
+    columns = base + [col(cfg, key) for key, _ in ALERT_COLUMNS]
+    wanted_order = {"by": "$created_at", "direction": "desc" if newest_first else "asc"}
+    # what to give up, in turn, when the API refuses the first page: the order, then the Slack columns (not added yet)
+    older = columns[:-1]                                       # without the newest Slack column
+    retries = [(columns, None), (older, wanted_order), (older, None), (base, wanted_order), (base, None)]
+    order = wanted_order
+    out, token = [], None
+    while True:
+        payload = {"select": columns, "where": where, "limit": 200}
+        if order:
+            payload["order"] = order
+        if token:
+            payload["continuation_token"] = token
+        try:
+            body = table_call(cfg, "POST", "query", payload, deadline)
+        except FetchError as exc:
+            if retries and not token and re.search(r" 4(00|22): ", str(exc)):
+                columns, order = retries.pop(0)
+                continue
+            raise
+        out.extend(table_records(body))
+        token = body.get("continuation_token") if isinstance(body, dict) else None
+        if not token or len(out) >= max_rows:
+            return out[:max_rows], bool(token)
+
+
+def read_log(cfg, where, deadline, max_rows, newest_first=True):
+    """The error log rows for a scheduled run. history_rows_json (or --history-csv locally) stands in for the table: then
+    the rows are filtered here and nothing is written (writes_off)."""
+    given = cfg["history_rows_json"]
+    if given:
+        rows = load_rows_json(given)
+        if rows is None:
+            raise FetchError("history_rows_json is not a JSON list of rows")
+        return [(text_of(first(r, "$record_id", "record_id", "id") or "").strip(), r) for r in rows], False
+    return query_records(cfg, where, deadline, max_rows, newest_first)
+
+
+def writes_off(cfg):
+    """dry_run, or a run on given rows (a test): nothing is marked and no job is rerun."""
+    return bool(cfg["dry_run"] or cfg["history_rows_json"])
+
+
+def log_record(cfg, rid, doc, tz):
+    """One error log record in the shape the summary and the repeat read."""
+    def get(key):
+        return doc.get(col(cfg, key))
+    ts = parse_dt(get("error_timestamp"), tz)
+    day = parse_date(get("date")) or (ts.date() if ts else None)
+    return {"record_id": rid, "date": day, "ts": ts, "status": text_of(get("status")).strip(),
+            "recipe_name": text_of(get("recipe_name")).strip() or "Unnamed recipe",
+            "recipe_id": re.sub(r"\D", "", text_of(get("recipe_id"))), "message": text_of(get("error_message")),
+            "frequency": to_int(get("frequency")), "error_limit": to_int(get("error_limit")),
+            "email": text_of(get("email")).strip(), "source": text_of(get("source_system")).strip(),
+            "target": text_of(get("target_system")).strip(), "source_obj": text_of(get("source_object")).strip(),
+            "target_obj": text_of(get("target_object")).strip(), "job_url": safe_url(get("job_url")),
+            "job_id": text_of(get("job_id")).strip(), "master": text_of(get("master_job_id")).strip(),
+            "flag": truthy(get("reprocess_flag")), "count": to_int(get("reprocess_count")),
+            "file_url": safe_url(get("error_file_sharable_url")), "file_expires": to_int(get("sharable_link_expires_on")),
+            "channel": text_of(get("alert_slack_channel")).strip(), "jira_ok": truthy(get("alert_jira")),
+            "jira_users": text_of(get("alert_jira_users")).strip(),
+            "fp": fingerprint_text(get("error_message"))}
+
+
+INLINE_TOTAL = re.compile(r"total\s+records?\s*:\s*(\d[\d,]*)", re.I)
+INLINE_FAILED = re.compile(r"(?:failed\s+records?|records?\s+failed)\s*:\s*(\d[\d,]*)", re.I)
+INLINE_OBJECT = re.compile(r"\bobject\s*:\s*([A-Za-z][\w.]*)", re.I)
+
+
+def batch_numbers(message):
+    """(failed, total, object) of a batch error: its 'Label : value' lines, or the same facts on one line
+    ('Object:Lead Total Records: 2630 Failed Records: 14'). None where the message does not say."""
+    metrics = parse_details(message)["metrics"]
+    text = plain(message)
+    failed, total = metrics.get("failed"), metrics.get("total")
+    if failed is None and INLINE_FAILED.search(text):
+        failed = to_int(INLINE_FAILED.search(text).group(1))
+    if total is None and INLINE_TOTAL.search(text):
+        total = to_int(INLINE_TOTAL.search(text).group(1))
+    obj = INLINE_OBJECT.search(text)
+    return failed, total, obj.group(1) if obj else None
+
+
+def run_numbers(rec):
+    """'Lead · 14 of 2,630 records failed' from a batch error's own numbers, or ''."""
+    failed, total, obj = batch_numbers(rec["message"])
+    if failed is None:
+        return ""
+    text = "{} of {} records failed".format(fmt_int(failed), fmt_int(total)) if total else plural(failed, "record") + " failed"
+    return "{} · {}".format(obj, text) if obj else text
+
+
+def logged_at(rec, now):
+    """When the error was logged: its timestamp, else the start of its date, else now."""
+    if rec["ts"]:
+        return rec["ts"]
+    if rec["date"]:
+        return datetime(rec["date"].year, rec["date"].month, rec["date"].day, tzinfo=now.tzinfo)
+    return now
+
+
+def status_list(cfg):
+    return [s.strip() for s in re.split(r"[,;|]", cfg["summary_statuses"]) if s.strip()] or ["Created"]
+
+
+def is_waiting(rec, statuses):
+    """Logged and never emailed. A Failed Again row was emailed at once, unless its caller deferred it (frequency or error
+    limit set): only that one still waits for the summary."""
+    status = rec["status"].lower()
+    if status not in statuses:
+        return False
+    if status == "failed again":
+        return rec["frequency"] is not None or rec["error_limit"] is not None
+    return True
+
+
+def summary_groups(cfg, recs, inp, now):
+    """The waiting rows grouped like the old SCH, each with its numbers and whether it is due."""
+    fallback = cfg["summary_to"] or text_of(inp.get("to_email_address")).strip() or cfg["alert_email"]
+    groups = {}
+    for r in recs:
+        to = cfg["summary_to"] or r["email"] or fallback
+        freq = r["frequency"] if r["frequency"] is not None else cfg["summary_default_frequency"]
+        limit = r["error_limit"] if r["error_limit"] is not None else cfg["summary_default_error_limit"]
+        key = (to.lower(), r["recipe_name"].lower(), freq, limit, r["source"].lower(), r["target"].lower(),
+               r["source_obj"].lower(), r["target_obj"].lower())
+        group = groups.get(key)
+        if group is None:
+            group = groups[key] = {"to": to, "recipe_name": r["recipe_name"], "frequency": max(1, freq),
+                                   "error_limit": limit, "source": r["source"], "target": r["target"],
+                                   "source_obj": r["source_obj"], "target_obj": r["target_obj"], "rows": []}
+        group["rows"].append(r)
+    out = []
+    for g in groups.values():
+        g["rows"].sort(key=lambda r: logged_at(r, now), reverse=True)            # newest first
+        g["count"] = len(g["rows"])
+        g["newest"], g["oldest"] = logged_at(g["rows"][0], now), logged_at(g["rows"][-1], now)
+        ids = Counter(r["recipe_id"] for r in g["rows"] if r["recipe_id"])
+        g["recipe_id"] = ids.most_common(1)[0][0] if ids else ""
+        g["over"] = g["count"] > g["error_limit"]
+        g["late"] = g["oldest"] < now - timedelta(days=g["frequency"])
+        g["due"] = bool(cfg["summary_send_all"] or g["over"] or g["late"])
+        g["due_on"] = g["oldest"] + timedelta(days=g["frequency"])
+        g["age_days"] = max(0, (now - g["oldest"]).days)
+        out.append(g)
+    out.sort(key=lambda g: (-g["count"], g["recipe_name"].lower()))
+    return out
+
+
+def by_recipe(groups, now):
+    """The groups of one recipe as one card: the due rule is per group (as the old SCH), the email shows a recipe once.
+    A card keeps its groups in `parts`; its numbers are the sums, its rows newest first."""
+    cards = {}
+    for g in groups:
+        card = cards.get(g["recipe_name"].lower())
+        if card is None:
+            card = cards[g["recipe_name"].lower()] = {"recipe_name": g["recipe_name"], "recipe_id": g["recipe_id"],
+                                                      "parts": [], "rows": []}
+        card["parts"].append(g)
+        card["rows"].extend(g["rows"])
+        card["recipe_id"] = card["recipe_id"] or g["recipe_id"]
+    out = []
+    for card in cards.values():
+        parts = card["parts"]
+        card["rows"].sort(key=lambda r: logged_at(r, now), reverse=True)
+        card["count"] = len(card["rows"])
+        card["oldest"], card["newest"] = min(p["oldest"] for p in parts), max(p["newest"] for p in parts)
+        card["over"], card["late"] = any(p["over"] for p in parts), any(p["late"] for p in parts)
+        card["due_on"] = min(p["due_on"] for p in parts)
+        card["errors_left"] = min(max(1, p["error_limit"] - p["count"] + 1) for p in parts)
+        out.append(card)
+    out.sort(key=lambda c: (-c["count"], c["recipe_name"].lower()))
+    return out
+
+
+def summary_reason(card, now):
+    """Why the recipe is in this summary, in a few words."""
+    over = [p for p in card["parts"] if p["over"]]
+    if over:
+        return "Over the limit · {} of {}".format(fmt_int(over[0]["count"]), fmt_int(over[0]["error_limit"]))
+    late = sorted((p for p in card["parts"] if p["late"]), key=lambda p: p["oldest"])
+    if late:
+        return "{}-day summary · oldest {} old".format(late[0]["frequency"], plural(max(0, (now - late[0]["oldest"]).days),
+                                                                                      "day"))
+    return "Sent on request"
+
+
+# --------------------------------------------------------------- the summary email
+
+
+def s_pill(text, fg, bg, line):
+    return ('<span style="display:inline-block;margin:0 6px 6px 0;padding:3px 10px;border-radius:999px;background:{};'
+            'color:{};border:1px solid {};font:600 12px/1.5 {};white-space:nowrap">{}</span>').format(bg, fg, line, FONT, text)
+
+
+def s_button(label, url, solid=False):
+    if not safe_url(url):
+        return ""
+    bg, fg, line = (S_PRIMARY, "#FFFFFF", S_PRIMARY) if solid else ("#FFFFFF", S_PRIMARY, S_LINE)
+    return ('<a href="{}" target="_blank" style="display:inline-block;margin:0 8px 8px 0;padding:8px 14px;background:{};'
+            'border:1px solid {};border-radius:8px;font:600 13px/1.2 {};color:{};text-decoration:none">{}</a>').format(
+        esc(url), bg, line, FONT, fg, label)
+
+
+def s_tiles(tiles):
+    cells = "".join(
+        '<td class="sstack" width="25%" valign="top" style="padding:0 5px 10px">'
+        '<div style="background:{soft};border:1px solid {line};border-radius:12px;padding:12px 14px">'
+        '<div style="font:700 10px/1.3 {f};letter-spacing:.08em;text-transform:uppercase;color:{p}">{label}</div>'
+        '<div style="font:800 24px/1.25 {f};color:{color};margin-top:4px;white-space:nowrap">{value}</div>'
+        '<div style="font:12px/1.4 {f};color:{m};margin-top:2px">{sub}</div></div></td>'.format(
+            soft=S_SOFT, line=S_LINE, f=FONT, p=S_PRIMARY, label=esc(label), color=color or S_INK, value=esc(value),
+            m=S_MUTED, sub=esc(sub)) for label, value, sub, color in tiles)
+    return ('<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0"><tr>{}</tr></table>'
+            .format(cells))
+
+
+def s_spark(g, today):
+    """Errors a day over the last SUMMARY_SPARK_DAYS days, as small violet bars (email-safe tables)."""
+    days = [today - timedelta(days=n) for n in range(SUMMARY_SPARK_DAYS - 1, -1, -1)]
+    counts = Counter(r["date"] for r in g["rows"] if r["date"])
+    peak = max([counts.get(d, 0) for d in days] + [1])
+    earlier = sum(n for d, n in counts.items() if d < days[0])
+    if not any(counts.get(d) for d in days):
+        return ""                         # nothing in the window: an empty row of bars says nothing (the date pill does)
+    cells = []
+    for d in days:
+        n = counts.get(d, 0)
+        bar, colour = (max(3, int(round(28 * n / float(peak)))), S_ACCENT) if n else (2, S_LINE)
+        cells.append('<td valign="bottom" style="padding:0 1px"><div title="{} {}" style="height:{}px;background:{};'
+                     'font-size:0;line-height:0">&nbsp;</div></td>'.format(short_day(d), n, bar, colour))
+    note = "errors a day, last {} days".format(SUMMARY_SPARK_DAYS) + (
+        " · {} earlier".format(fmt_int(earlier)) if earlier else "")
+    return ('<table role="presentation" cellpadding="0" cellspacing="0" border="0"><tr><td valign="bottom" width="190">'
+            '<table role="presentation" width="190" cellpadding="0" cellspacing="0" border="0" style="width:190px">'
+            '<tr style="height:30px">{}</tr></table></td><td valign="bottom" style="padding-left:12px;font:12px/1.4 {};'
+            'color:{}">{}</td></tr></table>').format("".join(cells), FONT, S_MUTED, esc(note))
+
+
+def s_common(g, rules, limit):
+    """The group's most common errors (same message once its ids and numbers are taken out), with how often."""
+    seen = {}
+    for r in g["rows"]:
+        fp = fingerprint_text(r["message"]) or "(no message)"
+        entry = seen.setdefault(fp, {"n": 0, "message": r["message"]})
+        entry["n"] += 1
+    top = sorted(seen.values(), key=lambda e: -e["n"])[:limit]
+    rows = []
+    for e in top:
+        label, _ = category_info(classify(e["message"], rules), rules)
+        message = mask_emails(clip(plain(e["message"]) or "(no message)", 220))
+        rows.append(
+            '<tr><td valign="top" width="46" style="padding:6px 10px 6px 0"><span style="display:inline-block;min-width:26px;'
+            'padding:2px 6px;border-radius:6px;background:{soft};border:1px solid {line};font:700 12px/1.4 {f};color:{p};'
+            'text-align:center">{n}×</span></td><td valign="top" style="padding:6px 0;border-bottom:1px solid {rl}">'
+            '<div style="font:700 11px/1.4 {f};letter-spacing:.04em;text-transform:uppercase;color:{m}">{label}</div>'
+            '<div style="font:13px/1.5 {f};color:{t};word-break:break-word">{msg}</div></td></tr>'.format(
+                soft=S_SOFT, line=S_LINE, f=FONT, p=S_PRIMARY, n=fmt_int(e["n"]), rl=S_ROW_LINE, m=S_MUTED,
+                label=esc(label), t=S_TEXT, msg=esc(message)))
+    if not rows:
+        return ""
+    more = len(seen) - len(top)
+    tail = ('<div style="font:12px/1.5 {};color:{};margin-top:4px">and {} other {}</div>'.format(
+        FONT, S_MUTED, fmt_int(more), "message" if more == 1 else "messages") if more > 0 else "")
+    return ('<div style="font:800 12px/1.4 {f};letter-spacing:.06em;text-transform:uppercase;color:{i};margin:14px 0 2px">'
+            'Most common errors</div><table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">'
+            '{rows}</table>{tail}').format(f=FONT, i=S_INK, rows="".join(rows), tail=tail)
+
+
+def s_latest(g, now, limit):
+    """The newest few rows of the group: when, the message, and links to the job and the error file."""
+    rows = []
+    common = Counter(r["fp"] for r in g["rows"]).most_common(1)[0][0] if g["rows"] else ""
+    for r in g["rows"][:limit]:
+        when = logged_at(r, now)
+        text = run_numbers(r)
+        if not text:
+            text = "same error" if r["fp"] == common and len(g["rows"]) > 1 else \
+                mask_emails(clip(plain(r["message"]) or "(no message)", 130))
+        links = []
+        if r["job_url"]:
+            links.append('<a href="{}" style="color:{};text-decoration:none">job&nbsp;&#8599;</a>'.format(
+                esc(r["job_url"]), S_PRIMARY))
+        if r["file_url"] and not (r["file_expires"] and r["file_expires"] < now.timestamp()):
+            links.append('<a href="{}" style="color:{};text-decoration:none">file&nbsp;&#8599;</a>'.format(
+                esc(r["file_url"]), S_PRIMARY))
+        rows.append('<tr><td valign="top" width="1%" style="padding:5px 12px 5px 0;color:{m};white-space:nowrap">{w}</td>'
+                    '<td valign="top" style="padding:5px 8px 5px 0;color:{t};word-break:break-word">{msg}</td>'
+                    '<td valign="top" width="1%" align="right" style="padding:5px 0;white-space:nowrap">{links}</td></tr>'.format(
+                        m=S_MUTED, w=esc("{} · {}".format(short_day(when.date()), clock(when))),
+                        t=S_MUTED if text == "same error" else S_TEXT, msg=esc(text), links=" &nbsp;".join(links)))
+    if not rows:
+        return ""
+    title = "Latest" if g["count"] <= limit else "Latest {} of {}".format(limit, fmt_int(g["count"]))
+    return ('<div style="font:800 12px/1.4 {f};letter-spacing:.06em;text-transform:uppercase;color:{i};margin:14px 0 2px">'
+            '{title}</div><table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" '
+            'style="font:13px/1.5 {f}">{rows}</table>').format(f=FONT, i=S_INK, title=esc(title), rows="".join(rows))
+
+
+def s_systems(g):
+    def side(system, obj):
+        return " › ".join(x for x in (pretty_name(system), obj) if x)
+    return " → ".join(x for x in (side(g["source"], g["source_obj"]), side(g["target"], g["target_obj"])) if x)
+
+
+def card_systems(card, cfg):
+    """The line under the recipe name: 'Chili Piper → SFDC Services', systems only. Off by default (summary_show_systems):
+    the user found the source / object lines noise (2026-12-02). The objects are left out because a recipe's Source Object
+    column often holds a value per row (a program name), which made one line per row."""
+    if not cfg["summary_show_systems"]:
+        return []
+    routes = []
+    for p in card["parts"]:
+        source, target = pretty_name(p["source"]), pretty_name(p["target"])
+        route = source if source == target else " → ".join(x for x in (source, target) if x)
+        if route and route not in routes:
+            routes.append(route)
+    if len(routes) > 2:
+        return routes[:2] + ["and {} more".format(plural(len(routes) - 2, "route"))]
+    return routes
+
+
+def s_card(g, run, recent, messages):
+    """One recipe of the summary: name, count, why it is here, a 14-day bar chart, its common errors and newest rows."""
+    over = g["over"]
+    edge = S_AMBER if over else S_ACCENT
+    url = "{}/recipes/{}".format(run["app_host"], g["recipe_id"]) if g["recipe_id"] else ""
+    name = ('<a href="{}" target="_blank" style="color:{};text-decoration:none">{}</a>'.format(esc(url), S_INK, esc(g["recipe_name"]))
+            if url else esc(g["recipe_name"]))
+    systems = card_systems(g, run["cfg"])
+    reason = summary_reason(g, run["now"])
+    pills = [s_pill(esc(reason), S_AMBER, S_AMBER_SOFT, S_AMBER_LINE) if over else s_pill(esc(reason), S_PRIMARY, S_SOFT, S_LINE)]
+    first_day, last_day = short_day(g["oldest"].date()), short_day(g["newest"].date())
+    pills.append(s_pill(esc(first_day if first_day == last_day else "{} – {}".format(first_day, last_day)),
+                        S_TEXT, "#FFFFFF", S_LINE))
+    failed = [batch_numbers(r["message"])[0] for r in g["rows"]]
+    failed = [n for n in failed if n is not None]
+    if failed:
+        pills.append(s_pill(esc("{} failed across {}".format(plural(sum(failed), "record"), plural(len(failed), "run"))),
+                            S_TEXT, "#FFFFFF", S_LINE))
+    again = sum(1 for r in g["rows"] if r["status"].lower() == "failed again")
+    if again:
+        pills.append(s_pill(esc("{} failed again after a retry".format(fmt_int(again))), S_AMBER, S_AMBER_SOFT, S_AMBER_LINE))
+    buttons = s_button("Open recipe", url)
+    return (
+        '<tr><td class="spx" style="padding:0 32px 16px">'
+        '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="border-collapse:separate">'
+        '<tr><td style="background:#FFFFFF;border:1px solid {line};border-left:5px solid {edge};border-radius:12px;'
+        'padding:16px 18px">'
+        '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0"><tr>'
+        '<td valign="top"><div style="font:800 16px/1.4 {f};color:{ink};word-break:break-word">{name}</div>'
+        '{systems}</td>'
+        '<td valign="top" align="right" style="padding-left:12px;white-space:nowrap">'
+        '<div style="font:800 26px/1.1 {f};color:{count_color}">{count}</div>'
+        '<div style="font:12px/1.4 {f};color:{m}">{errors}</div></td></tr></table>'
+        '<div style="margin-top:10px;line-height:1">{pills}</div>'
+        '{spark}'
+        '{common}{latest}'
+        '{buttons}'
+        '</td></tr></table></td></tr>'
+    ).format(line=S_LINE, edge=edge, f=FONT, ink=S_INK, name=name,
+             systems="".join('<div style="font:13px/1.5 {};color:{};margin-top:2px">{}</div>'.format(FONT, S_MUTED, esc(x))
+                             for x in systems),
+             count_color=S_AMBER if over else S_PRIMARY, count=fmt_int(g["count"]), m=S_MUTED,
+             errors="error" if g["count"] == 1 else "errors", pills="".join(pills),
+             spark=(lambda x: '<div style="margin-top:6px">{}</div>'.format(x) if x else "")(s_spark(g, run["today"])),
+             common=s_common(g, run["rules"], messages) if messages else "", latest=s_latest(g, run["now"], recent),
+             buttons='<div style="margin-top:14px;line-height:1">{}</div>'.format(buttons) if buttons else "")
+
+
+def s_pending(pending, run):
+    """Groups that are still collecting (not due yet), one line each: they are not marked and come in a later summary."""
+    if not pending:
+        return ""
+    rows = []
+    for g in pending[:15]:
+        left = g["errors_left"]
+        when = "{} or after {} more {}".format(short_day(g["due_on"].date()), fmt_int(left), "error" if left == 1 else "errors")
+        rows.append('<tr><td style="padding:7px 10px 7px 0;font:13px/1.5 {f};color:{t};border-bottom:1px solid {rl};'
+                    'word-break:break-word">{name}</td><td align="right" style="padding:7px 10px;font:700 13px/1.5 {f};'
+                    'color:{p};border-bottom:1px solid {rl};white-space:nowrap">{n}</td><td class="shide" align="right" '
+                    'style="padding:7px 0;font:12px/1.5 {f};color:{m};border-bottom:1px solid {rl};white-space:nowrap">'
+                    'due {w}</td></tr>'.format(f=FONT, t=S_TEXT, rl=S_ROW_LINE, name=esc(g["recipe_name"]), p=S_PRIMARY,
+                                               n=fmt_int(g["count"]), m=S_MUTED, w=esc(when)))
+    more = len(pending) - 15
+    return (
+        '<tr><td class="spx" style="padding:8px 32px 22px">'
+        '<div style="background:{soft};border:1px solid {line};border-radius:12px;padding:14px 18px">'
+        '<div style="font:800 12px/1.4 {f};letter-spacing:.06em;text-transform:uppercase;color:{i};margin:0 0 2px">'
+        'Still collecting</div><div style="font:13px/1.5 {f};color:{m};margin:0 0 6px">Logged, not due yet: they come in a '
+        'later summary.</div><table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">{rows}</table>'
+        '{more}</div></td></tr>').format(
+        soft=S_SOFT, line=S_LINE, f=FONT, i=S_INK, m=S_MUTED, rows="".join(rows),
+        more='<div style="font:12px/1.5 {};color:{};margin-top:6px">and {} more</div>'.format(FONT, S_MUTED, more)
+        if more > 0 else "")
+
+
+def s_footer(run):
+    cfg = run["cfg"]
+    links = []
+    if cfg["alert_email"]:
+        links.append('<a href="mailto:{}" style="color:{};text-decoration:none">Email</a>'.format(esc(cfg["alert_email"]), S_PRIMARY))
+    for label, key in (("ServiceNow", "servicenow_url"), ("Slack", "slack_url"), ("Team Charter", "charter_url")):
+        if safe_url(cfg[key]):
+            links.append('<a href="{}" target="_blank" style="color:{};text-decoration:none">{}</a>'.format(
+                esc(cfg[key]), S_PRIMARY, label))
+    team = ('<div style="font:700 14px/1.4 {};color:{};margin:0 0 6px">{}</div>'.format(FONT, S_DEEP, esc(cfg["team_name"]))
+            if cfg["team_name"] else "")
+    return ('<tr><td class="spx" bgcolor="{soft}" style="background:{soft};border-top:1px solid {line};padding:20px 32px;'
+            'text-align:center">{team}<div style="font:12px/1.6 {f};color:{m}">{links}</div>'
+            '<div style="font:11px/1.6 {f};color:{m};margin-top:10px">Automated error summary from Workato integration '
+            'monitoring · error_v2 {v} · built {when}</div></td></tr>').format(
+        soft=S_SOFT, line=S_LINE, team=team, f=FONT, m=S_MUTED, links=" &nbsp;·&nbsp; ".join(links), v=VERSION,
+        when=esc(short_when(run["now"])))
+
+
+def summary_subject(run, errors, recipes):
+    values = {"env": run["env_title"], "ENV": run["env_title"].upper(), "errors": plural(errors, "error"),
+              "recipes": plural(recipes, "recipe"), "error_count": errors, "recipe_count": recipes,
+              "date": short_day(run["today"])}
+    subject = fill(run["cfg"]["summary_subject_format"] or SUMMARY_SUBJECT, values)
+    subject = re.sub(r"^\s*\|\s*", "", re.sub(r"\s{2,}", " ", subject)).strip()
+    return subject or "Error summary"
+
+
+def render_summary(run, due, pending, recent, messages):
+    """The summary email for one recipient (due and pending are cards, see by_recipe). -> (html, subject, preheader, text)."""
+    errors = sum(g["count"] for g in due)
+    recipes = len(due)
+    over = sum(1 for g in due if g["over"])
+    oldest = min(g["oldest"] for g in due)
+    span_from, span_to = short_day(oldest.date()), short_day(max(g["newest"] for g in due).date())
+    subject = summary_subject(run, errors, recipes)
+    tiles = [("Errors", fmt_int(errors), "waiting to be emailed", None),
+             ("Recipes", fmt_int(recipes), "with errors", None),
+             ("Over the limit", fmt_int(over), "of {}".format(plural(recipes, "recipe")), S_AMBER if over else None),
+             ("Oldest", plural(max(0, (run["now"] - oldest).days), "day"), "since {}".format(span_from), None)]
+    cfg = run["cfg"]
+    if safe_url(cfg["logo_url"]):
+        logo = '<img src="{}" alt="Coursera" height="28" style="height:28px;width:auto;display:block;border:0">'.format(
+            esc(cfg["logo_url"]))
+    else:
+        logo = '<span style="font:800 21px/1 {};color:#FFFFFF;letter-spacing:-.02em">coursera</span>'.format(FONT)
+    env = ('<span style="display:inline-block;padding:3px 10px;border-radius:999px;background:#FFFFFF;color:{};'
+           'font:700 11px/1.5 {};letter-spacing:.08em">{}</span>'.format(S_DEEP, FONT, esc(run["env_label"].upper()))
+           if run["env_label"] else "")
+    header = (
+        '<tr><td class="spx" bgcolor="{deep}" style="background:{deep};background-image:linear-gradient(135deg,{deep} 0%,'
+        '{primary} 100%);padding:24px 32px 26px">'
+        '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0"><tr>'
+        '<td valign="middle">{logo}</td><td align="right" valign="middle">{env}</td></tr></table>'
+        '<div style="margin:22px 0 6px;font:700 12px/1.4 {f};letter-spacing:.14em;text-transform:uppercase;color:{sub}">'
+        'Error summary · {date}</div>'
+        '<div class="stitle" style="font:800 26px/1.25 {f};color:{white}">{title}</div>'
+        '<div style="margin-top:8px;font:14px/1.6 {f};color:{sub}">These errors were logged without an email, because their '
+        'recipes asked for a summary (every few days, or once they pass an error limit). Logged {span}.</div>'
+        '</td></tr>').format(
+        deep=S_DEEP, primary=S_PRIMARY, logo=logo, env=env, f=FONT, sub=S_HEAD_SUB, date=esc(short_day(run["today"])),
+        white=S_HEAD_TEXT, title=esc("{} in {}".format(plural(errors, "error"), plural(recipes, "recipe"))),
+        span=esc(span_from if span_from == span_to else "{} to {}".format(span_from, span_to)))
+    body = header
+    body += '<tr><td class="spx" style="padding:20px 27px 6px">{}</td></tr>'.format(s_tiles(tiles))
+    body += ('<tr><td class="spx" style="padding:4px 32px 10px;font:800 12px/1.4 {};letter-spacing:.09em;'
+             'text-transform:uppercase;color:{}">By recipe</td></tr>').format(FONT, S_MUTED)
+    body += "".join(s_card(g, run, recent, messages) for g in due)
+    if run["error_log"]:
+        body += '<tr><td class="spx" style="padding:0 32px 18px;line-height:1">{}</td></tr>'.format(
+            s_button("Open the error log &#8594;", run["error_log"], solid=True))
+    if cfg["summary_show_pending"]:
+        body += s_pending(pending, run)
+    body += s_footer(run)
+    preheader = clip("{} in {}: {}".format(plural(errors, "error"), plural(recipes, "recipe"), ", ".join(
+        "{} ({})".format(clip(g["recipe_name"], 50), g["count"]) for g in due[:3])), 150)
+    html = (
+        '<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8">'
+        '<meta name="viewport" content="width=device-width, initial-scale=1">'
+        '<meta name="color-scheme" content="light"><meta name="supported-color-schemes" content="light">'
+        '<title>{title}</title><style>{css}</style></head>'
+        '<body style="margin:0;padding:0;background:{page}">'
+        '<div style="display:none;max-height:0;overflow:hidden;mso-hide:all;opacity:0;color:transparent">{pre}{sp}</div>'
+        '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" bgcolor="{page}" '
+        'style="background:{page}"><tr><td class="souter" align="center" style="padding:24px 10px">'
+        '<!--[if mso]><table role="presentation" width="{w}" align="center" cellpadding="0" cellspacing="0" border="0"><tr><td><![endif]-->'
+        '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="max-width:{w}px">'
+        '<tr><td bgcolor="{card}" style="background:{card};border-radius:18px;overflow:hidden;'
+        'box-shadow:0 1px 3px rgba(30,27,75,.08),0 12px 32px rgba(59,7,100,.10)">'
+        '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">{body}</table>'
+        '</td></tr></table><!--[if mso]></td></tr></table><![endif]--></td></tr></table></body></html>'
+    ).format(title=esc(subject), css=SUMMARY_CSS, page=S_PAGE, pre=esc(preheader), sp="&zwnj;&nbsp;" * 60,
+             w=SUMMARY_WIDTH, card=S_CARD, body=body)
+    return html, subject, preheader, summary_text(run, due, pending, errors, recipes)
+
+
+def summary_text(run, due, pending, errors, recipes):
+    lines = ["Error summary · {}".format(short_day(run["today"])) + (" ({})".format(run["env_label"]) if run["env_label"] else ""),
+             "{} in {}".format(plural(errors, "error"), plural(recipes, "recipe")), ""]
+    for g in due:
+        lines.append("{}: {} · {}".format(g["recipe_name"], plural(g["count"], "error"), summary_reason(g, run["now"])))
+        lines.extend("  " + x for x in card_systems(g, run["cfg"]))
+        for r in g["rows"][:3]:
+            when = logged_at(r, run["now"])
+            lines.append("  - {} {}: {}".format(short_day(when.date()), clock(when),
+                                                mask_emails(clip(plain(r["message"]) or "(no message)", 160))))
+        if g["recipe_id"]:
+            lines.append("  Recipe: {}/recipes/{}".format(run["app_host"], g["recipe_id"]))
+        lines.append("")
+    if pending and run["cfg"]["summary_show_pending"]:
+        lines.append("Still collecting (not due yet):")
+        lines.extend("  - {} ({})".format(g["recipe_name"], g["count"]) for g in pending[:15])
+    return "\n".join(lines).rstrip()
+
+
+def summary_email(run, to, due, pending):
+    """The html for one recipient, made smaller (fewer rows, then fewer messages) until it fits html_limit_kb."""
+    limit = run["cfg"]["html_limit_kb"] * 1024
+    recent, messages = run["cfg"]["summary_recent_rows"], 3
+    while True:
+        html, subject, preheader, text = render_summary(run, due, pending, recent, messages)
+        if len(html.encode("utf-8")) <= limit or (recent == 0 and messages <= 1):
+            break
+        if recent > 0:
+            recent = recent // 2
+        else:
+            messages = 1
+    if len(html.encode("utf-8")) > limit:
+        run["warnings"].append("summary for {} is {} KB, over html_limit_kb; Gmail may clip it".format(
+            to, len(html.encode("utf-8")) // 1024))
+    return {"to_email": to, "subject": subject, "html": html, "text_body": text, "preheader": preheader,
+            "errors": sum(g["count"] for g in due), "recipes": len(due)}
+
+
+# ------------------------------------------------------------------- the summary in Slack
+#
+# user, 2026-12-02: a recipe that defers its errors (frequency / error_limit) and has a Slack channel gets them there too, as one
+# message per recipe with a table, and one Create Jira ticket button for all of them. This step only builds the facts and the CSV;
+# the recipe saves the CSV (Workato FileStorage), makes its link and runs error_slack.py with both.
+
+SUMMARY_TABLE_ROWS = 50               # errors handed to the Slack table; the CSV has them all
+SUMMARY_CELL_CHARS = 5000             # characters of an error message in the CSV
+SUMMARY_FILE_CHARS = 20000            # characters of one run's error file in the CSV
+SUMMARY_FILE_COUNT = 50               # error files read per summary run
+SUMMARY_FILE_TOTAL = 3000000          # characters of error files per summary run
+ERROR_FILE_HOST = "file-storage.workato.com"      # the only place an error file is read from
+CSV_HEADERS = ("Error time", "Status", "Error message", "Job URL", "Job id", "Master job id", "Source system", "Source object",
+               "Target system", "Target object", "Error file link", "Failed records (from the error file)")
+
+
+def http_text(url, timeout=8, limit=SUMMARY_FILE_CHARS):
+    """(text, error) of a file link. Never raises."""
+    try:
+        with urllib_request.urlopen(urllib_request.Request(url), timeout=timeout) as response:
+            return response.read(limit * 4).decode("utf-8", "replace")[:limit], None
+    except Exception as exc:  # noqa: BLE001
+        return "", "{}: {}".format(type(exc).__name__, clip(str(exc), 120))
+
+
+def file_is_open(rec, now):
+    return bool(rec["file_url"]) and not (rec["file_expires"] and rec["file_expires"] < now.timestamp())
+
+
+def read_error_files(rows, run, deadline, spent):
+    """{record id: text} of the rows' error files. `spent` = [files read, characters read, rows left out] for the whole run."""
+    out = {}
+    if not run["cfg"]["summary_fetch_files"]:
+        return out
+    for r in rows:
+        url = r["file_url"]
+        if not file_is_open(r, run["now"]):
+            continue
+        parts = urllib_parse.urlsplit(url)
+        if parts.scheme != "https" or parts.netloc.lower() != ERROR_FILE_HOST:
+            continue
+        if spent[0] >= SUMMARY_FILE_COUNT or spent[1] >= SUMMARY_FILE_TOTAL or remaining(deadline) < 6:
+            spent[2] += 1
+            continue
+        text, err = http_text(url, min(8, max(2, int(remaining(deadline) - 4))))
+        spent[0] += 1
+        if err:
+            run["warnings"].append("summary: error file of job {} not read: {}".format(r["job_id"] or "?", err))
+            continue
+        spent[1] += len(text)
+        out[r["record_id"]] = text
+    return out
+
+
+def csv_cell(value):
+    """A cell a spreadsheet will not run as a formula."""
+    text = text_of(value)
+    return "'" + text if text[:1] in ("=", "+", "-", "@") else text
+
+
+def summary_csv(rows, files, now):
+    buffer = io.StringIO()
+    writer = csv.writer(buffer, lineterminator="\r\n")
+    writer.writerow(CSV_HEADERS)
+    for r in rows:
+        when = logged_at(r, now)
+        writer.writerow([csv_cell(x) for x in (
+            "{} {}".format(when.date().isoformat(), when.strftime("%H:%M %Z")).strip(), r["status"],
+            clip("\n".join(html_to_lines(r["message"])), SUMMARY_CELL_CHARS), r["job_url"], r["job_id"], r["master"], r["source"],
+            r["source_obj"], r["target"], r["target_obj"], r["file_url"] if file_is_open(r, now) else "",
+            files.get(r["record_id"], ""))])
+    return buffer.getvalue()
+
+
+def common_errors(rows, limit=3):
+    """[(count, message)] of the errors that repeat most (ids and numbers aside)."""
+    seen = {}
+    for r in rows:
+        entry = seen.setdefault(r["fp"] or "(no message)", [0, r["message"]])
+        entry[0] += 1
+    return [(n, clip(re.sub(r"\s+", " ", plain(m)) or "(no message)", 220))
+            for n, m in sorted(seen.values(), key=lambda e: -e[0])[:limit]]
+
+
+def summary_jira(run, card, rows):
+    """The one ticket for all of a recipe's errors. Emails are masked here, as in every ticket; the CSV has the full text."""
+    cfg, name, count = run["cfg"], card["recipe_name"], len(rows)
+    env = "[{}] ".format(run["env_label"]) if run["env_label"] else ""
+    summary = clip("{}{}: {} in the error summary".format(env, name, plural(count, "error")), JIRA_SUMMARY_CHARS)
+    span = "{} to {}".format(short_day(card["oldest"].date()), short_day(card["newest"].date()))
+    reason = summary_reason(card, run["now"])
+    url = "{}/recipes/{}".format(run["app_host"], card["recipe_id"]) if card["recipe_id"] else ""
+    top = common_errors(rows)
+    impact = "{} failed {} between {}. {}.".format(name, plural(count, "time"), span, reason)
+    details = ["* *Recipe:* {}{}".format(jira_link(name, url), " (id {})".format(card["recipe_id"]) if card["recipe_id"] else ""),
+               "* *Errors:* {}".format(count), "* *Logged:* {}".format(span), "* *Why now:* {}".format(jira_text(reason))]
+    latest = ["* {} · {}{}".format(jira_text(short_day(logged_at(r, run["now"]).date())),
+                                   jira_link(r["job_id"] or "job", r["job_url"]),
+                                   " · " + jira_text(run_numbers(r)) if run_numbers(r) else "") for r in rows[:10]]
+
+    def common(limit, width):
+        return ["* *{}×* {}".format(n, jira_text(clip(m, width))) for n, m in top[:limit]]
+
+    description = "\n".join(["h3. What happened", jira_text(impact), "", "h3. Details"] + details + ["", "h3. Most common errors"]
+                            + common(3, 220) + ["", "h3. Latest runs"] + latest)
+    short = "\n".join(["h3. What happened", jira_text(clip(impact, 300)), ""] + details + ["", "h3. Most common error"] + common(1, 160))
+    business = "{} errors in {} are waiting to be fixed.\n\nWhy it matters: {}\n\nWhen it is fixed: the recipe runs cleanly again.".format(
+        count, name, mask_emails(impact))
+    priorities = dict(JIRA_PRIORITIES)
+    if isinstance(cfg["extra"].get("jira_priorities"), dict):
+        priorities.update({text_of(k).upper(): text_of(v) for k, v in cfg["extra"]["jira_priorities"].items() if text_of(v).strip()})
+    labels = [re.sub(r"\s+", "-", x.strip()) for x in re.split(r"[,;]", cfg["jira_labels"]) if x.strip()] + ["error-summary"]
+    return {"summary": summary, "description": description, "description_short": short, "business_value": clip(business, 4000),
+            "impact": mask_emails(impact), "priority": priorities.get("HIGH" if card["over"] else "MEDIUM"),
+            "labels": ",".join(dict.fromkeys(labels))}
+
+
+def summary_slack_item(run, channel, groups, rows, deadline, spent):
+    """One Slack message: a recipe's errors for one channel. alert_json is what error_slack.py posts, csv the file with them all."""
+    now = run["now"]
+    rows = sorted(rows, key=lambda r: logged_at(r, now), reverse=True)
+    card = by_recipe(groups, now)[0]
+    card["oldest"], card["newest"] = logged_at(rows[-1], now), logged_at(rows[0], now)      # this channel's own rows
+    name, recipe_id, count = card["recipe_name"], card["recipe_id"], len(rows)
+    jira_ok = rows[0]["jira_ok"]                                         # the newest call of the recipe decides
+    slug = re.sub(r"[^A-Za-z0-9]+", "_", name).strip("_")[:60] or "recipe"
+    stamp = now.strftime("%Y%m%d_%H%M%S")
+    file_name = "error_summary_{}_{}_{}.csv".format(slug, re.sub(r"[^A-Za-z0-9]", "", channel), stamp)
+    master = "summary-{}-{}".format(recipe_id or slug, stamp)
+    files = read_error_files(rows, run, deadline, spent)
+    table = []
+    for r in rows[:SUMMARY_TABLE_ROWS]:
+        when = logged_at(r, now)
+        table.append({"when": "{} · {}".format(short_day(when.date()), clock(when)), "status": r["status"],
+                      "error": clip(re.sub(r"\s+", " ", plain(r["message"])) or "(no message)", 200), "records": run_numbers(r),
+                      "job_id": r["job_id"], "job_url": r["job_url"]})
+    facts = {
+        "v": 1, "version": VERSION, "kind": "summary", "send_email": True, "deferred": False, "action": "summary",
+        "master": master, "job_handle": "", "recipe_id": recipe_id, "recipe_name": name,
+        "recipe_url": "{}/recipes/{}".format(run["app_host"], recipe_id) if recipe_id else "",
+        "env": run["env_label"], "sev": {"label": "High" if card["over"] else "Medium", "emoji": "❗" if card["over"] else "⚠️",
+                                         "color": "#EA580C" if card["over"] else "#D97706"},
+        "signature": "", "data_table_id": run["cfg"]["data_table_id"], "count": count, "reason": summary_reason(card, now),
+        "first": short_day(card["oldest"].date()), "last": short_day(card["newest"].date()), "now_text": short_when(now),
+        "table": table, "common": [[n, m] for n, m in common_errors(rows)],
+        "links": {"error_log": run["error_log"]},
+        "jira": summary_jira(run, card, rows) if jira_ok else None, "jira_button": jira_ok, "jira_auto": False,
+        "allowed_jira_user_ids": rows[0]["jira_users"],                  # the newest call of the recipe decides, as for jira_ok
+    }
+    return {"channel": channel, "recipe_name": name, "recipe_id": recipe_id, "errors": count, "jira_button": jira_ok,
+            "file_name": file_name, "csv": summary_csv(rows, files, now), "master": master,
+            "alert_json": json.dumps(facts, ensure_ascii=False, default=str)}
+
+
+def summary_slack_items(run, due, deadline):
+    """The Slack messages of the due groups: one per recipe and channel. A row logged without a channel stays email only."""
+    if not run["cfg"]["summary_slack"]:
+        return []
+    buckets = {}
+    for g in due:
+        for r in g["rows"]:
+            if r["channel"]:
+                bucket = buckets.setdefault((r["channel"], g["recipe_name"].lower()), {"groups": [], "rows": []})
+                if g not in bucket["groups"]:
+                    bucket["groups"].append(g)
+                bucket["rows"].append(r)
+    out, spent = [], [0, 0, 0]
+    for key in sorted(buckets):
+        try:
+            out.append(summary_slack_item(run, key[0], buckets[key]["groups"], buckets[key]["rows"], deadline, spent))
+        except Exception as exc:  # noqa: BLE001 - the email summary must still go out
+            run["warnings"].append("summary: no Slack message for {}: {}: {}".format(key[1], type(exc).__name__, clip(str(exc), 160)))
+    if spent[2]:
+        run["warnings"].append("summary: {} not read into the CSV (limits); their links are in it".format(
+            plural(spent[2], "error file")))
+    return out
+
+
+def mark_rows(cfg, record_ids, document, deadline):
+    """PUT the same change on many error log rows, 8 at a time. -> (done, failed, first error)."""
+    ids = [rid for rid in record_ids if rid]
+    failed, errors = len(record_ids) - len(ids), []
+
+    def one(rid):
+        table_call(cfg, "PUT", "records/" + urllib_parse.quote(rid, safe=""), {"document": document}, deadline)
+    done = 0
+    if ids:
+        pool = concurrent.futures.ThreadPoolExecutor(max_workers=min(8, len(ids)))
+        try:
+            for future in [pool.submit(one, rid) for rid in ids]:
+                try:
+                    future.result()
+                    done += 1
+                except Exception as exc:  # noqa: BLE001
+                    failed += 1
+                    errors.append(clip(str(exc), 200))
+        finally:
+            pool.shutdown(wait=True)
+    if failed and not errors:
+        errors.append("a row had no record id")
+    return done, failed, errors[0] if errors else ""
+
+
+def run_context(cfg, inp, now, warnings):
+    """What both scheduled modes share: the time, the environment, the links."""
+    _, _, _, host = parse_job_url(inp.get("job_url"))
+    app_host = host if "workato" in host else "https://app.workato.com"
+    env = env_for(cfg["env"], cfg["extra"])
+    return {"cfg": cfg, "now": now, "today": now.date(), "warnings": warnings, "app_host": app_host,
+            "env_label": env["label"], "env_title": " ".join(w.capitalize() for w in re.split(r"[_\s]+", cfg["env"]) if w),
+            "rules": category_rules(cfg["extra"]),
+            "error_log": "{}/data_tables/{}".format(app_host, urllib_parse.quote(cfg["data_table_id"]))
+            if cfg["data_table_id"] else ""}
+
+
+def run_summary(cfg, inp, now, deadline, result, warnings):
+    run = run_context(cfg, inp, now, warnings)
+    statuses = status_list(cfg)
+    where = {col(cfg, "status"): {"$in": statuses}}
+    records, cut = read_log(cfg, where, deadline, cfg["summary_read_limit"])
+    if cut:
+        warnings.append("summary: more than {} waiting rows; the newest {} were read, the rest come next time".format(
+            cfg["summary_read_limit"], len(records)))
+    wanted = {s.lower() for s in statuses}
+    recs = [r for r in (log_record(cfg, rid, doc, now.tzinfo) for rid, doc in records) if is_waiting(r, wanted)]
+    groups = summary_groups(cfg, recs, inp, now)
+    due = [g for g in groups if g["due"]]
+    no_to = [g for g in due if not g["to"]]
+    if no_to:
+        warnings.append("summary: {} not sent: no Email on the rows, no summary_to and no alert_email".format(
+            plural(len(no_to), "group")))
+        due = [g for g in due if g["to"]]
+    emails, covered = [], []
+    for to in sorted({g["to"] for g in due}, key=lambda x: x.lower()):
+        mine = [g for g in due if g["to"] == to]
+        pending = [g for g in groups if not g["due"] and g["to"] == to]
+        emails.append(summary_email(run, to, by_recipe(mine, now), by_recipe(pending, now)))
+        covered.extend(r["record_id"] for g in mine for r in g["rows"])
+    # the error files are read before the rows are marked, with time kept back for the marking
+    result["slack_summaries"] = summary_slack_items(run, due, deadline - 10)
+    result.update({"emails": emails, "summary_groups": len(groups), "summary_due": len(due),
+                   "summary_errors": sum(g["count"] for g in due)})
+    marked = failed = 0
+    if covered and cfg["summary_mark_notified"] and not writes_off(cfg):
+        marked, failed, err = mark_rows(cfg, covered, {col(cfg, "status"): "Notified"}, deadline)
+        if failed:
+            warnings.append("summary: {} not marked Notified ({}); they come in the next summary too".format(
+                plural(failed, "row"), err))
+    result.update({"rows_marked": marked, "rows_mark_failed": failed})
+    if not groups:
+        note = "Summary: nothing is waiting."
+    elif not emails:
+        note = "Summary: {} waiting in {}, none due yet.".format(plural(len(recs), "error"), plural(len(groups), "group"))
+    else:
+        note = "Summary: {} to {} ({} in {}); {} not due yet; {}.".format(
+            plural(len(emails), "email"), ", ".join(e["to_email"] for e in emails), plural(result["summary_errors"], "error"),
+            plural(len(due), "group"), plural(len(groups) - len(due), "group"),
+            "nothing marked (dry run or test rows)" if writes_off(cfg) else "{} marked Notified".format(plural(marked, "row")))
+    if result["slack_summaries"]:
+        note += " {} for Slack.".format(plural(len(result["slack_summaries"]), "message"))
+    result["run_note"] = note
+
+
+def repeat_jobs_call(cfg, recipe_id, job_ids, deadline):
+    """POST /api/recipes/:recipe_id/repeat_jobs with several job ids (the call the alert path makes with one).
+    -> {job id: {"enqueued", "job_id", "error"}}."""
+    out = {j: {"enqueued": False, "job_id": "", "error": ""} for j in job_ids}
+    try:
+        timeout = call_timeout(cfg, deadline)
+    except FetchError as exc:
+        for item in out.values():
+            item["error"] = str(exc)
+        return out
+    url = "{}/recipes/{}/repeat_jobs".format(cfg["workato_api_base"].rstrip("/"), urllib_parse.quote(recipe_id))
+    headers = {"Authorization": "Bearer " + cfg["workato_api_token"], "Content-Type": "application/json",
+               "Accept": "application/json"}
+    body, err = http_json("POST", url, headers, {"job_ids": list(job_ids)}, timeout)
+    if err:
+        for item in out.values():
+            item["error"] = err
+        return out
+    body = body if isinstance(body, dict) else {}
+    results = [r for r in (body.get("results") or []) if isinstance(r, dict)] if isinstance(body.get("results"), list) else []
+    summary = body.get("summary") if isinstance(body.get("summary"), dict) else {}
+    all_ok = (to_int(summary.get("total_enqueued"), 0) or 0) >= len(job_ids) > 0
+    for index, item in enumerate(results):
+        asked = text_of(first(item, "requested_job_id", "job_id", "requested_job_handle")).strip()
+        if asked not in out:
+            asked = job_ids[index] if index < len(job_ids) else ""
+        if not asked:
+            continue
+        job = item.get("job") if isinstance(item.get("job"), dict) else {}
+        status = text_of(item.get("status")).lower()
+        ok = status in REPEAT_OK or (all_ok and not item.get("error"))
+        out[asked] = {"enqueued": ok, "job_id": text_of(job.get("id") or job.get("handle")),
+                      "error": "" if ok else clip(text_of(item.get("error") or status or "Workato did not enqueue the repeat"), 300)}
+    for job_id, item in out.items():
+        if not item["enqueued"] and not item["error"]:
+            if all_ok:
+                item["enqueued"] = True
+            else:
+                item["error"] = "Workato did not say whether job {} was repeated".format(job_id)
+    return out
+
+
+def run_repeat(cfg, inp, now, deadline, result, warnings):
+    """Rerun the jobs flagged for reprocessing, like 'Failure Jobs Repeater - SCH', and record it on their rows."""
+    since = now.date() - timedelta(days=cfg["repeat_max_age_days"] - 1)
+    where = {"$and": [{col(cfg, "reprocess_flag"): {"$eq": True}}, {col(cfg, "date"): {"$gte": since.isoformat()}}]}
+    records, _ = read_log(cfg, where, deadline, 1000, newest_first=False)
+    recs = [log_record(cfg, rid, doc, now.tzinfo) for rid, doc in records]
+    eligible = [r for r in recs if r["flag"] and r["status"].lower() not in ("reprocessed", "notified")
+                and r["date"] is not None and since <= r["date"] <= now.date()
+                and r["count"] is not None and r["count"] < cfg["repeat_max_count"]
+                and r["recipe_id"] and (r["master"] or r["job_id"])]
+    eligible.sort(key=lambda r: logged_at(r, now))                         # oldest first, like the old repeater
+    chosen = eligible[: cfg["repeat_limit"]]
+    if len(eligible) > len(chosen):
+        warnings.append("repeat: {} waiting, {} rerun now (repeat_limit), the rest next run".format(
+            len(eligible), len(chosen)))
+    by_recipe = {}
+    for r in chosen:
+        by_recipe.setdefault(r["recipe_id"], []).append(r)
+    results = []
+    for recipe_id, rows in by_recipe.items():
+        job_ids = list(dict.fromkeys(r["master"] or r["job_id"] for r in rows))
+        if writes_off(cfg):
+            answers = {j: {"enqueued": False, "job_id": "", "error": "dry run: not rerun"} for j in job_ids}
+        elif not cfg["workato_api_token"]:
+            answers = {j: {"enqueued": False, "job_id": "", "error": "no workato_api_token"} for j in job_ids}
+        else:
+            answers = repeat_jobs_call(cfg, recipe_id, job_ids, deadline)
+        for r in rows:
+            answer = answers.get(r["master"] or r["job_id"]) or {"enqueued": False, "job_id": "", "error": "no answer"}
+            item = {"recipe_id": recipe_id, "recipe_name": r["recipe_name"], "job_id": r["master"] or r["job_id"],
+                    "record_id": r["record_id"], "enqueued": answer["enqueued"], "new_job_id": answer["job_id"],
+                    "error": answer["error"], "row_updated": False}
+            if not writes_off(cfg) and cfg["workato_api_token"]:
+                doc = {col(cfg, "reprocess_count"): r["count"] + 1}          # a refused rerun still uses one of the tries
+                if answer["enqueued"]:
+                    doc[col(cfg, "status")] = "Reprocessed"
+                done, _, err = mark_rows(cfg, [r["record_id"]], doc, deadline)
+                item["row_updated"] = bool(done)
+                if not done:
+                    warnings.append("repeat: row {} not updated: {}".format(r["record_id"] or "?", err))
+            results.append(item)
+    enqueued = sum(1 for x in results if x["enqueued"])
+    failed = 0 if writes_off(cfg) else len(results) - enqueued
+    for x in results:
+        if x["error"] and not writes_off(cfg):
+            warnings.append("repeat: {} job {}: {}".format(x["recipe_name"], x["job_id"], clip(x["error"], 200)))
+    result.update({"repeat_checked": len(eligible), "repeat_enqueued": enqueued, "repeat_failed": failed,
+                   "repeat_results": results})
+    if not results:
+        note = "Repeat: no job is waiting to be rerun."
+    elif writes_off(cfg):
+        note = "Repeat (dry run): would rerun {} in {}.".format(plural(len(results), "job"), plural(len(by_recipe), "recipe"))
+    else:
+        note = "Repeat: {} rerun in {}{}.".format(plural(enqueued, "job"), plural(len(by_recipe), "recipe"),
+                                                    ", {} refused".format(failed) if failed else "")
+    result["run_note"] = note
+
+
+def run_scheduled(inp, result, started):
+    """run_mode = summary or repeat. Never raises: a failure is in `error` and ok is False."""
+    warnings = []
+    try:
+        cfg, more = settings(inp)
+        warnings.extend(more)
+        result.update({"run_mode": cfg["run_mode"], "action": cfg["run_mode"], "send_email": False})
+        tz = get_tz(cfg["timezone"])
+        now = current_time(cfg, tz)
+        deadline = started + cfg["time_budget"]
+        if not cfg["workato_api_token"] and not cfg["history_rows_json"]:
+            raise FetchError("no workato_api_token: the error log can't be read")
+        if cfg["run_mode"] == "summary":
+            run_summary(cfg, inp, now, deadline, result, warnings)
+        else:
+            run_repeat(cfg, inp, now, deadline, result, warnings)
+        result["ok"] = True
+    except Exception as exc:  # noqa: BLE001 - the scheduler gets an answer either way
+        result["ok"] = False
+        result["error"] = "{}: {}".format(type(exc).__name__, clip(str(exc), 300))
+        result["run_note"] = result["run_note"] or "{} run failed: {}".format(result["run_mode"], result["error"])
+    result["warnings"] = warnings
+    result["elapsed_ms"] = int((time.time() - started) * 1000)
+    return result
+
+
 # -------------------------------------------------------------------------- main
 
 
@@ -5435,6 +6945,7 @@ def alert_facts(ctx):
         if ctx.error_file_expires_in else "",
         "logged_status": ctx.table_row.get("status", "") if ctx.table_row else "",
         "developer": (ctx.developer["name"] or ctx.developer["email"]) if ctx.developer else "",
+        "reprocess_via_slack": bool(cfg["reprocess_via_slack"]),       # false: error_slack leaves the Reprocess button out
     }
     if h:
         facts["history"] = {
@@ -5462,7 +6973,191 @@ def alert_facts(ctx):
             "apps": " → ".join(dict.fromkeys(apps))}
     if jobs and jobs["jobs"]:
         facts["last_jobs"] = [j["state"] for j in jobs["jobs"]]
+    jira = getattr(ctx, "jira", None)
+    facts.update({"jira": jira["draft"] if jira else None, "jira_button": bool(jira and jira["button"]),
+                  "jira_auto": bool(jira and jira["create"]), "jira_via_slack": bool(cfg["jira_ticket_via_slack"])})
     return facts
+
+
+# ------------------------------------------------------------------------------------------------ the Jira ticket
+#
+# user, 2026-12-02. Three switches (inputs of the error recipe, or config_json keys):
+#   allowed_jira_ticket_creation  true = the Slack alert gets a "Create Jira ticket" button. A click goes to error_slack.py, which
+#                                 hands the recipe these same fields (they ride in the button, see alert_facts "jira"); the
+#                                 recipe's Jira step (connection 22578874, set up like recipe 74527689) creates the task, and
+#                                 error_slack posts it in the alert's thread with who asked for it.
+#   auto_create_jira_ticket       true = a ticket for every error that is notified, without a button: output jira_create is true
+#                                 and the recipe's Jira step right after this one creates it. Like the email, never for an error
+#                                 that is being retried automatically, or for a call with frequency / error_limit (only logged).
+#   jira_ticket_via_slack         true = the button as well (the same as allowed_jira_ticket_creation; user, 2026-12-02: a call
+#                                 with only this one set expected the button). false = no button in Slack; nothing else changes.
+#                                 Blank = it follows allowed_jira_ticket_creation. allowed_jira_ticket_creation = no wins over it.
+# The fields are made from what the alert already worked out (the Azure story when Azure answered, else the built-in playbook):
+# there is no second AI call. The description is in Jira's wiki markup. Emails in it are masked, and no failed-record rows go in
+# (they can hold learner data): the counts and the error codes do.
+
+JIRA_PRIORITIES = {"CRITICAL": "Highest (P0)", "HIGH": "High (P1)", "MEDIUM": "Medium (P2)", "LOW": "Low (P3)"}
+JIRA_SUMMARY_CHARS = 250
+JIRA_SPECIAL_RE = re.compile(r"([\[\]{}|])")
+JIRA_AUTO_FOOTER = "----\n_Created automatically by the Workato error alert (auto_create_jira_ticket)._"
+
+
+def jira_text(text):
+    """Prose for Jira's wiki markup: the characters that start a link or a macro escaped, `code` as {{code}}, emails masked."""
+    out = JIRA_SPECIAL_RE.sub(r"\\\1", mask_emails(text_of(text)))
+    return re.sub(r"`([^`\n]{1,120})`", r"{{\1}}", out)
+
+
+def jira_link(label, url):
+    url = safe_url(url)
+    label = re.sub(r"\s+", " ", re.sub(r"[\[\]|{}]", " ", text_of(label))).strip()
+    return "[{}|{}]".format(label or url, url) if url else jira_text(label)
+
+
+def jira_block(text):
+    return "{noformat}\n" + text_of(text).replace("{noformat}", "{ noformat}") + "\n{noformat}"
+
+
+def jira_impact(ctx):
+    """What the failure costs, in plain sentences: the records, how often, other recipes, whether it is being retried."""
+    h, parts = ctx.history, []
+    sentence = impact_sentence(ctx)
+    if sentence:
+        parts.append(sentence)
+    else:
+        where = " at step {}".format(ctx.step) if ctx.step else ""
+        parts.append("The {} run stopped{}, so what it was doing did not finish.".format(ctx.recipe_name, where))
+    if h and h["same"]:
+        parts.append("This kind of error hit this recipe {}× in the last 7 days and {} times in {} days, counting this one.".format(
+            h["week_total"], h["same"] + 1, h["days"]))
+    elif h:
+        parts.append("It is the first error of this kind in this recipe in {} days.".format(h["days"]))
+    if ctx.cross:
+        parts.append("The same error hit {} in the last {} days.".format(plural(len(ctx.cross), "other recipe"),
+                                                                        ctx.cfg["cross_recipe_days"]))
+    _, _, head, detail = retry_status(ctx)
+    parts.append("{}: {}".format(head, detail.rstrip(".") + "."))
+    return " ".join(parts)
+
+
+def jira_draft(ctx):
+    """The ticket: summary, description (and a short one for when the long one does not fit in a Slack button), business value,
+    impact, priority and labels."""
+    cfg, h = ctx.cfg, ctx.history
+    story = getattr(ctx, "story", None) or playbook_story(ctx)
+    label, _ = category_info(ctx.category, ctx.rules)
+    headline = re.sub(r"\s+", " ", plain(story["headline"]) or rule_headline(ctx)).strip()
+    env = "[{}] ".format(ctx.env["key"]) if ctx.env["raw"] else ""
+    summary = clip(mask_emails(re.sub(r"\s+", " ", "{}{}: {}".format(env, ctx.recipe_name, headline)).strip()), JIRA_SUMMARY_CHARS)
+    impact = jira_impact(ctx)
+    # the headline first: the playbook's plain words follow on from it ("SFDC refused them because ...")
+    said = headline.rstrip(".") + "."
+    functional = story["functional"] if story["functional"] and story["functional"].strip() != headline else ""
+    if ctx.source_label and ctx.target_label:
+        fixed = "{} data from {} reaches {} again".format(ctx.object_label or "The", ctx.source_label, ctx.target_label)
+    else:
+        fixed = "the {} recipe runs cleanly again".format(ctx.recipe_name)
+    business = "{}{}\n\nWhy it matters: {}\n\nWhen it is fixed: {}.".format(
+        mask_emails(said), " " + mask_emails(functional).replace("`", "") if functional else "", mask_emails(impact),
+        fixed[:1].upper() + fixed[1:])
+    error_lines = "\n".join(html_to_lines(ctx.error_raw)) or "(no error message was passed to the error recipe)"
+    error = mask_emails(clip(error_lines, 1500))
+    codes = ", ".join("{} ×{}".format(code, n) for code, n in ctx.rec["codes"].most_common(5))
+    ai = story["source"] == "ai"
+
+    def details(short=False):
+        rows = [("Recipe", "{}{}".format(jira_link(ctx.recipe_name, ctx.recipe_url),
+                                         " (id {})".format(ctx.recipe_id) if ctx.recipe_id else ""))]
+        if ctx.job_url or ctx.job_handle:
+            rows.append(("Job", jira_link(ctx.job_handle or "View job", ctx.job_url or job_page(ctx, ctx.job_handle))))
+        if ctx.master and ctx.job_handle and ctx.master != ctx.job_handle:
+            rows.append(("Parent job", jira_link(ctx.master, job_page(ctx, ctx.master))))
+        if short:
+            return rows
+        rows.append(("Environment", " · ".join(x for x in (jira_text(ctx.env["label"]),
+                                                           "alert priority {}".format(ctx.sev["label"])) if x)))
+        rows.append(("Kind of error", jira_text(label)))
+        side = lambda system, obj: " ".join(x for x in (jira_text(system), "({})".format(jira_text(obj)) if obj else "") if x)
+        if ctx.source_label or ctx.target_label:
+            rows.append(("Systems", " → ".join(x for x in (side(ctx.source_label, ctx.source_obj),
+                                                          side(ctx.target_label, ctx.target_obj)) if x)))
+        step = " · ".join(x for x in ("Line {}".format(ctx.step) if ctx.step else "", " › ".join(
+            x for x in (app_label(ctx.errored_app, ctx.extra.get("app_names")) if ctx.errored_app else "", ctx.errored_action) if x)) if x)
+        if step:
+            rows.append(("Failed step", jira_text(step)))
+        if ctx.total is not None or ctx.failed is not None or ctx.rec["count"]:
+            counts = []
+            if ctx.total is not None:
+                counts.append("{} processed".format(fmt_int(ctx.total)))
+            counts.append("{} failed".format(fmt_int(ctx.failed if ctx.failed is not None else ctx.rec["count"])))
+            rows.append(("Records", " · ".join(counts)))
+        if h and h["same"]:
+            rows.append(("Seen before", "{}× in 7 days · first seen {}".format(h["week_total"], short_day(h["first_seen"]))))
+        if ctx.error_file_url:
+            rows.append(("Error file", jira_link("Download the error file", ctx.error_file_url)))
+        rows.append(("Occurred", jira_text(ctx.error_time)))
+        rows.append(("Reference", "#{} · {}".format(ctx.signature, ctx.category)))
+        return rows
+
+    def lines(rows):
+        return ["* *{}:* {}".format(k, v) for k, v in rows if v]
+
+    what = "*{}*{}".format(jira_text(said), "\n" + jira_text(functional) if functional else "")
+    body = ["h3. What happened", what, "", "h3. Impact", jira_text(impact), "", "h3. Error", jira_block(error)]
+    if codes:
+        body.append("Error codes in the failed records: " + jira_text(codes))
+    body.append("")
+    if story["causes"]:
+        body += ["h3. Likely cause", "_{}_".format("From the AI analysis of this alert: check it before acting." if ai else
+                                                   "From the playbook for this kind of error."), ""]
+        body += ["* " + jira_text(c) for c in story["causes"][:3]] + [""]
+    if story["steps"]:
+        body += ["h3. Next steps"] + ["# " + jira_text(s) for s in story["steps"][:4]] + [""]
+    body += ["h3. Details"] + lines(details())
+    short = ["h3. What happened", "*{}*{}".format(jira_text(said), "\n" + jira_text(clip(functional, 300)) if functional else ""),
+             "", "h3. Impact", jira_text(clip(impact, 400)), "",
+             "h3. Error", jira_block(clip(error, 400)), "", "h3. Details"] + lines(details(short=True))
+    labels = [re.sub(r"\s+", "-", x.strip()) for x in re.split(r"[,;]", cfg["jira_labels"]) if x.strip()]
+    labels.append(ctx.category.replace("_", "-"))
+    priorities = dict(JIRA_PRIORITIES)
+    if isinstance(ctx.extra.get("jira_priorities"), dict):
+        priorities.update({text_of(k).upper(): text_of(v) for k, v in ctx.extra["jira_priorities"].items() if text_of(v).strip()})
+    return {"summary": summary, "description": "\n".join(body).strip(), "description_short": "\n".join(short).strip(),
+            "business_value": clip(business, 4000), "impact": impact,
+            "priority": priorities.get(ctx.priority, JIRA_PRIORITIES["MEDIUM"]), "labels": ",".join(dict.fromkeys(labels))}
+
+
+def given_switch(ctx, name):
+    """True / False when the caller set a yes/no switch (as an input or in config_json), None when it was left blank."""
+    for value in (ctx.inp.get(name), ctx.extra.get(name)):
+        if value is not None and not (isinstance(value, str) and not value.strip()):
+            return truthy(value)
+    return None
+
+
+def prepare_jira(ctx, result, warnings):
+    """Works out the ticket when a Jira switch is on, and whether the recipe creates it now (jira_create) or Slack shows the
+    button (jira_button). The button shows when allowed_jira_ticket_creation or jira_ticket_via_slack is set to true (user,
+    2026-12-02: a call with only "Jira ticket via Slack = true" expected the button), and not when either is set to false.
+    A failure here only warns: it never touches the email."""
+    cfg = ctx.cfg
+    ctx.jira = None
+    allowed, via_slack = given_switch(ctx, "allowed_jira_ticket_creation"), given_switch(ctx, "jira_ticket_via_slack")
+    wants_button = (allowed is True or via_slack is True) and allowed is not False and via_slack is not False
+    if not (cfg["auto_create_jira_ticket"] or (allowed is not False and (allowed is True or via_slack is True))):
+        return                                       # no switch on, or "Allow Jira ticket creation" set to no
+    try:
+        draft = jira_draft(ctx)
+    except Exception as exc:  # noqa: BLE001
+        warnings.append("Jira ticket fields not built: {}: {}".format(type(exc).__name__, clip(str(exc), 160)))
+        return
+    create = bool(cfg["auto_create_jira_ticket"] and ctx.send_email and not is_deferred(ctx))
+    button = bool(wants_button and not cfg["auto_create_jira_ticket"])
+    ctx.jira = {"draft": draft, "create": create, "button": button}
+    description = draft["description"] + ("\n\n" + JIRA_AUTO_FOOTER if create else "")
+    result.update({"jira_create": create, "jira_button": button, "jira_summary": draft["summary"],
+                   "jira_description": description, "jira_business_value": draft["business_value"],
+                   "jira_impact": draft["impact"], "jira_priority": draft["priority"], "jira_labels": draft["labels"]})
 
 
 def build_email(ctx, result, warnings, look):
@@ -5511,6 +7206,21 @@ def build_email(ctx, result, warnings, look):
         result["text_body"] = build_text(ctx)
     result["ok"] = True
     fill_outputs(result, ctx)
+    share_alert(ctx, result, warnings)
+
+
+def deferred_marker(ctx):
+    """alert_json for a call with frequency / error_limit: no alert, only the word that it was deferred, so the Slack step posts
+    nothing (user, 2026-12-02: "if frequency and threshold is set, no Slack alert"). An empty alert_json would make it post its
+    bare fallback alert instead, the one meant for a notifier that failed."""
+    return json.dumps({"v": 1, "version": VERSION, "deferred": True, "send_email": False, "action": ctx.action,
+                       "recipe_name": ctx.recipe_name, "recipe_id": ctx.recipe_id, "master": ctx.master,
+                       "frequency": ctx.frequency, "error_limit": ctx.error_limit}, ensure_ascii=False)
+
+
+def share_alert(ctx, result, warnings):
+    """The Jira ticket's fields and alert_json, the error_slack step's input. A failure here only warns: never the email."""
+    prepare_jira(ctx, result, warnings)      # the Jira ticket's fields (also in alert_json, for the Slack button)
     try:                                     # for the error_slack step; a failure here never touches the email
         result["alert_json"] = json.dumps(alert_facts(ctx), ensure_ascii=False, default=str)
     except Exception as exc:  # noqa: BLE001
@@ -5528,6 +7238,12 @@ def main(input):
               for k, v in OUTPUT_DEFAULTS}
     warnings = []
     inp = input if isinstance(input, dict) else {}
+    try:
+        mode = settings(inp)[0]["run_mode"]
+    except Exception:  # noqa: BLE001 - an input settings() can't read is an alert, as it has always been
+        mode = "alert"
+    if mode != "alert":                     # the daily summary or the rerun sweep (SCHEDULED RUNS)
+        return run_scheduled(inp, result, started)
     ctx = None
     try:
         cfg, more = settings(inp)
@@ -5598,6 +7314,7 @@ def main(input):
             ctx.subject = build_subject(ctx, look)
             result.update({"html": "", "subject": ctx.subject, "look_used": "log_only", "sections_rendered": [], "ok": True})
             fill_outputs(result, ctx)
+            result["alert_json"] = deferred_marker(ctx)
         else:
             build_email(ctx, result, warnings, look)
     except Exception as exc:  # noqa: BLE001 - the alert must still go out
@@ -5670,7 +7387,8 @@ if __name__ == "__main__":
     output = main(data)
     if args.out:
         with open(args.out, "w", encoding="utf-8") as handle:
-            handle.write(output["html"])
+            handle.write(output["html"] or (output["emails"][0]["html"] if output["emails"] else ""))
     summary = {k: v for k, v in output.items() if k not in ("html", "text_body")}
+    summary["emails"] = [{k: v for k, v in e.items() if k != "html"} for e in output["emails"]]
     json.dump(summary, sys.stdout, indent=2, ensure_ascii=False, default=str)
     sys.stdout.write("\n")

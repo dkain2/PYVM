@@ -29,7 +29,7 @@
     "name": "user_id",
     "type": "string",
     "optional": true,
-    "hint": "[home] The person who opened the home tab: event.user of app_home_opened. Their own stats (Your DiceUp, achievements, journeys) are about this person. [click] Read from payload when blank."
+    "hint": "[home] The person who opened the home tab: event.user of app_home_opened. Their own stats (Your DiceUp, achievements, journeys) are about this person. Not used on a click (read from action_button_payload)."
   },
   {
     "control_type": "text",
@@ -37,7 +37,7 @@
     "name": "tab",
     "type": "string",
     "optional": true,
-    "hint": "[home] event.tab of app_home_opened: home or messages. messages is skipped (nothing is published)."
+    "hint": "[home] event.tab of app_home_opened: home or messages. messages is skipped (nothing is published). Not used on a click."
   },
   {
     "control_type": "text",
@@ -45,47 +45,15 @@
     "name": "private_metadata",
     "type": "string",
     "optional": true,
-    "hint": "[home] event.view.private_metadata (optional): keeps the period chosen and the last channel used. [click] Read from payload when blank."
+    "hint": "[home] event.view.private_metadata (optional): keeps the period chosen and the last channel used. Not used on a click (read from action_button_payload)."
   },
   {
     "control_type": "text",
-    "label": "Payload",
-    "name": "payload",
+    "label": "Action button payload",
+    "name": "action_button_payload",
     "type": "string",
     "optional": true,
-    "hint": "[click] The whole block_actions interaction as JSON text (in formula mode, the trigger's object .to_json). With it nothing else but the tokens and env is needed. Its presence (or action_id's) makes this call a click."
-  },
-  {
-    "control_type": "text",
-    "label": "Action ID",
-    "name": "action_id",
-    "type": "string",
-    "optional": true,
-    "hint": "[click] actions[0].action_id, when mapping field by field. Every DiceUp home action id starts with diceup_home_ (filter the click recipe on that)."
-  },
-  {
-    "control_type": "text",
-    "label": "Value",
-    "name": "value",
-    "type": "string",
-    "optional": true,
-    "hint": "[click] actions[0].value, when mapping field by field (the game's key on a Start button)."
-  },
-  {
-    "control_type": "text",
-    "label": "Selected channel",
-    "name": "selected_channel",
-    "type": "string",
-    "optional": true,
-    "hint": "[click] The channel chosen in the home tab's picker, when mapping field by field (view.state.values ... selected_conversation). Read from payload when blank."
-  },
-  {
-    "control_type": "text",
-    "label": "Selected period",
-    "name": "selected_period",
-    "type": "string",
-    "optional": true,
-    "hint": "[click] actions[0].selected_option.value of the period dropdown, when mapping field by field."
+    "hint": "[click] The click trigger's WHOLE output, as it comes (e.g. the {\"block_actions:button\": {...}} object, or .to_json of it). The step finds what it needs inside: action id, value, user, picked channel, period, private_metadata. With it, nothing else but the tokens and env is needed. Its presence makes this call a click."
   },
   {
     "control_type": "select",
@@ -121,6 +89,34 @@
       "type": "string",
       "optional": true,
       "hint": "The period the stats open on when the view has none yet: 7, 30, 90 or all (default all)."
+    }
+  },
+  {
+    "control_type": "select",
+    "label": "Period control",
+    "name": "period_control",
+    "type": "string",
+    "optional": true,
+    "hint": "buttons (default): the period is four buttons (diceup_home_period_7/30/90/all), so a button-click trigger handles it. dropdown: the old dropdown (diceup_home_period), which a block_actions:button trigger does not see.",
+    "pick_list": [
+      [
+        "Buttons (default)",
+        "buttons"
+      ],
+      [
+        "Dropdown",
+        "dropdown"
+      ]
+    ],
+    "toggle_hint": "Select from list",
+    "toggle_field": {
+      "label": "Period control",
+      "control_type": "text",
+      "toggle_hint": "Use custom value",
+      "name": "period_control",
+      "type": "string",
+      "optional": true,
+      "hint": "buttons (default) or dropdown."
     }
   },
   {

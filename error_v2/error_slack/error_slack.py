@@ -6,7 +6,8 @@ POST   (slack_channel_id, and the notifier's alert_json)
     error_notification.py works out the alert (history, the job and recipe, the AI story, the retry decision) and returns the
     facts as one output, `alert_json`. This step turns them into a compact Slack message and posts it with `slack_bot_token`. The
     email is untouched: this step never sends or stops it. It posts when the alert would be emailed (a retried error, or a call
-    with frequency / error_limit, posts nothing: `skipped` says why). If alert_json is empty (the notifier failed, or was not
+    with frequency / error_limit, posts nothing: `skipped` says why; for the latter the notifier hands on a small alert_json
+    that only says "deferred", user 2026-12-02). If alert_json is empty (the notifier failed, or was not
     mapped) a short alert is posted from subject, recipe_name, error_details, priority and job_url.
     THE SHORT LOOK (the default, slack_look blank or new): business only, nobody has to scroll past it to see the point. It sits
     in ONE attachment with a red sidebar (bar, the default -- user, 2026-11-21: "bring this format back"), a divider between the
@@ -49,7 +50,7 @@ POST   (slack_channel_id, and the notifier's alert_json)
     Each new block is a feature (slack_features) that Slack may refuse in a workspace: an invalid_blocks answer takes that one
     feature out and the message is sent again, down to a plain card (slack_look = old goes straight there), then to text.
     Off unless slack_features asks (+charts, +tiles, +adaptive, +chips, +markdown): trend charts, run-health tiles, fact chips (buttons
-    that only show a fact), the recent-failures table. Emails in the message are masked (slack_mask_pii).
+    that only show a fact), the recent-failures table. Emails are shown as written; slack_mask_pii = yes masks them.
     After posting, the step writes where the message is (channel, ts, link, when) to the error log row the notifier wrote.
 
 CLICK  (payload, or action_id with value / user_id / channel / message_ts)
@@ -90,6 +91,24 @@ CLICK  (payload, or action_id with value / user_id / channel / message_ts)
                                      this step again with genie_response + genie_context (mode = genie), which replaces the "Diagnosing..."
                                      reply with the analysis, in the same place (a new thread reply only if that reply cannot be
                                      edited). This step never calls the genie itself.
+    error_notification_create_jira   ":jira-new: Create Jira ticket" (user, 2026-12-02), on the alert when the error recipe's
+                                     allowed_jira_ticket_creation or jira_ticket_via_slack is yes (and neither is no). Confirmed by a popup that
+                                     shows the ticket about to be made: its summary, priority and what is affected.
+                                     The click takes the button away, puts "Jira ticket requested by <who>" in grey at the bottom,
+                                     posts "Creating a Jira ticket..." in the thread and RETURNS action = create_jira with the ticket's
+                                     fields (jira_summary, jira_description, jira_business_value, jira_priority, jira_labels,
+                                     jira_impact: the notifier made them from the alert's own analysis, and they ride packed in the
+                                     button) and jira_context. The recipe's IF on create_jira runs its Jira "Create issue" step and
+                                     calls this step again with jira_context + jira_issue_key / jira_issue_self, or jira_error
+                                     (mode = jira): the reply becomes the ticket (link, summary, priority, who asked), the alert gets
+                                     a link to it; a failure says why and puts the button back. This step never calls Jira itself.
+                                     With auto_create_jira_ticket the recipe makes the ticket before the post: pass its key and self
+                                     link to the post (jira_issue_key, jira_issue_self) and the alert shows a link instead of a button.
+                                     The ticket's page is jira_host + /browse/<key> (default https://coursera.atlassian.net): the
+                                     self link an OAuth connection returns is on api.atlassian.com, not the company's site.
+                                     Only the seeded people (JIRA_USER_IDS: the team, tyler.teschon, josh.keller, vignesh.s) and those in `allowed_jira_user_ids` (per channel, the
+                                     same format as allowed_user_ids) may click it; anyone else gets the pop-up "Sorry, you do not
+                                     have privilege to create Jira tickets." (checked first, before any lookup).
     A click on a link or fact button that does reach this step is answered with action = noop.
 
     WHAT A CLICK DOES TO THE MESSAGE. The status line under the title (block id error_notification_status) is replaced, newest first,
@@ -122,8 +141,8 @@ WHAT IT WRITES DOWN (the error log table, one row per master job; 26 new columns
     Count + 1, Reprocess_Flag = false. If the table does not have the new columns yet, the action is still done and the old columns
     are still written; the warnings say so.
 
-`mode` = post, click or genie forces one; blank decides: a genie_response (or genie_error) means genie, a payload or action_id means click,
-a slack_channel_id (or an alert_json) means post.
+`mode` = post, click, genie or jira forces one; blank decides: a genie_response (or genie_error) means genie, a payload or action_id
+means click, a genie_context means genie, a jira_context means jira, a slack_channel_id (or an alert_json) means post.
 NOTHING HERE MAY BREAK THE RECIPE. Every call has a timeout; a failure goes into `error` / `warnings` and the step still returns.
 
 Input schema: error_slack_input_schema.json   Output schema: error_slack_output_schema.json
@@ -131,6 +150,7 @@ Run it locally:   python3 error_slack.py testdata/click_reprocess.json      (rea
                   python3 error_slack.py testdata/post_alert.json --slack-out /tmp/alert.json   (nothing is posted: {blocks} for Block Kit Builder)
 """
 
+import base64
 import hashlib
 import hmac
 import json
@@ -138,6 +158,7 @@ import os
 import re
 import sys
 import time
+import zlib
 from datetime import datetime, timedelta, timezone
 from urllib import error as urllib_error
 from urllib import parse as urllib_parse
@@ -164,6 +185,7 @@ ACT_ASSIGN = ACTION_PREFIX + "assign"
 ACT_FEEDBACK = ACTION_PREFIX + "feedback"
 ACT_CHECK = ACTION_PREFIX + "check"
 ACT_GENIE = ACTION_PREFIX + "call_genie"        # "Diagnosis": the recipe's IF on this (or on genie_requested) calls the genie
+ACT_JIRA = ACTION_PREFIX + "create_jira"        # "Create Jira ticket": the recipe's IF on action = create_jira runs its Jira step
 # user, 2026-11-22: "use this emoji for diagnosis :ai-: ... not diagnosis with AI": the workspace's own emoji stands in for the brain, and
 # every line of the feature says just "Diagnosis" (the disclaimer under the answer still says it was written by AI). To go back to the old
 # icon and wording, change these two and the strings that use them (do_diagnose, genie_flow, diagnosis_blocks, b_actions).
@@ -174,12 +196,13 @@ LINK_PREFIX = "error_link_"
 STATUS_BLOCK_ID = "error_notification_status"
 ACTIONS_BLOCK_ID = "error_notification_actions"
 CHECK_BLOCK_ID = "error_notification_check"     # the thread reply that holds the "check status" button
+SUMMARY_PREFIX = "summary-"                     # the "job" of a summary message (error_notification.py, run_mode = summary)
 # user, 2026-11-23: "take it button is going up when someone asked for a diagnosis ... keep this update in context at the bottom of the
 # message": a Diagnosis click writes its line in a small grey context block (this id) at the end of the message, newest first, and the
 # status section with Take it is left alone. diagnosis_on_status = yes puts it back on the status line, as it was.
 ACTIVITY_BLOCK_ID = "error_notification_activity"
 ACTIONS = {ACT_REPROCESS: "reprocess", ACT_ACK: "acknowledge", ACT_RESOLVE: "resolve", ACT_ASSIGN: "assign",
-           ACT_FEEDBACK: "feedback", ACT_CHECK: "check", ACT_GENIE: "call_genie"}
+           ACT_FEEDBACK: "feedback", ACT_CHECK: "check", ACT_GENIE: "call_genie", ACT_JIRA: "create_jira"}
 JOB_FINISHED_STATUSES = {"succeeded", "success", "completed", "failed", "error", "errored", "stopped", "cancelled", "aborted"}
 
 # The old columns this step reads and writes, and the new ones (data_table_new_columns.md lists them for adding by hand).
@@ -215,6 +238,10 @@ OUTPUT_DEFAULTS = (
     ("reprocess_attempted", False), ("reprocess_enqueued", False), ("reprocess_job_id", ""), ("reprocess_error", ""),
     ("check_result", ""),
     ("genie_requested", False), ("genie_prompt", ""), ("genie_context", ""), ("genie_posted", False),
+    ("jira_requested", False), ("jira_summary", ""), ("jira_description", ""), ("jira_business_value", ""), ("jira_impact", ""),
+    ("jira_priority", ""), ("jira_labels", ""), ("jira_context", ""), ("jira_issue_key", ""), ("jira_issue_url", ""),
+    ("jira_posted", False),
+    ("jira_reporter_email", ""), ("jira_assignee_email", ""), ("jira_attachment_path", ""), ("jira_attachment_name", ""),
     ("row_action", ""), ("row_record_id", ""), ("row_error", ""),
     ("message_updated", False), ("thread_posted", False), ("private_message_sent", False),
     ("assigned_user_id", ""), ("feedback", ""), ("signature_checked", False),
@@ -226,7 +253,9 @@ INPUT_NAMES = (
     "subject", "recipe_name", "error_details", "priority", "job_url", "calling_master_job_id",
     "payload", "action_id", "value", "user_id", "channel", "message_ts", "selected_user", "feedback_value",
     "genie_response", "genie_context", "genie_error",
-    "allowed_user_ids", "cooldown_minutes", "max_reprocess", "update_message", "thread_reply", "diagnosis_on_status",
+    "jira_context", "jira_issue_key", "jira_issue_id", "jira_issue_self", "jira_issue_url", "jira_error", "jira_host",
+    "jira_assignee_id", "jira_attachment", "error_file_url", "error_file_path",
+    "allowed_user_ids", "allowed_jira_user_ids", "cooldown_minutes", "max_reprocess", "update_message", "thread_reply", "diagnosis_on_status",
     "slack_signing_secret", "raw_body", "slack_request_timestamp", "slack_signature",
     "data_table_id", "workato_api_base", "timezone", "http_timeout", "time_budget", "now",
 )
@@ -339,10 +368,48 @@ def allowed_by_channel(raw):
     return out
 
 
+# user, 2026-12-02: "every recipe will have their own channel and their own Slack ID ... keep them as comma separated values". A
+# click is a new run that never sees the recipe's inputs, so the post writes the extra people INTO the buttons they apply to
+# ("au" on Reprocess and Mark resolved, "aj" on Create Jira ticket) and the click reads them back from the button.
+ALLOWED_MAX = 50                 # extra ids a button carries (a button's value is at most 2,000 characters)
+
+
+def ids_for(table, channel):
+    """The ids of an allowed list that apply in this channel, as 'U1,U2'."""
+    ids = set(table.get("*", ())) | set(table.get(text_of(channel).upper(), ()))
+    return ",".join(sorted(ids)[:ALLOWED_MAX])
+
+
+def widen_allowed(cfg, value):
+    """Adds the people the clicked button carries to the lists the permission checks read."""
+    try:
+        data = json.loads(value) if text_of(value).strip().startswith("{") else {}
+    except ValueError:
+        data = {}
+    for key, name in (("au", "allowed"), ("aj", "allowed_jira")):
+        extra = allowed_by_channel(data.get(key)) if isinstance(data, dict) else {}
+        if extra:
+            cfg[name] = dict(cfg[name], **{"*": set(cfg[name].get("*", ())) | extra.get("*", set())})
+
+
 def may_act(cfg, user_id, channel):
     user_id = text_of(user_id).upper()
     extra = cfg["allowed"]
     return user_id in TEAM_USER_IDS or user_id in extra.get("*", ()) or user_id in extra.get(text_of(channel).upper(), ())
+
+
+# The people seeded for Create Jira ticket: the team above, and (user, 2026-12-02) tyler.teschon, josh.keller and vignesh.s. They are NOT
+# added to TEAM_USER_IDS, so they do not gain the right to reprocess or resolve.
+JIRA_USER_IDS = TEAM_USER_IDS | frozenset(["U0303FYUNCR", "UHBV9J927", "U0A5R6E57T5"])
+
+
+def may_create_jira(cfg, user_id, channel):
+    """Who may click Create Jira ticket (user, 2026-12-02: "like reprocessing, only a few people"): the seeded team (TEAM_USER_IDS) and
+    the people in `allowed_jira_user_ids`, which is read like allowed_user_ids (a JSON object per channel, "*" = every channel, or a
+    plain list of ids). Blank = the seeded team only."""
+    user_id = text_of(user_id).upper()
+    extra = cfg["allowed_jira"]
+    return user_id in JIRA_USER_IDS or user_id in extra.get("*", ()) or user_id in extra.get(text_of(channel).upper(), ())
 
 
 def settings(inp):
@@ -357,6 +424,7 @@ def settings(inp):
         "workato_api_base": text_of(pick("workato_api_base", WORKATO_API)).strip().rstrip("/"),
         "data_tables_base": DATA_TABLES_API,
         "allowed": allowed_by_channel(inp.get("allowed_user_ids")),
+        "allowed_jira": allowed_by_channel(inp.get("allowed_jira_user_ids")),
         "cooldown_minutes": max(0, min(1440, to_int(inp.get("cooldown_minutes"), 10))),
         "max_reprocess": max(1, min(50, to_int(inp.get("max_reprocess"), 3))),
         "update_message": truthy(inp.get("update_message"), True),
@@ -369,8 +437,10 @@ def settings(inp):
         "slack_channel_id": text_of(pick("slack_channel_id")).strip(),
         "slack_look": {"old": "old", "full": "full"}.get(text_of(pick("slack_look", "new")).strip().lower(), "new"),
         "slack_features": text_of(inp.get("slack_features")), "slack_buttons": text_of(inp.get("slack_buttons")),
-        "slack_mention": text_of(inp.get("slack_mention")).strip(), "slack_mask_pii": truthy(inp.get("slack_mask_pii"), True),
+        "slack_mention": text_of(inp.get("slack_mention")).strip(), "slack_mask_pii": truthy(inp.get("slack_mask_pii"), False),
+        "genie_mask_pii": truthy(inp.get("slack_mask_pii"), True),      # what goes to the AI stays masked unless told "no"
         "slack_thread_ts": text_of(inp.get("slack_thread_ts")).strip(),
+        "jira_host": text_of(pick("jira_host")).strip(),
         "max_table_rows": max(1, min(500, to_int(inp.get("max_table_rows"), 25))),
     }
     return cfg
@@ -622,12 +692,13 @@ def patch_blocks(blocks, line, remove, keep_open=False):
     found = False
     for block in list(blocks):
         if block.get("block_id") == STATUS_BLOCK_ID:
-            text = stacked(status_text(blocks), line, keep_open)
+            text = stacked(status_text(blocks), line, keep_open) if line is not None else None   # None: the buttons only
             if block.get("type") == "section":                 # the status line with its Take it button
-                block["text"] = {"type": "mrkdwn", "text": text}
+                if text is not None:
+                    block["text"] = {"type": "mrkdwn", "text": text}
                 if (block.get("accessory") or {}).get("action_id") in remove:
                     block.pop("accessory")
-            else:
+            elif text is not None:
                 block["elements"] = [{"type": "mrkdwn", "text": text}]
             found = True
         elif block.get("type") == "actions" and text_of(block.get("block_id")).startswith(ACTIONS_BLOCK_ID):
@@ -658,16 +729,80 @@ def patch_blocks(blocks, line, remove, keep_open=False):
     return found
 
 
-def patch_activity(blocks, line):
+def patch_activity(blocks, line, drop=None):
     """Put `line` first in the grey activity block at the end of `blocks` (ACTIVITY_BLOCK_ID), at most STATUS_LINES, newest first;
-    the block is added at the very end the first time."""
+    the block is added at the very end the first time. drop: a regex; older lines that match it go (a line this one replaces)."""
     for block in blocks:
         if block.get("block_id") == ACTIVITY_BLOCK_ID:
             elements = block.get("elements") or []
             old = [l for l in text_of(elements[0].get("text") if elements else "").split("\n") if l.strip()]
+            if drop:
+                old = [l for l in old if not re.search(drop, l)]
             block["elements"] = [mrk("\n".join(([line] + old)[:STATUS_LINES]))]
             return
     blocks.append({"type": "context", "block_id": ACTIVITY_BLOCK_ID, "elements": [mrk(line)]})
+
+
+def activity_target(lists):
+    """Of a message's block lists, the one that holds the alert (its status or its buttons), else the last one: the attachment of
+    the red-bar look."""
+    return next((b for b in lists if any(x.get("block_id") == STATUS_BLOCK_ID or text_of(x.get("block_id")).startswith(ACTIONS_BLOCK_ID)
+                                         for x in b if isinstance(x, dict))), lists[-1])
+
+
+def add_button(blocks, element):
+    """Put `element` in the alert's own button row (block id error_notification_actions|...), replacing a button with the same
+    action id; nested rows (the grid's boxes) too. Returns whether a row took it."""
+    done = False
+    for block in blocks:
+        if not isinstance(block, dict):
+            continue
+        if block.get("type") == "actions" and text_of(block.get("block_id")).startswith(ACTIONS_BLOCK_ID):
+            kept = [e for e in block.get("elements", []) if e.get("action_id") != element["action_id"]]
+            # before the person picker, so the buttons stay together
+            at = next((n for n, e in enumerate(kept) if e.get("type") != "button"), len(kept))
+            block["elements"] = kept[:at] + [element] + kept[at:]
+            done = True
+        elif block.get("type") == "layout":
+            for row in block.get("rows") or []:
+                for item in row.get("items") or []:
+                    inner = dict(item.get("block") or {})
+                    if isinstance(inner.get("child_blocks"), list):
+                        inner["child_blocks"] = [dict(k) for k in inner["child_blocks"]]
+                        done = add_button(inner["child_blocks"], element) or done
+                    item["block"] = inner
+        elif block.get("type") == "container" and isinstance(block.get("child_blocks"), list):
+            block["child_blocks"] = [dict(k) for k in block["child_blocks"]]
+            done = add_button(block["child_blocks"], element) or done
+    return done
+
+
+def rewrite_message(cfg, channel, ts, message, edit, deadline):
+    """chat.update of a message with `edit(blocks)` applied to a copy of each of its block lists. -> (updated, error, the message
+    as sent: {text, blocks, attachments})."""
+    top, attachments = edit_message(message, edit)
+    return send_edited(cfg, channel, ts, message, top, attachments, deadline)
+
+
+def send_edited(cfg, channel, ts, message, top, attachments, deadline):
+    """chat.update with the block lists edit_message() made from `message`. -> (updated, error, the message as sent)."""
+    # A message posted as one attachment (the red bar) has no top-level text on purpose: Slack shows that text above the card. An
+    # edit must not give it one, so the "Error alert" fallback is only for a message that holds blocks at its top level, and the
+    # one an earlier edit already put on a card is cleared (text "" is what removes it).
+    shown = text_of(message.get("text"))
+    carded = any(isinstance(a, dict) for a in attachments)
+    if carded and shown.strip() in ("", "Error alert"):
+        shown = ""
+    elif not shown:
+        shown = "Error alert"
+    payload = {"channel": channel, "ts": ts, "text": shown}
+    sent = {"text": shown}
+    if top is not None:
+        payload["blocks"] = sent["blocks"] = top
+    if carded:
+        payload["attachments"] = sent["attachments"] = attachments
+    body, err = slack_call(cfg, "chat.update", payload, deadline)
+    return body is not None, err or "", sent
 
 
 def update_message(cfg, click, line, remove, deadline, keep_open=False, bottom=False):
@@ -680,30 +815,13 @@ def update_message(cfg, click, line, remove, deadline, keep_open=False, bottom=F
     if bottom:
         lists = []
         top, attachments = edit_message(message, lists.append)
-        # the list that holds the alert (its status or its buttons), else the last one: the attachment of the red-bar look
-        target = next((b for b in lists if any(x.get("block_id") == STATUS_BLOCK_ID or text_of(x.get("block_id")).startswith(ACTIONS_BLOCK_ID)
-                                                for x in b if isinstance(x, dict))), lists[-1])
-        patch_activity(target, line)
+        patch_activity(activity_target(lists), line)
     else:
         top, attachments = edit_message(message, lambda blocks: seen.append(patch_blocks(blocks, line, remove, keep_open)))
         if not any(seen):
             return False, "the message has no status block"
-    # A message posted as one attachment (the red bar) has no top-level text on purpose: Slack shows that text above the card. An
-    # edit must not give it one, so the "Error alert" fallback is only for a message that holds blocks at its top level, and the
-    # one an earlier edit already put on a card is cleared (text "" is what removes it).
-    shown = text_of(message.get("text"))
-    carded = any(isinstance(a, dict) for a in attachments)
-    if carded and shown.strip() in ("", "Error alert"):
-        shown = ""
-    elif not shown:
-        shown = "Error alert"
-    payload = {"channel": click["channel"], "ts": click["message_ts"], "text": shown}
-    if top is not None:
-        payload["blocks"] = top
-    if any(isinstance(a, dict) for a in attachments):
-        payload["attachments"] = attachments
-    body, err = slack_call(cfg, "chat.update", payload, deadline)
-    return body is not None, err or ""
+    ok, err, _ = send_edited(cfg, click["channel"], click["message_ts"], message, top, attachments, deadline)
+    return ok, err
 
 
 # ------------------------------------------------------------------------------------------------ the error log table
@@ -1003,6 +1121,8 @@ class Run(object):
         if not cfg["workato_api_token"]:
             return
         base = dict(base_fields or {})
+        if self.job["master"].startswith(SUMMARY_PREFIX):           # a summary message is about many errors: it has no row
+            return
         if not self.row and not self.job["master"]:
             self.warnings.append("no error log row for this click, and no job to make one for")
             return
@@ -1033,6 +1153,7 @@ def refuse(run, why, line):
 
 
 NO_REPROCESS_RIGHT = "Sorry, you do not have privilege to reprocess this job."
+NO_JIRA_RIGHT = "Sorry, you do not have privilege to create Jira tickets."
 
 
 def not_allowed_to_reprocess(cfg, user_id, channel=""):
@@ -1257,7 +1378,7 @@ def message_text(message, cfg, limit=3000):
                 line = "".join(parts).strip() if block.get("type") == "rich_text" else " ".join(p.strip() for p in parts if p.strip())
                 if line:
                     lines.append(line)
-    return clip(mask(cfg, "\n".join(lines)), limit)
+    return clip("\n".join(lines), limit)
 
 
 def genie_prompt(run):
@@ -1273,9 +1394,12 @@ def genie_prompt(run):
              ("Error time", row("Error TimeStamp")), ("Systems (source > Workato > target)", systems if row("Source System") or row("Target System") else ""),
              ("Status in the error log", row("Status")), ("Reprocessed so far", "{} time(s)".format(row("Reprocess Count")) if row("Reprocess Count") else ""),
              ("Alert reference", job.get("signature")),
-             ("Error message (error log)", clip(mask(cfg, row("Error Message")), 1500))]
+             ("Error message (error log)", clip(row("Error Message"), 1500))]
     facts = "\n".join("- {}: {}".format(k, text_of(v).strip()) for k, v in lines if text_of(v).strip()) or "- (the alert carried no ids)"
-    return clip(GENIE_BRIEF.format(facts=facts, alert=message_text(click["message"], cfg) or "(the alert text was not part of the click)",
+    alert = message_text(click["message"], cfg)
+    if cfg["genie_mask_pii"]:                     # Slack shows addresses; what goes to the AI does not (unless told "no")
+        facts, alert = (EMAIL_RE.sub(lambda m: "•••@" + m.group().split("@", 1)[1], x) for x in (facts, alert))
+    return clip(GENIE_BRIEF.format(facts=facts, alert=alert or "(the alert text was not part of the click)",
                                    master=job.get("master") or "?", recipe_id=job.get("recipe_id") or "?",
                                    job_id=job.get("job_id") or job.get("master") or "?"), 12000)
 
@@ -1742,8 +1866,247 @@ def genie_flow(inp, cfg, result, warnings, now, deadline):
         run.write(common_fields(user, now, "Diagnose", result["result"], run.stored))
 
 
+# ------------------------------------------------------------------------------------------------ Create Jira ticket
+#
+# Two calls of this step, with the recipe's Jira step between them (user, 2026-12-02), the way Diagnosis works with the genie:
+#   1. the CLICK on "Create Jira ticket" (do_jira) -> the button leaves the alert (so nobody makes a second ticket), "Jira ticket
+#      requested by <who>" goes in grey at the bottom of it, a "Creating a Jira ticket..." reply goes in the thread, and the step
+#      RETURNS action = create_jira with the ticket's fields (jira_summary, jira_description, jira_business_value, jira_priority,
+#      jira_labels, jira_impact) and jira_context (where to answer, and the alert as it now is).
+#   2. the recipe's IF on action = create_jira runs its Jira "Create issue" step (connection 22578874, project and people as in
+#      recipe 74527689), then calls this step again with jira_context and the new ticket's key and self link (or jira_error when
+#      the Jira step failed). jira_flow turns the "Creating..." reply into the ticket (key, link, summary, priority, who asked),
+#      puts a link to it on the alert, and says so at the bottom; a failure says why and puts the button back.
+# Nothing here calls Jira: that is the recipe's step, with the team's own connection.
+
+JIRA_DONE_RE = r"Jira ticket requested|Jira ticket <[^>]+> created|Jira ticket [A-Z][A-Z0-9_]*-\d+ created"
+
+
+def jira_in_progress(message):
+    """Whether this alert already has a ticket, or one on its way: the grey line a click leaves at its bottom."""
+    for blocks in blocks_of(message):
+        for block in blocks:
+            if isinstance(block, dict) and block.get("block_id") == ACTIVITY_BLOCK_ID:
+                text = " ".join(text_of(e.get("text")) for e in block.get("elements") or [] if isinstance(e, dict))
+                if re.search(JIRA_DONE_RE, text):
+                    return True
+    return False
+
+
+def jira_escape(text):
+    return re.sub(r"([\[\]{}|*_])", r"\\\1", text_of(text))
+
+
+def jira_fallback_draft(run):
+    """A ticket from the alert as Slack shows it, for a button that carries none (cut short, or from an older alert)."""
+    job = run.job
+    text = message_text(run.click["message"], run.cfg, 2500) or "(the alert text was not part of the click)"
+    first = text.split("\n", 1)[0]
+    name = job.get("recipe_name") or "a Workato recipe"
+    return {"s": clip(re.sub(r"\s+", " ", "{}: {}".format(name, first)), 250),
+            "d": "h3. The alert\n{noformat}\n" + text.replace("{noformat}", "{ noformat}") + "\n{noformat}",
+            "b": "A Workato integration failed ({}): {}".format(name, clip(first, 300)), "i": "",
+            "p": JIRA_PRIORITIES.get(text_of(job.get("priority")).strip().lower(), JIRA_PRIORITIES["medium"]), "l": "workato-error"}
+
+
+def find_element(message, action_id):
+    """The first button (or other element) with this action id anywhere in the message, or None."""
+    for blocks in blocks_of(message):
+        for block in blocks:
+            for item in nested(block):
+                for element in (item.get("elements") or []) + (item.get("actions") or []) if isinstance(item, dict) else []:
+                    if isinstance(element, dict) and element.get("action_id") == action_id:
+                        return element
+    return None
+
+
+def jira_edit(cfg, channel, ts, message, line, deadline, add=None):
+    """The alert without the Create Jira ticket button, `line` at its bottom in place of any older Jira line, and `add` (a link
+    to the ticket, or the button back) in its row of buttons. -> (updated, error, the message as sent)."""
+    lists = []
+    top, attachments = edit_message(message, lists.append)
+    if not lists:
+        return False, "the alert has no blocks", {}
+    for blocks in lists:
+        patch_blocks(blocks, None, {ACT_JIRA})
+    patch_activity(activity_target(lists), line, drop=r"Jira ticket")
+    if add:
+        for blocks in lists:
+            add_button(blocks, add)
+    return send_edited(cfg, channel, ts, message, top, attachments, deadline)
+
+
+def recipe_editor(cfg, recipe_id, deadline):
+    """(name, email, note) of who saved the recipe last: the ticket's assignee (user, 2026-12-02)."""
+    if not (cfg["workato_api_token"] and recipe_id):
+        return "", "", "no workato_api_token or recipe id: the recipe's last editor was not read"
+    try:
+        body = workato_get(cfg, "/recipes/{}?exclude_code=yes".format(urllib_parse.quote(recipe_id)), deadline)
+    except Exception as exc:  # noqa: BLE001
+        return "", "", "the recipe's last editor was not read: " + clip(str(exc), 160)
+    email = text_of(body.get("version_author_email")).strip()
+    return text_of(body.get("version_author_name")).strip(), email, "" if email else "the recipe has no last editor email"
+
+
+def csv_name(path):
+    return text_of(path).rsplit("/", 1)[-1]
+
+
+def do_jira(run):
+    """'Create Jira ticket': take the button away, tell the thread, hand the recipe the ticket's fields (see the block above)."""
+    cfg, job, user, now, result, click = run.cfg, run.job, run.user, run.now, run.result, run.click
+    if not job["master"]:
+        return refuse(run, "no job", "This message does not say which error to make a Jira ticket for.")
+    if jira_in_progress(click["message"]):
+        return refuse(run, "already requested", "A Jira ticket for this error was already asked for: it is in the thread.")
+    try:
+        value = json.loads(click["value"]) if click["value"].strip().startswith("{") else {}
+    except ValueError:
+        value = {}
+    draft = unpack_jira(as_dict(value).get("z"))
+    if not text_of(draft.get("s")).strip():
+        draft = jira_fallback_draft(run)
+        run.warnings.append("the button carried no ticket fields: the ticket was made from the alert's text")
+    result["handled"] = True
+    thread_ts = click["thread_ts"] or click["message_ts"]
+    button = find_element(click["message"], ACT_JIRA)            # put back if the ticket cannot be made
+    line = "{} *Jira ticket requested* by <@{}> · {}".format(JIRA_ICON, user["id"], slack_when(now))
+    message = {k: click["message"][k] for k in ("text", "blocks", "attachments") if k in click["message"]}
+    if cfg["slack_bot_token"] and cfg["update_message"] and click["channel"] and click["message_ts"] and blocks_of(message):
+        ok, err, sent = jira_edit(cfg, click["channel"], click["message_ts"], message, line, run.deadline)
+        result["message_updated"] = ok
+        if ok:
+            message = sent
+        elif err:
+            run.warnings.append("message not updated: " + clip(err, 200))
+    progress_ts = ""
+    if cfg["slack_bot_token"] and cfg["thread_reply"] and click["channel"] and thread_ts:
+        body, err = slack_call(cfg, "chat.postMessage", {"channel": click["channel"], "thread_ts": thread_ts, "unfurl_links": False,
+                                                        "text": JIRA_ICON + " Creating a Jira ticket…",
+                                                        "blocks": [sl_section(JIRA_ICON + " Creating a Jira ticket…  :loading-2:"),
+                                                                   sl_context("Asked by {}".format(sx(user["name"])))]}, run.deadline)
+        result["thread_posted"] = body is not None
+        progress_ts = text_of(as_dict(body).get("ts"))
+        if err:
+            run.warnings.append("thread reply not posted: " + clip(err, 200))
+    link = ""
+    if cfg["slack_bot_token"] and click["channel"] and thread_ts:
+        link, why = get_permalink(cfg, click["channel"], thread_ts, run.deadline)
+        if why:
+            run.warnings.append("Slack link not read: " + clip(why, 160))
+    asked = "Requested from Slack by {}{} on {}{}.".format(
+        jira_escape(user["name"]), " ({})".format(jira_escape(user["email"])) if user["email"] else "",
+        now.strftime("%d %b %Y, %H:%M %Z").strip(), " · [Slack alert|{}]".format(link) if safe_url(link) else "")
+    description = (text_of(draft.get("d")).strip() + "\n\n----\n_{}_".format(asked)).strip()
+    path, file_url = text_of(draft.get("f")).strip(), safe_url(draft.get("u"))
+    if file_url:                                       # at the very end, so it is easy to find (the file is attached as well)
+        description += "\n\nAll errors (CSV, this link expires in 7 days): " + file_url
+    editor_name, editor_email, why = recipe_editor(cfg, job["recipe_id"], run.deadline)
+    if why:
+        run.warnings.append(why)
+    context = {"v": 1, "channel": click["channel"], "thread_ts": thread_ts, "progress_ts": progress_ts, "message_ts": click["message_ts"],
+               "master": job["master"], "recipe_id": job["recipe_id"], "job_id": job["job_id"], "recipe_name": job["recipe_name"],
+               "user_id": user["id"], "user_name": user["name"], "t": now.isoformat(), "summary": text_of(draft.get("s")),
+               "priority": text_of(draft.get("p")), "button": button, "message": message, "jira_host": cfg["jira_host"],
+               "assignee": editor_name or editor_email, "attachment": csv_name(path)}
+    result.update({"jira_requested": True, "result": "Jira ticket requested", "jira_summary": clip(text_of(draft.get("s")), 250),
+                   "jira_description": description, "jira_business_value": text_of(draft.get("b")) or text_of(draft.get("s")),
+                   "jira_impact": text_of(draft.get("i")), "jira_priority": text_of(draft.get("p")) or JIRA_PRIORITIES["medium"],
+                   "jira_labels": text_of(draft.get("l")),
+                   "jira_reporter_email": user["email"], "jira_assignee_email": editor_email,
+                   "jira_attachment_path": path, "jira_attachment_name": csv_name(path),
+                   "jira_context": json.dumps(context, separators=(",", ":"), ensure_ascii=False)})
+    run.write(common_fields(user, now, "Jira", "Jira ticket requested", run.stored))
+
+
+def jira_flow(inp, cfg, result, warnings, now, deadline):
+    """The second call: the recipe's Jira step has run. The "Creating..." reply becomes the ticket, and the alert links to it."""
+    try:
+        ctx = json.loads(text_of(inp.get("jira_context"))) if text_of(inp.get("jira_context")).strip() else {}
+    except ValueError:
+        ctx = {}
+    ctx = ctx if isinstance(ctx, dict) else {}
+    channel, thread_ts = text_of(ctx.get("channel")), text_of(ctx.get("thread_ts"))
+    progress_ts, message_ts = text_of(ctx.get("progress_ts")), text_of(ctx.get("message_ts")) or text_of(ctx.get("thread_ts"))
+    key = text_of(inp.get("jira_issue_key")).strip()
+    url = jira_browse_url(key, inp.get("jira_issue_self"), inp.get("jira_issue_url"), cfg["jira_host"] or text_of(ctx.get("jira_host")))
+    asker_id, asker = text_of(ctx.get("user_id")), text_of(ctx.get("user_name")).strip() or "someone"
+    result.update({"channel": channel, "message_ts": message_ts, "master_job_id": text_of(ctx.get("master")),
+                   "recipe_id": text_of(ctx.get("recipe_id")), "user_id": asker_id, "user_name": asker, "action": "create_jira",
+                   "handled": True, "jira_issue_key": key, "jira_issue_url": url})
+    if not (channel and thread_ts):
+        result["error"] = "jira_context is needed (the jira_context the Create Jira ticket click returned): it says which thread to answer in"
+        return
+    if not cfg["slack_bot_token"]:
+        result["error"] = "no slack_bot_token"
+        return
+    who = "<@{}>".format(asker_id) if asker_id else sx(asker)
+    when = slack_when(now)
+    problem = "" if key else clip(text_of(inp.get("jira_error")).strip() or "the Jira step gave back no ticket key", 300)
+    if key:
+        ticket = "<{}|{}>".format(sl_url(url), sx(key)) if url else "`{}`".format(sx(key))
+        lines = ["{} *Jira ticket {} created*".format(JIRA_ICON, ticket)]
+        if text_of(ctx.get("summary")).strip():
+            lines.append("*Summary:* " + sx(clip(ctx["summary"], 250)))
+        if text_of(ctx.get("priority")).strip():
+            lines.append("*Priority:* " + sx(ctx["priority"]))
+        if "assignee" in ctx:                                   # a context from before this change says nothing
+            person = text_of(ctx.get("assignee")).strip()
+            if person and text_of(inp.get("jira_assignee_id")).strip():
+                lines.append("*Assignee:* {} (last updated the recipe)".format(sx(person)))
+            else:
+                lines.append("*Assignee:* the default person ({})".format(
+                    "no Jira account found for {}".format(sx(person)) if person else "the recipe's last editor is not known"))
+        if text_of(ctx.get("attachment")).strip():
+            lines.append("*All errors:* {}".format(
+                "`{}` attached".format(sx(ctx["attachment"])) if text_of(inp.get("jira_attachment")).strip()
+                else "the CSV could not be attached; its link is at the end of the description"))
+        blocks = [sl_section("\n".join(lines)), sl_context("Requested by {} · {}".format(who, when))]
+        text = clip("Jira ticket {} created: {}".format(key, text_of(ctx.get("summary"))), 3000)
+        bottom = "{} *Jira ticket {} created* · requested by {} · {}".format(JIRA_ICON, ticket, who, when)
+        add = jira_link_button({"key": key, "url": url}) if url else None
+    else:
+        blocks = [sl_section("⚠️ *The Jira ticket could not be created*: {}\nClick *Create Jira ticket* on the alert to try again.".format(
+            sx(problem))), sl_context("Asked by {} · {}".format(who, when))]
+        text = "The Jira ticket could not be created: " + problem
+        bottom = "⚠️ *Jira ticket not created* (asked by {}) · {}".format(who, when)
+        add = ctx.get("button") if isinstance(ctx.get("button"), dict) and ctx["button"].get("action_id") == ACT_JIRA else None
+    # the thread: the "Creating a Jira ticket..." reply becomes the answer, in the same place; a new reply only if it cannot be edited
+    body, err = None, ""
+    if progress_ts:
+        body, err = slack_call(cfg, "chat.update", {"channel": channel, "ts": progress_ts, "text": text, "blocks": blocks}, deadline)
+        if body is None:
+            warnings.append("the Creating reply was not updated ({}); posted the ticket as a new reply".format(clip(err, 160)))
+    if body is None and cfg["thread_reply"]:
+        body, err = slack_call(cfg, "chat.postMessage", {"channel": channel, "thread_ts": thread_ts, "text": text, "blocks": blocks,
+                                                        "unfurl_links": False}, deadline)
+    result["jira_posted"] = body is not None
+    if body is None and err:
+        warnings.append("thread reply not posted: " + clip(err, 200))
+    # the alert: a link to the ticket in its row of buttons (or the button back), and the line at the bottom
+    message = ctx.get("message")
+    if cfg["update_message"] and isinstance(message, dict) and blocks_of(message) and message_ts:
+        ok, err, _ = jira_edit(cfg, channel, message_ts, message, bottom, deadline, add)
+        result["message_updated"] = ok
+        if not ok and err:
+            warnings.append("message not updated: " + clip(err, 200))
+    if key:
+        result["result"] = "Jira ticket {} created".format(key)
+    else:
+        result.update({"result": "Jira ticket not created", "error": "Jira ticket not created: " + problem})
+    if cfg["workato_api_token"] and ctx.get("master"):               # the Action Log keeps who asked, and what came of it
+        click = {"channel": channel, "message_ts": message_ts, "thread_ts": thread_ts, "message": {}, "value": "", "block_id": "",
+                 "action_id": ACT_JIRA, "selected_user": "", "user_id": asker_id, "user_name": asker}
+        job = {"master": text_of(ctx.get("master")), "recipe_id": text_of(ctx.get("recipe_id")), "job_id": text_of(ctx.get("job_id")),
+               "recipe_name": text_of(ctx.get("recipe_name")), "environment": "", "priority": "", "signature": "", "table": ""}
+        user = {"id": asker_id, "name": asker, "email": "", "note": ""}
+        run = Run(cfg, click, job, user, now, result, warnings, deadline)
+        run.load_row()
+        run.write(common_fields(user, now, "Jira", result["result"], run.stored))
+
+
 HANDLERS = {"reprocess": do_reprocess, "acknowledge": do_acknowledge, "resolve": do_resolve, "assign": do_assign,
-            "feedback": do_feedback, "check": do_check, "call_genie": do_diagnose}
+            "feedback": do_feedback, "check": do_check, "call_genie": do_diagnose, "create_jira": do_jira}
 
 
 # ================================================================================================ POST: the alert
@@ -1765,7 +2128,9 @@ HANDLERS = {"reprocess": do_reprocess, "acknowledge": do_acknowledge, "resolve":
 
 SLACK_FEATURES = ("headers", "bar", "grid", "cards", "panels", "datatables", "tables", "rich", "feedback",
                   "chips", "tiles", "adaptive", "charts", "markdown", "dividers", "flow", "headline", "professional", "status_last", "footer", "card_icons",
-                  "flow_icons", "clock_icon", "records_after_error", "meta_context")
+                  "flow_icons", "clock_icon", "records_after_error", "meta_context", "meta_after_records", "error_log_button")
+# error_log_button (user, 2026-12-02: "remove error log button, not at all useful"): off by default on the alert and on the summary;
+# "+error_log_button" brings it back.
 # bar IS back in the default set (user, 2026-11-21: "bring this format back, let the show more button be visible"): one red
 # attachment reading as an error at a glance. grid is NOT default alongside it: Slack refuses the grid's layout block outright
 # inside an attachment ("Block type is not supported in this container"), every time, so asking for both would only cost a
@@ -1797,14 +2162,18 @@ SLACK_FEATURES = ("headers", "bar", "grid", "cards", "panels", "datatables", "ta
 # meta_context (user, 2026-11-23: "bring this section as context: Will not auto retry · 21 Nov · 8:52 PM PST · DEVELOPMENT"): the
 # retry / time / environment line under the headline is a small grey context block, not a section. It only applies with headline on
 # (-headline keeps the old bold section holding both). "-meta_context" puts it back as a section.
+# meta_after_records (user, 2026-12-01: "bring this part after failed record tables divider, before where it broke ... want people to
+# pay attention to error"): the retry / time / environment line moves from under the headline to after the error and the failed
+# records, with a divider on each side, right before Where it broke. Only with headline on, and not in +professional.
+# "-meta_after_records" puts it back under the headline.
 # professional (user, 2026-11-22, then set aside the same day): summary first and details after, the status with Take it right
 # under the title, no decorative emojis, the time in each reader's own time zone. It is still here and is OFF by default:
 # "+professional" asks for it.
 DEFAULT_FEATURES = ("headers", "bar", "cards", "panels", "datatables", "tables", "rich", "feedback", "dividers", "flow", "headline",
-                    "status_last", "records_after_error", "meta_context")
+                    "status_last", "records_after_error", "meta_context", "meta_after_records")
 BAR_COLOR = "#DC2626"         # the short look sits in one attachment with a red bar: it reads as an error at a glance
 LAST_SENT = {}                # the last message posted (for the command line preview)
-SLACK_BUTTONS = ("reprocess", "acknowledge", "resolve", "assign", "diagnose")
+SLACK_BUTTONS = ("reprocess", "acknowledge", "resolve", "assign", "diagnose", "jira")   # jira: only when alert_json asks for it
 SL_HEADER, SL_SECTION, SL_FIELD, SL_BUTTON = 150, 2900, 1900, 75
 SL_CARD_TEXT, SL_CARD_BODY, SL_CAROUSEL = 150, 200, 10
 SL_TABLE_ROWS, SL_TABLE_COLS, SL_TABLE_CHARS, SL_CELL = 100, 20, 9000, 280
@@ -1929,7 +2298,7 @@ def mono_s(value):
 
 
 def mask(cfg, text):
-    """Slack is wider than an inbox: emails are shown as •••@domain (slack_mask_pii)."""
+    """With slack_mask_pii = yes emails are shown as •••@domain; by default they are shown (user, 2026-12-02)."""
     text = text_of(text)
     return EMAIL_RE.sub(lambda m: "•••@" + m.group().split("@", 1)[1], text) if cfg["slack_mask_pii"] else text
 
@@ -2034,10 +2403,152 @@ def button_context(f):
     return json.dumps(data, separators=(",", ":"), ensure_ascii=False)[:1900]
 
 
+def gated_value(f, key, field):
+    """button_context plus the extra people who may press this button (f[field], 'U1,U2'), under `key`."""
+    value = button_context(f)
+    if not g(f, field):
+        return value
+    return json.dumps(dict(json.loads(value), **{key: f[field]}), separators=(",", ":"), ensure_ascii=False)
+
+
+# ---- the Jira ticket (user, 2026-12-02)
+#
+# The notifier (error_notification.py) works the ticket out from what the alert knows and hands it on in alert_json "jira":
+# summary, description (and a shorter one), business value, impact, priority, labels. "jira_button" says whether the alert shows
+# "Create Jira ticket" (allowed_jira_ticket_creation and jira_ticket_via_slack, and not auto_create_jira_ticket); "jira_auto"
+# says the recipe creates the ticket itself, and then the post gets its key (jira_issue_key + jira_issue_self) and shows a link to
+# it instead. An auto ticket that did not come back (the Jira step failed) gets the button, so a person can still make one.
+# The fields ride in the button itself, zlib-packed (Slack keeps a button's value to 2,000 characters; the error log table has no
+# column for them), so the click needs nothing but the payload. The click and what follows: do_jira and jira_flow below.
+
+JIRA_VALUE_MAX = 2000
+JIRA_ICON = ":jira-new:"           # user, 2026-12-02: the workspace's own Jira emoji, on the button and every Jira line
+JIRA_PRIORITIES = {"critical": "Highest (P0)", "high": "High (P1)", "medium": "Medium (P2)", "low": "Low (P3)"}
+JIRA_LINK_ID = LINK_PREFIX + "jira"
+JIRA_REQUESTED_RE = r"Jira ticket requested"          # the activity line a click leaves until the ticket is there
+
+
+def pack_jira(draft):
+    raw = json.dumps(draft, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    return base64.urlsafe_b64encode(zlib.compress(raw, 9)).decode("ascii")
+
+
+def unpack_jira(text):
+    """The draft a button carries, or {} when it carries none (or it cannot be read)."""
+    text = text_of(text).strip()
+    if not text:
+        return {}
+    try:
+        data = json.loads(zlib.decompress(base64.urlsafe_b64decode(text + "=" * (-len(text) % 4))).decode("utf-8"))
+    except Exception:  # noqa: BLE001 - a cut or foreign value: the click builds the ticket from the message instead
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def jira_draft_of(f):
+    draft = f.get("jira") if isinstance(f, dict) else None
+    return draft if isinstance(draft, dict) and text_of(draft.get("summary")).strip() else None
+
+
+def jira_value(f):
+    """The Create Jira ticket button's value: the job (as every button has it) and the packed ticket, made shorter until it fits."""
+    base = json.loads(gated_value(f, "aj", "allowed_jira"))
+    d = jira_draft_of(f) or {}
+    full, short, business = d.get("description", ""), d.get("description_short", ""), d.get("business_value", "")
+    file = f.get("file") if isinstance(f.get("file"), dict) else {}
+    files = {k: v for k, v in (("f", file.get("path")), ("u", file.get("url"))) if v}      # the summary's CSV
+    for desc, value in ((full, business), (short, business), (short, clip(business, 800)), (clip(short, 400), clip(business, 400)),
+                        ("", clip(business, 200))):
+        packed = pack_jira(dict({"s": d.get("summary", ""), "d": desc, "b": value, "i": clip(d.get("impact", ""), 1200),
+                                 "p": d.get("priority", ""), "l": d.get("labels", "")}, **files))
+        text = json.dumps(dict(base, z=packed), separators=(",", ":"), ensure_ascii=False)
+        if len(text) <= JIRA_VALUE_MAX:
+            return text
+    if files:                                        # the file matters more than the words: it has every error
+        packed = pack_jira(dict({"s": clip(d.get("summary", ""), 150), "p": d.get("priority", "")}, **files))
+        text = json.dumps(dict(base, z=packed), separators=(",", ":"), ensure_ascii=False)
+        if len(text) <= JIRA_VALUE_MAX:
+            return text
+    return json.dumps(base, separators=(",", ":"), ensure_ascii=False)
+
+
+DEFAULT_JIRA_HOST = "https://coursera.atlassian.net"       # the company's Jira site (input jira_host overrides it)
+
+
+def jira_site(host):
+    """'coursera.atlassian.net', 'https://coursera.atlassian.net/' or a full page of it, as 'https://coursera.atlassian.net'; '' when
+    it is not a host."""
+    text = text_of(host).strip()
+    if not text:
+        return ""
+    if not re.match(r"^[a-z][a-z0-9+.-]*://", text, re.I):
+        text = "https://" + text
+    parts = urllib_parse.urlsplit(text)
+    ok = parts.scheme in ("http", "https") and re.match(r"^[A-Za-z0-9.-]+(:\d{1,5})?$", parts.netloc or "")
+    return "{}://{}".format(parts.scheme.lower(), parts.netloc.lower()) if ok else ""
+
+
+def jira_browse_url(key, self_url="", url="", host=""):
+    """The ticket's page. The given url, else <jira_host>/browse/<key>. Without a host: the site in the API's self link, unless
+    that is Atlassian's gateway (api.atlassian.com, what an OAuth connection returns: user, 2026-12-02, the link opened there and
+    not on the company's site), then DEFAULT_JIRA_HOST."""
+    if safe_url(url):
+        return url
+    if not text_of(key).strip():
+        return ""
+    base = jira_site(host)
+    if not base:
+        site = jira_site(self_url)
+        base = site if site and urllib_parse.urlsplit(site).netloc.lower().split(":")[0] not in ("api.atlassian.com",) else ""
+    return "{}/browse/{}".format(base or DEFAULT_JIRA_HOST, urllib_parse.quote(text_of(key).strip()))
+
+
+def show_jira_button(f, look):
+    if not (look.has("jira") and jira_draft_of(f)) or g(f, "jira_issue"):
+        return False
+    if f.get("jira_button"):
+        return True
+    return bool(f.get("jira_auto") and f.get("jira_via_slack", True))      # the auto ticket did not come back: a person can make one
+
+
+CONFIRM_TEXT_MAX = 300             # Slack keeps a confirm dialog's text to this
+
+
+def jira_confirm_text(draft):
+    """What the pop-up shows (user, 2026-12-02: "I would like to see a summary of what is being created in Jira", then "the pop-up
+    does not support markup ... use symbols and new lines to show details"): the ticket about to be made, one labelled line each
+    for its summary, priority and what is affected, not how it gets done. A confirm dialog's text is shown as it is, so no mrkdwn
+    here (no *, no &amp;): plain words, "Label: value" and new lines. A line that does not fit is shortened with an ellipsis, and the
+    impact, the last line, only gets the room the others leave."""
+    def one_line(text, limit):
+        flat = re.sub(r"\s+", " ", text_of(text)).strip()
+        return flat if len(flat) <= limit else flat[: limit - 1].rstrip() + "…"
+    summary, priority = one_line(draft.get("summary"), 150), one_line(draft.get("priority"), 30)
+    impact = re.split(r"(?<=[.!?])\s", one_line(draft.get("impact"), 400), maxsplit=1)[0]
+    lines = [x for x in ("Summary: " + summary if summary else "", "Priority: " + priority if priority else "") if x]
+    room = CONFIRM_TEXT_MAX - len("\n".join(lines)) - 1
+    if impact and room >= len("Impact: ") + 30:                       # too little room for a useful line: leave it out
+        lines.append(one_line("Impact: " + impact, room))
+    return clip("\n".join(lines), CONFIRM_TEXT_MAX) or "Create a Jira ticket for this error."
+
+
+def jira_button(f, look):
+    pro = look.on("professional")
+    return {"type": "button", "text": pt("Create Jira ticket" if pro else "{} Create Jira ticket".format(JIRA_ICON)),
+            "action_id": ACT_JIRA, "value": jira_value(f),
+            "confirm": {"title": pt("Create this Jira ticket?", 100), "text": pt(jira_confirm_text(jira_draft_of(f) or {}), CONFIRM_TEXT_MAX),
+                        "confirm": pt("Yes, create it", 30), "deny": pt("Cancel", 30)}}
+
+
+def jira_link_button(issue):
+    return {"type": "button", "text": pt("{} {}".format(JIRA_ICON, issue["key"])), "url": sl_url(issue["url"]), "action_id": JIRA_LINK_ID}
+
+
 def link_list(f):
     """[(label, url, style)] for the buttons that open a page."""
     links, out = g(f, "links", {}), []
-    for label, url, style in (("View job", g(f, "job_url"), "primary"), ("Open recipe", g(f, "recipe_url"), None),
+    # no "Open recipe" button (user, 2026-12-02: "View job can serve the purpose")
+    for label, url, style in (("View job", g(f, "job_url"), "primary"),
                               ("Error file", g(links, "error_file"), None), ("Runbook", g(links, "runbook"), None),
                               ("Error log", g(links, "error_log"), None)):
         if safe_url(url):
@@ -2459,6 +2970,7 @@ def b_actions(f, look, cfg):
     master = g(f, "master") or g(f, "job_handle")
     if look.buttons and master and g(f, "recipe_id"):
         value = button_context(f)
+        gated = gated_value(f, "au", "allowed_users")
         elements = []
         if look.has("reprocess") and not g(g(f, "repeat", {}), "enqueued", False):     # a retry already queued: a second would run the job twice
             dec = g(f, "decision", {})
@@ -2467,7 +2979,7 @@ def b_actions(f, look, cfg):
                     "The AI advised against a re-run: fix the cause first." if g(dec, "source") in ("ai", "ai+rules") else
                     "It was not retried automatically: make sure the cause is fixed.")
             pro = look.on("professional")
-            button = {"type": "button", "text": pt("Reprocess" if pro else "♻️ Reprocess"), "action_id": ACT_REPROCESS, "value": value,
+            button = {"type": "button", "text": pt("Reprocess" if pro else "♻️ Reprocess"), "action_id": ACT_REPROCESS, "value": gated,
                       "confirm": {"title": pt("Reprocess this job?", 100),
                                   "text": mrk(clip("This repeats master job `{}` of *{}* through the Workato API. {}".format(
                                       sx(master), sx(clip(g(f, "recipe_name"), 80)), note), 300)),
@@ -2477,12 +2989,17 @@ def b_actions(f, look, cfg):
             elements.append(button)
         if look.has("resolve"):
             elements.append({"type": "button", "text": pt("Mark resolved" if look.on("professional") else "✅ Mark resolved"),
-                             "action_id": ACT_RESOLVE, "value": value,
+                             "action_id": ACT_RESOLVE, "value": gated,
                              "confirm": {"title": pt("Mark as resolved?", 100), "text": mrk("This records that the error has been dealt with."),
                                          "confirm": pt("Yes, resolved", 30), "deny": pt("Cancel", 30)}})
         if look.has("diagnose"):      # read-only: it asks the AI to explain the failure, so it stays after a resolve and a reprocess
             elements.append({"type": "button", "text": pt(DIAGNOSE_LABEL if look.on("professional") else "{} {}".format(AI_ICON, DIAGNOSE_LABEL)),
                              "action_id": ACT_GENIE, "value": value})
+        if show_jira_button(f, look):
+            elements.append(jira_button(f, look))
+        issue = g(f, "jira_issue")
+        if isinstance(issue, dict) and issue.get("key") and safe_url(issue.get("url")):     # made already (auto): a link to it
+            elements.append(jira_link_button(issue))
         if look.has("assign"):
             elements.append({"type": "users_select", "action_id": ACT_ASSIGN,
                              "placeholder": pt("Assign to…" if look.on("professional") else "🙋 Assign to…", 150)})
@@ -2664,8 +3181,9 @@ def short_cards(f, look, cfg):
     next_body, next_raw = body_of(numbered_raw(steps, 2, 90) if steps else clip(g(retry, "detail"), 200) or "Look at the job in Workato.")
     third = {"type": "card", "title": mrk("*What to do next*" if pro else "✅ *What to do next*"), "subtitle": mrk(""),  # the retry verdict is already in the top line
              "body": next_body, "raw_body": next_raw}
+    # up to four: Reprocess, Mark resolved, Diagnosis and the Jira button (or its link); the row of plain sections takes six in all
     buttons = [e for _, block in b_actions(f, look, cfg) if block.get("block_id", "").startswith(ACTIONS_BLOCK_ID)
-               for e in block["elements"] if e["type"] == "button"][:3]
+               for e in block["elements"] if e["type"] == "button"][:4]
     master = g(f, "master") or g(f, "job_handle")
     if buttons:
         third["block_id"] = "{}|{}|{}".format(ACTIONS_BLOCK_ID, master, g(f, "recipe_id"))[:250]   # a click finds the job here too
@@ -2760,6 +3278,7 @@ def grid_block(f, look, cfg):
     links = [b for c in (what, impact) for b in c.get("actions", [])]
     links += [b for b in link_buttons([x for x in link_list(f) if x[0] in ("Open recipe", "Error file", "Runbook")], look, "grid")
               if b["url"] not in {x["url"] for x in links}]
+    links += [b for b in nxt.get("actions", []) if "url" in b and b["action_id"] == JIRA_LINK_ID]     # the ticket, when there is one
 
     def box(card, kind, buttons=None, block_id=None):
         # a section's text folds behind "Show more" inside a container even with expand: true (confirmed live, 2026-11-21): a
@@ -2835,13 +3354,15 @@ def build_slack_short(f, look, cfg):
                                          env.upper(), mention) if x)
     headline = g(f, "headline") or clip(g(f, "error_plain"), 200)
     said = sx(clip(mask(cfg, headline), 280))
-    heading = []
+    heading, meta = [], []
     if look.on("headline") and said.strip():
         heading.append({"type": "context", "block_id": look.bid("headline"), "elements": [mrk(said)]})
         if line and look.on("meta_context"):                           # small grey text, like the headline above it
-            heading.append({"type": "context", "block_id": look.bid("meta"), "elements": [mrk(clip(line, 2900))]})
+            meta.append({"type": "context", "block_id": look.bid("meta"), "elements": [mrk(clip(line, 2900))]})
         elif line:
-            heading.append(sl_section(line))
+            meta.append(sl_section(line))
+        if pro or not look.on("meta_after_records"):                   # under the headline, as it was
+            heading, meta = heading + meta, []
     else:
         heading.append(sl_section("*{}*".format(said) + ("\n" + line if line else "")))
     error = error_block(f, look, cfg)
@@ -2891,6 +3412,9 @@ def build_slack_short(f, look, cfg):
         if table and records_up:
             rule()
             blocks.extend(table)                                        # the failed records, right under the error
+        if meta:
+            rule()
+            blocks += meta                                              # retry / time / environment, after the error (meta_after_records)
         if flow:
             rule()
             blocks.append(flow)
@@ -2909,6 +3433,9 @@ def build_slack_short(f, look, cfg):
         if table and records_up:
             rule()
             blocks.extend(table)                                        # the failed records, right under the error
+        if meta:
+            rule()
+            blocks += meta                                              # retry / time / environment, after the error (meta_after_records)
         if flow:
             rule()
             blocks.append(flow)
@@ -3025,6 +3552,104 @@ def read_facts(inp, warnings):
     return None
 
 
+def summary_table(f, cfg, native):
+    """The recipe's errors as a table: Slack's data_table, or (when that is refused) a text grid."""
+    headers = ["When", "Error", "Records", "Job"]
+    rows, used = [], 0
+    for e in f.get("table") or []:
+        cells = [text_of(e.get("when")), clip(mask(cfg, e.get("error")), 160), text_of(e.get("records")) or "—",
+                 text_of(e.get("job_id")) or "job"]
+        used += sum(len(c) for c in cells) + len(text_of(e.get("job_url")))
+        if rows and (used > SL_TABLE_CHARS or len(rows) >= min(cfg["max_table_rows"], SL_TABLE_ROWS)):
+            break
+        rows.append((cells, sl_url(e.get("job_url"))))
+    if native:
+        data = [[{"type": "raw_text", "text": h} for h in headers]]
+        for cells, url in rows:
+            row = [{"type": "raw_text", "text": c or " "} for c in cells[:3]]
+            row.append(rich_cell_of({"text": cells[3], "url": url, "code": "", "dot": "", "bold": False}) if url
+                       else {"type": "raw_text", "text": cells[3]})
+            data.append(row)
+        return {"type": "data_table", "caption": "Errors", "rows": data}, len(rows)
+    lines = ["{}  {}  {}".format(c[0], clip(c[1], 70), c[2]) for c, _ in rows]
+    return sl_section("```{}```".format(clip("\n".join(lines).replace("```", "'''"), 2700))), len(rows)
+
+
+def build_summary(f, look, cfg, native):
+    """One recipe's deferred errors: how many, why now, the table, and one Create Jira ticket button for all of them."""
+    count, env = to_int(f.get("count"), 0), text_of(f.get("env")).upper()
+    span = text_of(f.get("first")) if f.get("first") == f.get("last") else "{} – {}".format(g(f, "first"), g(f, "last"))
+    title = "{} {} · {}".format(g(g(f, "sev", {}), "emoji"), plural(count, "error"), g(f, "recipe_name"))
+    why = sl_section("*{}*  ·  {}".format(sx(g(f, "reason")), "  ·  ".join(x for x in (sx(span), sx(env)) if x)))
+    # user, 2026-12-02: the errors first, then why they are here (feature meta_after_records, as on the alert;
+    # "-meta_after_records" puts the line back under the title)
+    after = look.on("meta_after_records")
+    blocks = [{"type": "header", "text": pt(title, SL_HEADER)}] + ([] if after else [why])
+    table, shown = summary_table(f, cfg, native)
+    blocks.append(table)
+    link = g(g(f, "file", {}), "url")
+    if shown < count:
+        blocks.append(sl_context("Showing the newest {} of {}{}".format(shown, fmt_int(count),
+                                 ": the CSV has them all." if link else ".")))
+    if after:
+        rule = [{"type": "divider"}] if look.on("dividers") else []
+        blocks += rule + [why] + rule
+    buttons = [jira_button(f, look)] if show_jira_button(f, look) else []
+    log = g(g(f, "links", {}), "error_log") if look.on("error_log_button") else ""
+    for icon, label, url, key in (("📄", "All errors (CSV)", link, "csv"), ("⚙️", "View recipe", g(f, "recipe_url"), "recipe"),
+                                  ("📋", "Error log", log, "log")):
+        if sl_url(url):
+            text = label if look.on("professional") else "{} {}".format(icon, label)
+            buttons.append({"type": "button", "text": pt(text), "url": sl_url(url), "action_id": LINK_PREFIX + key})
+    if buttons:
+        blocks.append({"type": "actions", "block_id": "{}|{}|{}".format(ACTIONS_BLOCK_ID, g(f, "master"), g(f, "recipe_id")),
+                       "elements": buttons})
+    blocks.append(sl_context(sx("Daily error summary · error_v2 {} · {}".format(g(f, "version"), g(f, "now_text")))))
+    return blocks
+
+
+def post_summary(f, inp, cfg, result, warnings, deadline):
+    """Post one summary message: the table, then a text grid if Slack refuses the table, then text only."""
+    if not cfg["slack_bot_token"]:
+        result["error"] = "no slack_bot_token"
+        return
+    f = dict(f)
+    url, path = safe_url(inp.get("error_file_url")), text_of(inp.get("error_file_path")).strip()
+    f["file"] = {"url": url, "path": path}
+    if not (url or path):
+        warnings.append("no error_file_url / error_file_path: the message and a ticket from it have no CSV")
+    look = SlackLook(slack_choice(cfg["slack_features"], SLACK_FEATURES, DEFAULT_FEATURES),
+                     slack_choice(cfg["slack_buttons"], SLACK_BUTTONS, SLACK_BUTTONS), False)
+    text = "{} in {}: {}".format(plural(to_int(f.get("count"), 0), "error"), g(f, "recipe_name"), g(f, "reason"))
+    payload = {"channel": cfg["slack_channel_id"], "unfurl_links": False, "unfurl_media": False}
+    body, error, blocks, used = None, "", [], ""
+    for used in ("summary", "summary (text table)", "text"):
+        if used == "text":
+            blocks, sent = [], dict(payload, text=text + ("\n" + url if url else ""))
+        else:
+            blocks = build_summary(f, look, cfg, used == "summary")
+            sent = dict(payload, attachments=[{"color": BAR_COLOR, "fallback": clip(text, 300), "blocks": blocks}])
+        LAST_SENT.clear()
+        LAST_SENT.update({k: v for k, v in sent.items() if k in ("blocks", "attachments")})
+        body, error = slack_call(cfg, "chat.postMessage", sent, deadline)
+        if body is not None or not ("invalid_blocks" in error or "invalid_attachments" in error):
+            break
+        warnings.append("Slack refused the {} ({}); sent a simpler one".format(used, clip(error, 200)))
+    if body is None:
+        result["error"] = clip(error, 400)
+        warnings.append("Slack not posted: " + clip(error, 240))
+        return
+    channel, ts = text_of(body.get("channel") or cfg["slack_channel_id"]), text_of(body.get("ts"))
+    result.update({"posted": True, "channel": channel, "message_ts": ts, "look_used": used, "text": text, "blocks": len(blocks),
+                   "blocks_json": json.dumps(blocks, ensure_ascii=False) if blocks else "",
+                   "master_job_id": text_of(f.get("master")), "recipe_id": text_of(f.get("recipe_id"))})
+    link, why = get_permalink(cfg, channel, ts, deadline)
+    if link:
+        result["permalink"] = link
+    elif why:
+        warnings.append("Slack link not read: " + clip(why, 160))
+
+
 def post_alert(inp, cfg, result, warnings, deadline, now):
     """Post the alert to slack_channel_id. Never raises: a failure is in `error` and the warnings.
 
@@ -3039,6 +3664,17 @@ def post_alert(inp, cfg, result, warnings, deadline, now):
             warnings.append("no alert_json: a short alert was posted from the recipe's own inputs")
     else:
         result["alert_source"] = "alert_json"
+    # who else may press the gated buttons: the step's own lists, and (a summary) the list stored with the logged errors
+    stored = allowed_by_channel(f.get("allowed_jira_user_ids"))
+    jira_people = dict(cfg["allowed_jira"], **{"*": set(cfg["allowed_jira"].get("*", ())) | set(ids_for(stored, cfg["slack_channel_id"]).split(",")) - {""}})
+    f = dict(f, allowed_users=ids_for(cfg["allowed"], cfg["slack_channel_id"]),
+             allowed_jira=ids_for(jira_people, cfg["slack_channel_id"]))
+    if f.get("kind") == "summary":
+        return post_summary(f, inp, cfg, result, warnings, deadline)
+    key = text_of(inp.get("jira_issue_key")).strip()
+    if key:                                             # the recipe made the ticket already (auto_create_jira_ticket): link to it
+        f["jira_issue"] = {"key": key, "url": jira_browse_url(key, inp.get("jira_issue_self"), inp.get("jira_issue_url"), cfg["jira_host"])}
+        result.update({"jira_issue_key": key, "jira_issue_url": f["jira_issue"]["url"]})
     if not f.get("send_email", True) or f.get("deferred"):
         result["skipped"] = "not notified: " + ("the call asked for deferral (frequency / error_limit)" if f.get("deferred")
                                                 else "the error is being retried")
@@ -3051,6 +3687,10 @@ def post_alert(inp, cfg, result, warnings, deadline, now):
                       slack_choice(cfg["slack_buttons"], SLACK_BUTTONS, SLACK_BUTTONS), cfg["slack_look"] == "old")
     if cfg["slack_look"] == "full":
         asked = asked.without(["grid", "bar"])          # the grid and the red bar belong to the short look
+    if f.get("reprocess_via_slack") is False:            # the notifier's reprocess_via_slack = false: no Reprocess button
+        asked = asked.without(buttons=["reprocess"])
+    if not asked.on("error_log_button"):                 # the link leaves the facts, so no look can draw the button
+        f = dict(f, links=dict(g(f, "links", {}), error_log=""))
     stage = "old" if asked.old else "new"
     look, notes, blocks, body, error = asked, [], [], None, ""
     text = slack_text(f, cfg)
@@ -3156,6 +3796,7 @@ def click_flow(inp, cfg, result, warnings, now, deadline):
         result.update({"ok": True, "action": "unknown", "result": "no such action: {!r}".format(clip(action_id, 80))})
         return
     result["action"] = name
+    widen_allowed(cfg, click["value"])                    # the extra people this button was posted with
 
     # Someone not on the Who may reprocess list: say so with a pop-up and an Okay button. This comes before the user lookup and the
     # error log read on purpose: the pop-up's trigger_id expires ~3 seconds after the click and those calls are slow.
@@ -3165,6 +3806,15 @@ def click_flow(inp, cfg, result, warnings, now, deadline):
                                  "priority": "", "signature": "", "table": ""}, who, now, result, warnings, deadline)
         result.update({"refused": "not allowed", "result": NO_REPROCESS_RIGHT, "handled": True, "ok": True, "user_name": who["name"]})
         early.popup("Reprocess", NO_REPROCESS_RIGHT)
+        return
+
+    # Create Jira ticket is for the same kind of short list (allowed_jira_user_ids): checked first as well, for the same reason.
+    if name == "create_jira" and not may_create_jira(cfg, click["user_id"], click["channel"]):
+        who = {"id": click["user_id"], "name": click["user_name"] or click["user_id"], "email": "", "note": ""}
+        early = Run(cfg, click, {"master": "", "recipe_id": "", "job_id": "", "recipe_name": "", "environment": "",
+                                 "priority": "", "signature": "", "table": ""}, who, now, result, warnings, deadline)
+        result.update({"refused": "not allowed", "result": NO_JIRA_RIGHT, "handled": True, "ok": True, "user_name": who["name"]})
+        early.popup("Create Jira ticket", NO_JIRA_RIGHT)
         return
 
     job = job_context(click)
@@ -3194,7 +3844,7 @@ def click_flow(inp, cfg, result, warnings, now, deadline):
 
 def detect_mode(inp, cfg):
     forced = text_of(inp.get("mode")).strip().lower()
-    if forced in ("post", "click", "genie"):
+    if forced in ("post", "click", "genie", "jira"):
         return forced
     if text_of(inp.get("genie_response")).strip() or text_of(inp.get("genie_error")).strip():
         return "genie"                                        # the second call of Diagnose with AI: the genie has answered
@@ -3202,6 +3852,8 @@ def detect_mode(inp, cfg):
         return "click"
     if text_of(inp.get("genie_context")).strip():
         return "genie"
+    if text_of(inp.get("jira_context")).strip():
+        return "jira"                                         # the second call of Create Jira ticket: the recipe's Jira step has run
     if cfg["slack_channel_id"] or text_of(inp.get("alert_json")).strip():
         return "post"
     return ""
@@ -3229,6 +3881,9 @@ def main(input):
             click_flow(inp, cfg, result, warnings, now, deadline)
         elif result["mode"] == "genie":
             genie_flow(inp, cfg, result, warnings, now, deadline)
+            result["ok"] = not result["error"]
+        elif result["mode"] == "jira":
+            jira_flow(inp, cfg, result, warnings, now, deadline)
             result["ok"] = not result["error"]
         elif result["mode"] == "post":
             if not cfg["slack_channel_id"]:

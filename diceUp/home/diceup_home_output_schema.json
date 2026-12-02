@@ -194,6 +194,14 @@
     "hint": "[click] Link to that line (the Open channel button)."
   },
   {
+    "control_type": "text",
+    "label": "Start route",
+    "name": "start_route",
+    "type": "string",
+    "optional": true,
+    "hint": "game: the game's own click recipe took the Start press (tambola), nothing to do here. handoff: run the game's step with the start_* fields (IF on start_game). stale: the press came from an out-of-date page; it was republished and the person asked to press again. Blank: not a start."
+  },
+  {
     "control_type": "integer",
     "label": "Your games",
     "name": "your_games",

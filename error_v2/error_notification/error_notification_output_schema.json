@@ -635,5 +635,349 @@
     "name": "alert_json",
     "type": "string",
     "optional": true
+  },
+  {
+    "control_type": "checkbox",
+    "label": "Jira create",
+    "name": "jira_create",
+    "type": "boolean",
+    "optional": true,
+    "render_input": "boolean_conversion",
+    "parse_output": "boolean_conversion"
+  },
+  {
+    "control_type": "checkbox",
+    "label": "Jira button",
+    "name": "jira_button",
+    "type": "boolean",
+    "optional": true,
+    "render_input": "boolean_conversion",
+    "parse_output": "boolean_conversion"
+  },
+  {
+    "control_type": "text",
+    "label": "Jira summary",
+    "name": "jira_summary",
+    "type": "string",
+    "optional": true
+  },
+  {
+    "control_type": "text",
+    "label": "Jira description",
+    "name": "jira_description",
+    "type": "string",
+    "optional": true
+  },
+  {
+    "control_type": "text",
+    "label": "Jira business value",
+    "name": "jira_business_value",
+    "type": "string",
+    "optional": true
+  },
+  {
+    "control_type": "text",
+    "label": "Jira impact",
+    "name": "jira_impact",
+    "type": "string",
+    "optional": true
+  },
+  {
+    "control_type": "text",
+    "label": "Jira priority",
+    "name": "jira_priority",
+    "type": "string",
+    "optional": true
+  },
+  {
+    "control_type": "text",
+    "label": "Jira labels",
+    "name": "jira_labels",
+    "type": "string",
+    "optional": true
+  },
+  {
+    "control_type": "text",
+    "label": "Run mode",
+    "name": "run_mode",
+    "type": "string",
+    "optional": true,
+    "hint": "alert, summary or repeat"
+  },
+  {
+    "control_type": "text",
+    "label": "Run note",
+    "name": "run_note",
+    "type": "string",
+    "optional": true,
+    "hint": "One line on what a summary or repeat run did"
+  },
+  {
+    "name": "emails",
+    "label": "Emails",
+    "type": "array",
+    "of": "object",
+    "optional": true,
+    "hint": "Run mode summary: one summary email per recipient. Send each (to_email, subject, html).",
+    "properties": [
+      {
+        "control_type": "text",
+        "label": "To email",
+        "name": "to_email",
+        "type": "string",
+        "optional": true
+      },
+      {
+        "control_type": "text",
+        "label": "Subject",
+        "name": "subject",
+        "type": "string",
+        "optional": true
+      },
+      {
+        "control_type": "text-area",
+        "label": "HTML",
+        "name": "html",
+        "type": "string",
+        "optional": true
+      },
+      {
+        "control_type": "text-area",
+        "label": "Text body",
+        "name": "text_body",
+        "type": "string",
+        "optional": true
+      },
+      {
+        "control_type": "text",
+        "label": "Preheader",
+        "name": "preheader",
+        "type": "string",
+        "optional": true
+      },
+      {
+        "control_type": "integer",
+        "label": "Errors",
+        "name": "errors",
+        "type": "integer",
+        "optional": true,
+        "parse_output": "integer_conversion"
+      },
+      {
+        "control_type": "integer",
+        "label": "Recipes",
+        "name": "recipes",
+        "type": "integer",
+        "optional": true,
+        "parse_output": "integer_conversion"
+      }
+    ]
+  },
+  {
+    "name": "slack_summaries",
+    "label": "Slack summaries",
+    "type": "array",
+    "of": "object",
+    "optional": true,
+    "hint": "Run mode summary: one Slack message per recipe and channel. For each: save csv as file_name, make its link, run error_slack.py.",
+    "properties": [
+      {
+        "control_type": "text",
+        "label": "Channel",
+        "name": "channel",
+        "type": "string",
+        "optional": true
+      },
+      {
+        "control_type": "text",
+        "label": "Recipe name",
+        "name": "recipe_name",
+        "type": "string",
+        "optional": true
+      },
+      {
+        "control_type": "text",
+        "label": "Recipe id",
+        "name": "recipe_id",
+        "type": "string",
+        "optional": true
+      },
+      {
+        "control_type": "integer",
+        "label": "Errors",
+        "name": "errors",
+        "type": "integer",
+        "optional": true,
+        "parse_output": "integer_conversion"
+      },
+      {
+        "control_type": "checkbox",
+        "label": "Jira button",
+        "name": "jira_button",
+        "type": "boolean",
+        "optional": true,
+        "parse_output": "boolean_conversion",
+        "render_input": "boolean_conversion"
+      },
+      {
+        "control_type": "text",
+        "label": "File name",
+        "name": "file_name",
+        "type": "string",
+        "optional": true
+      },
+      {
+        "control_type": "text-area",
+        "label": "CSV",
+        "name": "csv",
+        "type": "string",
+        "optional": true
+      },
+      {
+        "control_type": "text",
+        "label": "Master",
+        "name": "master",
+        "type": "string",
+        "optional": true
+      },
+      {
+        "control_type": "text-area",
+        "label": "Alert JSON",
+        "name": "alert_json",
+        "type": "string",
+        "optional": true
+      }
+    ]
+  },
+  {
+    "control_type": "integer",
+    "label": "Summary groups",
+    "name": "summary_groups",
+    "type": "integer",
+    "optional": true,
+    "parse_output": "integer_conversion"
+  },
+  {
+    "control_type": "integer",
+    "label": "Summary groups due",
+    "name": "summary_due",
+    "type": "integer",
+    "optional": true,
+    "parse_output": "integer_conversion"
+  },
+  {
+    "control_type": "integer",
+    "label": "Summary errors",
+    "name": "summary_errors",
+    "type": "integer",
+    "optional": true,
+    "parse_output": "integer_conversion"
+  },
+  {
+    "control_type": "integer",
+    "label": "Rows marked",
+    "name": "rows_marked",
+    "type": "integer",
+    "optional": true,
+    "parse_output": "integer_conversion"
+  },
+  {
+    "control_type": "integer",
+    "label": "Rows not marked",
+    "name": "rows_mark_failed",
+    "type": "integer",
+    "optional": true,
+    "parse_output": "integer_conversion"
+  },
+  {
+    "control_type": "integer",
+    "label": "Repeat rows waiting",
+    "name": "repeat_checked",
+    "type": "integer",
+    "optional": true,
+    "parse_output": "integer_conversion"
+  },
+  {
+    "control_type": "integer",
+    "label": "Repeat jobs rerun",
+    "name": "repeat_enqueued",
+    "type": "integer",
+    "optional": true,
+    "parse_output": "integer_conversion"
+  },
+  {
+    "control_type": "integer",
+    "label": "Repeat jobs refused",
+    "name": "repeat_failed",
+    "type": "integer",
+    "optional": true,
+    "parse_output": "integer_conversion"
+  },
+  {
+    "name": "repeat_results",
+    "label": "Repeat results",
+    "type": "array",
+    "of": "object",
+    "optional": true,
+    "properties": [
+      {
+        "control_type": "text",
+        "label": "Recipe ID",
+        "name": "recipe_id",
+        "type": "string",
+        "optional": true
+      },
+      {
+        "control_type": "text",
+        "label": "Recipe name",
+        "name": "recipe_name",
+        "type": "string",
+        "optional": true
+      },
+      {
+        "control_type": "text",
+        "label": "Job ID",
+        "name": "job_id",
+        "type": "string",
+        "optional": true
+      },
+      {
+        "control_type": "text",
+        "label": "Record ID",
+        "name": "record_id",
+        "type": "string",
+        "optional": true
+      },
+      {
+        "control_type": "checkbox",
+        "label": "Enqueued",
+        "name": "enqueued",
+        "type": "boolean",
+        "optional": true,
+        "parse_output": "boolean_conversion"
+      },
+      {
+        "control_type": "text",
+        "label": "New job ID",
+        "name": "new_job_id",
+        "type": "string",
+        "optional": true
+      },
+      {
+        "control_type": "text",
+        "label": "Error",
+        "name": "error",
+        "type": "string",
+        "optional": true
+      },
+      {
+        "control_type": "checkbox",
+        "label": "Row updated",
+        "name": "row_updated",
+        "type": "boolean",
+        "optional": true,
+        "parse_output": "boolean_conversion"
+      }
+    ]
   }
 ]
