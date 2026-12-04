@@ -12,6 +12,8 @@ THE GROUPS
     TestSections         weekly_sections (parse, add, remove), share / pb / streak / climbers, nobody active
     TestMessage          the channel post: podium, weekly banner + medal lines, shoutout, the shorter footer
     TestMainEndToEnd     main() against a stand-in for Slack and a snapshot file: a real second board
+    TestGreatWalkNewLook the walk's new look: headline, route tiles, road, chart, totals, walk_look
+    TestGreatWalkPosting main() for the walk: new by default, and what is sent when Slack refuses a block
 """
 
 import json
@@ -480,10 +482,16 @@ class TestMainEndToEnd(unittest.TestCase):
         people.sort(key=lambda p: (-p["total"], p["name"]))
         return ranked(people)
 
+    look = "old"     # these tests are about the old look's post; TestBoardsPosting has the new one
+    refuse = ()      # block types the stand-in for Slack refuses, as a workspace without them would
+
     def post(self, totals, now):
         posts = []
 
         def fake_slack(token, channel, text, blocks, thread_ts=None):
+            bad = [n for n, block in enumerate(blocks) if block["type"] in self.refuse]
+            if bad:
+                return "", "slack: invalid_blocks: unsupported type [json-pointer:/blocks/{}/type]".format(bad[0])
             posts.append({"text": text, "blocks": blocks, "thread_ts": thread_ts})
             return "1.%d" % len(posts), None
 
@@ -497,7 +505,7 @@ class TestMainEndToEnd(unittest.TestCase):
                 mock.patch.object(lb, "slack_post", fake_slack), \
                 mock.patch.object(lb, "datetime", Clock), \
                 mock.patch.object(lb, "fetch_rows", return_value=[]):
-            result = lb.main({"activity": "step", "channel_id": "C1", "slack_bot_token": "x",
+            result = lb.main({"activity": "step", "channel_id": "C1", "slack_bot_token": "x", "look": self.look,
                               "local_data_file": os.devnull, "local_snapshot_file": self.path})
         return result, posts
 
@@ -521,6 +529,391 @@ class TestMainEndToEnd(unittest.TestCase):
         heading = [b for b in posts[0]["blocks"] if b["type"] == "section" and "*Weekly leaders*" in b["text"]["text"]]
         self.assertEqual(len(heading), 1)
         self.assertIn(":first_place_medal: *Dheeraj*", text)          # the all-time podium is still there
+
+
+# ------------------------------------------------------------------ the boards, new look
+
+class TestCrewChart(unittest.TestCase):
+    """The bar chart of what the crew added at each board, which heads the thread reply."""
+
+    def test_the_crew_chart_adds_up_each_board(self):
+        cfg = config("step")
+        history = [run(stamp(21), {"a": 100, "b": 100}), run(stamp(14), {"a": 300, "b": 50}),
+                   run(stamp(7), {"a": 300, "b": 150}), run(stamp(7, hours_ago=-2), {"a": 400, "b": 150})]
+        everyone = [entry("a", "A", 500), entry("b", "B", 150), entry("n", "New", 70)]
+        chart = lb.crew_chart(everyone, history, cfg, NOW)
+        data = chart["chart"]["series"][0]["data"]
+        # b going down is no bar below zero; two boards on one day are one; a newcomer counts in full
+        self.assertEqual([p["value"] for p in data], [200, 200, 170])
+        self.assertEqual(chart["chart"]["type"], "bar")
+        self.assertEqual(chart["title"], "Steps added, board by board")
+        self.assertEqual(chart["chart"]["axis_config"]["categories"], [p["label"] for p in data])
+
+    def test_a_bar_for_every_saved_run_up_to_slacks_twenty(self):
+        def bars(runs):
+            history = [{"at": (NOW - timedelta(days=7 * (runs - i))).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                        "p": {"a": [1, 100 * i, 0, 0, 1]}} for i in range(runs)]
+            chart = lb.crew_chart([entry("a", "A", 100 * runs)], history, config("step"), NOW)
+            return len(chart["chart"]["series"][0]["data"])
+        self.assertEqual(bars(12), 12)
+        self.assertEqual(bars(26), 20)
+
+    def test_no_chart_under_three_bars_or_on_a_best_score_game(self):
+        history = [run(stamp(14), {"a": 100}), run(stamp(7), {"a": 200})]
+        self.assertIsNone(lb.crew_chart([entry("a", "A", 300)], history, config("step"), NOW))
+        history.insert(0, run(stamp(21), {"a": 50}))
+        self.assertIsNotNone(lb.crew_chart([entry("a", "A", 300)], history, config("step"), NOW))
+        self.assertIsNone(lb.crew_chart([entry("a", "A", 300)], history, config("imemory"), NOW))
+
+    def test_time_is_charted_in_minutes(self):
+        history = [run(stamp(21), {"a": 0}), run(stamp(14), {"a": 600}), run(stamp(7), {"a": 1200})]
+        chart = lb.crew_chart([entry("a", "A", 1500)], history, config("plank"), NOW)
+        self.assertEqual([p["value"] for p in chart["chart"]["series"][0]["data"]], [10, 10, 5])
+        self.assertEqual(chart["chart"]["axis_config"]["y_label"], "minutes")
+
+
+class TestBoardsPosting(TestMainEndToEnd):
+    """main() a week apart, four times: the post is the old one, the chart heads the thread."""
+
+    look = ""        # the default: the boards have one look whatever it says
+
+    def boards(self, weeks=4):
+        totals = [("a", "Jack", 1000), ("b", "Dheeraj", 900), ("c", "Somya", 800), ("n", "Newbie", 100)]
+        with tempfile.TemporaryDirectory() as tmp:
+            self.path = os.path.join(tmp, "snap.json")
+            with mock.patch.object(lb, "load_local_rows", return_value=[]):
+                for week in range(weeks):
+                    grown = [(pid, name, total + week * (100 + 50 * i)) for i, (pid, name, total) in enumerate(totals)]
+                    result, posts = self.post(grown, NOW - timedelta(days=7 * (weeks - 1 - week)))
+        return result, posts
+
+    def test_second_board_carries_the_weekly_mini_board(self):
+        result, posts = self.boards()
+        self.assertTrue(result["ok"], result["error"])
+        self.assertEqual(result["look_used"], "old")
+        self.assertEqual([b["type"] for b in posts[0]["blocks"] if b["type"] in ("layout", "data_visualization",
+                                                                                 "table", "header")], [])
+        self.assertIn("*Weekly leaders*", json.dumps(posts[0]["blocks"]))     # the old post's own heading
+        thread = posts[1]["blocks"]
+        self.assertEqual(posts[1]["thread_ts"], "1.1")
+        self.assertEqual(thread[0]["type"], "data_visualization")              # the chart heads the thread
+        self.assertEqual(len(thread[0]["chart"]["series"][0]["data"]), 3)
+        self.assertIn("Getting started", json.dumps(thread))                    # then the rest, as before
+        self.assertTrue(result["thread_posted"])
+
+    def test_no_chart_until_three_boards(self):
+        _result, posts = self.boards(weeks=3)
+        self.assertNotIn("data_visualization", [b["type"] for p in posts for b in p["blocks"]])
+
+    def test_the_chart_section_switches_it_off(self):
+        self.look = "old"
+        with mock.patch.dict(lb.activity_config.__globals__, {}):
+            original = lb.activity_config
+            with mock.patch.object(lb, "activity_config",
+                                   lambda data: original(dict(data, weekly_sections="-chart"))):
+                _result, posts = self.boards()
+        self.assertNotIn("data_visualization", [b["type"] for p in posts for b in p["blocks"]])
+
+    def test_the_post_is_the_same_whatever_look_says(self):
+        self.look = "new"
+        _r, new_posts = self.boards()
+        self.look = "old"
+        _r, old_posts = self.boards()
+        self.assertEqual(new_posts, old_posts)
+
+
+class TestBoardsRefused(TestBoardsPosting):
+    """A workspace that refuses the chart: the thread goes without it."""
+
+    refuse = ("data_visualization",)
+
+    def test_second_board_carries_the_weekly_mini_board(self):
+        result, posts = self.boards()
+        self.assertTrue(result["ok"])
+        self.assertTrue(result["thread_posted"])
+        self.assertNotIn("data_visualization", json.dumps(posts[1]["blocks"]))
+        self.assertIn("Getting started", json.dumps(posts[1]["blocks"]))
+        self.assertIn("refused by Slack", result["error"])
+        self.assertIn("/blocks/0/type", result["error"])
+
+
+# ------------------------------------------------------------------ the Great Walk, new look
+
+WALK_NOW = datetime(2026, 12, 4, 8, 0, 0, tzinfo=timezone.utc)
+# The channel's km at weekly boards, the last one now: Chicago was passed in the last week,
+# as in the 4 Dec post (3,623 km, +611 km, 10 of 25 walkers added steps).
+WALK_KMS = [1180, 1520, 1890, 2240, 2560, 2790, 3012, 3623]
+
+
+def walk_people(steps, people, base=None, active=1):
+    """Everyone's steps adding up to `steps`: equal shares, or `base` with the gain split
+    between the first `active` people."""
+    if base is None:
+        each = steps // people
+        return [each] * (people - 1) + [steps - each * (people - 1)]
+    gain = steps - sum(base)
+    out = list(base)
+    for index in range(active):
+        out[index] += gain // active
+    out[0] += gain - (gain // active) * active
+    return out
+
+
+def walk_fixture(kms, active=10, people=25, now=WALK_NOW):
+    """(full board, walk status) for a channel at kms[i] km on weekly boards, kms[-1] now."""
+    history, previous_totals = [], None
+    for number, km in enumerate(kms[:-1]):
+        totals = walk_people(lb.km_to_steps(km), people, previous_totals, active)
+        at = (now - timedelta(days=7 * (len(kms) - 1 - number))).strftime("%Y-%m-%dT%H:%M:%SZ")
+        history.append({"at": at, "p": {"p%d" % i: [0, t, 0, 0, 0] for i, t in enumerate(totals)}})
+        previous_totals = totals
+    totals = walk_people(lb.km_to_steps(kms[-1]), people, previous_totals, active)
+    full = [entry("p%d" % i, "P%d" % i, t) for i, t in enumerate(totals)]
+    previous = {"p%d" % i: {"t": t} for i, t in enumerate(previous_totals)} if previous_totals else None
+    return full, lb.walk_status(full, full, previous, history, now)
+
+
+def walk_config(**extra):
+    return config("greatwalk", **dict({"header_image_url": "https://example.com/banner.png"}, **extra))
+
+
+def tile_texts(blocks):
+    layout = [b for b in blocks if b["type"] == "layout"][0]
+    return [item["block"]["text"]["text"] for item in layout["rows"][0]["items"]]
+
+
+class TestGreatWalkNewLook(unittest.TestCase):
+    """The walk post in the new look: headline, route tiles, road, chart, totals."""
+
+    def setUp(self):
+        self.full, self.status = walk_fixture(WALK_KMS)
+
+    def blocks(self, full=None, status=None, **extra):
+        return lb.build_walk_new(full or self.full, status or self.status, walk_config(**extra), WALK_NOW)
+
+    def headline(self, kms):
+        full, status = walk_fixture(kms)
+        blocks = self.blocks(full, status)
+        return blocks[1]["text"]["text"], blocks[2]["elements"][0]["text"]
+
+    def test_new_is_the_default_and_old_is_kept_behind_the_switch(self):
+        self.assertEqual(config("greatwalk")["look"], "new")
+        self.assertEqual(config("greatwalk", look=" Old ")["look"], "old")
+        self.assertEqual(config("greatwalk", walk_look="old")["look"], "old")     # the earlier name still works
+        self.assertEqual(config("greatwalk", look="sparkly")["look"], "new")
+        cfg = walk_config(look="old")
+        tries = lb.walk_tries(self.full, self.status, cfg, WALK_NOW)
+        self.assertEqual([look for look, _blocks, _carousel in tries], ["old"])
+        self.assertEqual(tries[0][1], lb.build_walk_message(self.full, self.status, cfg, WALK_NOW))
+
+    def test_the_blocks_in_order(self):
+        self.assertEqual([b["type"] for b in self.blocks()],
+                         ["image", "header", "context", "layout", "section", "context",
+                          "data_visualization", "context"])
+
+    def test_without_a_banner_the_context_names_the_walk(self):
+        blocks = self.blocks(header_image_url="")
+        self.assertEqual(blocks[0]["type"], "header")
+        self.assertIn("*The Great Walk*", blocks[1]["elements"][0]["text"])
+
+    def test_a_stop_reached_is_the_headline(self):
+        header, under = self.headline(WALK_KMS)
+        self.assertEqual(header, ":tada: We reached Chicago!")
+        self.assertEqual(under, "On the shore of Lake Michigan. Next up: :flag-us: *New York*!")
+        self.assertEqual(lb.walk_new_text(self.status), "The Great Walk: We reached Chicago!")
+
+    def test_a_stop_with_the_in_its_name_reads_mid_sentence(self):
+        canyon = lb.STOP_KM[2]
+        header, _under = self.headline([canyon - 20, canyon + 20])
+        self.assertEqual(header, ":tada: We reached the Grand Canyon!")
+
+    def test_otherwise_the_next_stop_is_the_headline(self):
+        chicago = lb.STOP_KM[4]
+        header, under = self.headline([chicago + 50, chicago + 100])
+        self.assertTrue(header.startswith(":round_pushpin: Next stop: New York, "), header)
+        self.assertIn("km to go", header)
+        self.assertIn("Every step you log", under)
+
+    def test_almost_there_near_the_end_of_a_leg(self):
+        new_york = lb.STOP_KM[5]
+        header, under = self.headline([new_york - 100, new_york - 50])
+        self.assertEqual(header, ":fire: Almost there: New York, 50 km to go!")
+        self.assertIn("The city that never sleeps.", under)
+
+    def test_the_last_leg_heads_for_the_finish(self):
+        honolulu = lb.STOP_KM[19]
+        full, status = walk_fixture([honolulu + 50, honolulu + 100])
+        blocks = self.blocks(full, status)
+        self.assertTrue(blocks[1]["text"]["text"].startswith(":checkered_flag: Final leg: "))
+        tiles = tile_texts(blocks)
+        self.assertEqual(len(tiles), 2)
+        self.assertIn("*Next stop: the finish*", tiles[1])
+        self.assertIn("*:coursera: Mountain View*", tiles[1])
+
+    def test_round_the_world_is_celebrated(self):
+        header, under = self.headline([lb.LAP_KM - 50, lb.LAP_KM + 50])
+        self.assertEqual(header, ":tada: We walked all the way round the world!")
+        self.assertIn("Lap 2 starts now", under)
+
+    def test_route_tiles_start_next_finish(self):
+        tiles = tile_texts(self.blocks())
+        self.assertEqual(len(tiles), 3)
+        self.assertTrue(tiles[0].startswith(":triangular_flag_on_post: *Start*"))
+        self.assertIn(":office: Mountain View", tiles[0])
+        self.assertIn("_3,623 km behind us_", tiles[0])
+        self.assertTrue(tiles[1].startswith(":round_pushpin: *Next stop*"))
+        self.assertIn(":flag-us: *New York*", tiles[1])           # the one in bold
+        self.assertIn("due *12 Dec*", tiles[1])                    # 647 km at 87 km a day
+        self.assertTrue(tiles[2].startswith(":checkered_flag: *Finish*"))
+        self.assertIn(":coursera: Mountain View", tiles[2])
+        self.assertIn("km to go_", tiles[2])
+
+    def test_no_due_date_without_a_pace(self):
+        full, status = walk_fixture([3623])                        # the first board: no pace yet
+        tile = tile_texts(self.blocks(full, status))[1]
+        self.assertNotIn("due", tile)
+        self.assertIn("km* to go", tile)
+
+    def test_the_road_names_both_ends_and_what_changed(self):
+        blocks = self.blocks()
+        road = blocks[4]["text"]["text"]
+        self.assertTrue(road.startswith("*Chicago* :flag-us: "), road)
+        self.assertTrue(road.endswith(" :flag-us: *New York*"), road)
+        squares = road.count(lb.WALK_LEG_TILE) + road.count(lb.WALK_RECENT_TILE) + road.count(lb.WALK_EMPTY)
+        self.assertEqual(squares + road.count(lb.WALK_WALKER), lb.WALK_NEW_CELLS)
+        self.assertNotIn(lb.WALK_LEG_TILE, road)                   # all of this leg was walked since
+        facts = blocks[5]["elements"][0]["text"]
+        self.assertIn("*43%* of the way", facts)
+        self.assertIn("*+611 km* since the last board", facts)
+        self.assertIn("*10 of 25* walkers added steps", facts)
+
+    def test_the_chart_climbs_towards_the_next_stop(self):
+        chart = self.blocks()[6]
+        self.assertEqual(chart["chart"]["type"], "line")
+        walked, goal = chart["chart"]["series"]
+        self.assertEqual([p["value"] for p in walked["data"]], WALK_KMS)
+        self.assertEqual(walked["data"][-1]["label"], "4 Dec")
+        self.assertEqual(goal["name"], "Next stop: New York")
+        self.assertEqual({p["value"] for p in goal["data"]}, {int(round(lb.STOP_KM[5]))})
+        self.assertEqual(chart["chart"]["axis_config"]["categories"], [p["label"] for p in walked["data"]])
+
+    def test_one_point_a_day_and_none_under_three(self):
+        day = datetime(2026, 12, 1)
+        boards = [(day, 1000000), (day + timedelta(hours=3), 2000000), (WALK_NOW, 3000000)]
+        self.assertIsNone(lb.walk_distance_chart(dict(self.status, boards=boards)))
+        boards.insert(0, (day - timedelta(days=7), 500000))
+        chart = lb.walk_distance_chart(dict(self.status, boards=boards))
+        self.assertEqual([p["value"] for p in chart["chart"]["series"][0]["data"]],
+                         [int(round(lb.steps_to_km(s))) for s in (500000, 2000000, 3000000)])
+
+    def test_the_first_board_has_no_chart_and_counts_the_walkers(self):
+        full, status = walk_fixture([3623])
+        blocks = self.blocks(full, status)
+        self.assertNotIn("data_visualization", [b["type"] for b in blocks])
+        self.assertIn("*25* walkers", blocks[-1]["elements"][0]["text"])
+        self.assertNotIn("since the last board", json.dumps(blocks))
+
+    def test_totals_in_one_small_line(self):
+        totals = self.blocks()[-1]["elements"][0]["text"]
+        self.assertIn("about *86* marathons", totals)
+        self.assertIn("*4 of 19* stops", totals)
+        self.assertIn("*8.9%* round the world", totals)
+        self.assertNotIn("walkers", totals)                         # the road's line has them
+
+    def test_the_carousel_layout_puts_the_cards_at_the_end(self):
+        blocks = self.blocks(walk_layout="carousel")
+        self.assertEqual(blocks[-1]["type"], "carousel")
+        self.assertNotIn("carousel", [b["type"] for b in self.blocks()])   # thread: not in the post
+
+    def test_tries_drop_the_chart_then_go_old_and_skip_repeats(self):
+        looks = [look for look, _b, _c in lb.walk_tries(self.full, self.status, walk_config(), WALK_NOW)]
+        self.assertEqual(looks, ["new", "new without the chart", "old"])
+        full, status = walk_fixture([3623])                         # no chart to drop
+        looks = [look for look, _b, _c in lb.walk_tries(full, status, walk_config(), WALK_NOW)]
+        self.assertEqual(looks, ["new", "old"])
+        looks = [look for look, _b, _c in lb.walk_tries(self.full, self.status,
+                                                        walk_config(walk_layout="carousel"), WALK_NOW)]
+        self.assertEqual(looks, ["new", "new without the chart", "new without the chart or the carousel",
+                                 "old", "old without the carousel"])
+
+
+class TestGreatWalkPosting(unittest.TestCase):
+    """main() for the walk against a stand-in for Slack that can refuse some block types."""
+
+    def post(self, refuse=(), **extra):
+        full, status = walk_fixture(WALK_KMS)
+        posts = []
+
+        def fake_slack(token, channel, text, blocks, thread_ts=None):
+            bad = [n for n, block in enumerate(blocks) if block["type"] in refuse]
+            if bad:
+                return "", "slack: invalid_blocks: unsupported type [json-pointer:/blocks/{}/type]".format(bad[0])
+            posts.append({"text": text, "blocks": blocks, "thread_ts": thread_ts})
+            return "1.%d" % len(posts), None
+
+        with tempfile.TemporaryDirectory() as tmp:
+            payload = {"activity": "greatwalk", "channel_id": "C1", "slack_bot_token": "x",
+                       "local_data_file": os.devnull, "local_snapshot_file": os.path.join(tmp, "snap.json"),
+                       "header_image_url": "https://example.com/banner.png"}
+            payload.update(extra)
+            with mock.patch.object(lb, "load_local_rows", return_value=[]), \
+                    mock.patch.object(lb, "build_board", return_value=full), \
+                    mock.patch.object(lb, "walk_status", return_value=status), \
+                    mock.patch.object(lb, "slack_post", fake_slack):
+                result = lb.main(payload)
+        return result, posts
+
+    def types(self, post):
+        return [block["type"] for block in post["blocks"]]
+
+    def test_the_new_look_is_posted_by_default_with_the_cards_in_the_thread(self):
+        result, posts = self.post()
+        self.assertTrue(result["ok"], result["error"])
+        self.assertEqual(result["walk_look_used"], "new")
+        self.assertEqual(posts[0]["text"], "The Great Walk: We reached Chicago!")
+        self.assertIn("layout", self.types(posts[0]))
+        self.assertIn("data_visualization", self.types(posts[0]))
+        self.assertEqual(posts[1]["thread_ts"], "1.1")
+        self.assertIn("carousel", self.types(posts[1]))
+        self.assertTrue(result["carousel_posted"])
+        self.assertEqual(result["error"], "")
+
+    def test_a_refused_chart_is_left_out(self):
+        result, posts = self.post(refuse=("data_visualization",))
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["walk_look_used"], "new without the chart")
+        self.assertIn("layout", self.types(posts[0]))
+        self.assertNotIn("data_visualization", self.types(posts[0]))
+        self.assertIn("refused by Slack", result["error"])
+        self.assertIn("/blocks/6/type", result["error"])             # Slack's pointer is kept
+
+    def test_a_refused_layout_falls_back_to_the_old_look(self):
+        result, posts = self.post(refuse=("layout",))
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["walk_look_used"], "old")
+        self.assertNotIn("layout", self.types(posts[0]))
+        self.assertIn("Next stop:", json.dumps(posts[0]["blocks"]))  # the old route strip
+
+    def test_the_old_look_on_request(self):
+        result, posts = self.post(look="old")
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["walk_look_used"], "old")
+        self.assertNotIn("header", self.types(posts[0]))
+        self.assertTrue(posts[0]["text"].startswith("The Great Walk - "))
+
+    def test_a_refused_carousel_in_the_post_keeps_the_new_look(self):
+        result, posts = self.post(refuse=("carousel",), walk_layout="carousel")
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["walk_look_used"], "new without the chart or the carousel")
+        self.assertIn("layout", self.types(posts[0]))
+        self.assertFalse(result["carousel_posted"])
+
+    def test_nothing_accepted_is_an_error_and_saves_nothing(self):
+        result, posts = self.post(refuse=("image",))
+        self.assertFalse(result["ok"])
+        self.assertFalse(result["snapshot_saved"])
+        self.assertIn("post failed", result["error"])
+        self.assertEqual(posts, [])
 
 
 if __name__ == "__main__":

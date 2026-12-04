@@ -1,0 +1,44 @@
+{
+  "blocks": [
+    {
+      "type": "section",
+      "text": {
+        "type": "mrkdwn",
+        "text": "Together we set off from the :office: *Coursera office in Mountain View* and have walked *3,623 km* so far, now between :flag-us: *Chicago* and :flag-us: *New York*."
+      }
+    },
+    {
+      "type": "context",
+      "elements": [
+        {
+          "type": "mrkdwn",
+          "text": "👟 *5,067,133* steps  ·  :woman_walking_facing_right::skin-tone-4: *25* walkers  ·  :woman_running_facing_right::skin-tone-4: about *86* marathons  ·  🌍 *8.9%* round the world"
+        }
+      ]
+    },
+    {
+      "type": "divider"
+    },
+    {
+      "type": "section",
+      "text": {
+        "type": "mrkdwn",
+        "text": ":flag-us: 🟨🟨🟨🟨🟨🟨:emoji-walking:⬜⬜⬜⬜⬜⬜⬜⬜ :flag-us:  *43%* of the way to *New York*\n🟨 *+611 km* since the last board  ·  *10 of 25* walkers added steps"
+      }
+    },
+    {
+      "type": "section",
+      "text": {
+        "type": "mrkdwn",
+        "text": ":round_pushpin:  We reached :flag-us: *Chicago* since the last board: on the shore of Lake Michigan."
+      }
+    },
+    {
+      "type": "section",
+      "text": {
+        "type": "mrkdwn",
+        "text": "✅ *4 of 19 stops reached* :arrow_right: :emoji-walking::emoji-walking::emoji-walking::emoji-walking::emoji-walking: :arrow_right: 📍 *Next stop:* :flag-us: New York in 647 km, due *12 Dec* :arrow_right: 14 more stops :arrow_right: :coursera: *Finish:* Mountain View"
+      }
+    }
+  ]
+}

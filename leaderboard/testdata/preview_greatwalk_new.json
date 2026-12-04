@@ -1,0 +1,193 @@
+{
+  "blocks": [
+    {
+      "type": "header",
+      "text": {
+        "type": "plain_text",
+        "text": ":tada: We reached Chicago!",
+        "emoji": true
+      }
+    },
+    {
+      "type": "context",
+      "elements": [
+        {
+          "type": "mrkdwn",
+          "text": "On the shore of Lake Michigan. Next up: :flag-us: *New York*!"
+        }
+      ]
+    },
+    {
+      "type": "layout",
+      "block_id": "gw_route",
+      "label": "Our route round the world",
+      "is_label_visible": true,
+      "grid_lines": "outer",
+      "rows": [
+        {
+          "items": [
+            {
+              "block": {
+                "type": "section",
+                "block_id": "gw_tile_1",
+                "text": {
+                  "type": "mrkdwn",
+                  "text": ":triangular_flag_on_post: *Start*\n:office: Mountain View\n_3,623 km behind us_"
+                }
+              },
+              "width": "standard",
+              "horizontal_alignment": "center"
+            },
+            {
+              "block": {
+                "type": "section",
+                "block_id": "gw_tile_2",
+                "text": {
+                  "type": "mrkdwn",
+                  "text": ":round_pushpin: *Next stop*\n:flag-us: *New York*\n*647 km* to go, due *12 Dec*"
+                }
+              },
+              "width": "standard",
+              "horizontal_alignment": "center"
+            },
+            {
+              "block": {
+                "type": "section",
+                "block_id": "gw_tile_3",
+                "text": {
+                  "type": "mrkdwn",
+                  "text": ":checkered_flag: *Finish*\n:coursera: Mountain View\n_37,013 km to go_"
+                }
+              },
+              "width": "standard",
+              "horizontal_alignment": "center"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "type": "section",
+      "text": {
+        "type": "mrkdwn",
+        "text": "*Chicago* :flag-us: 🟨🟨🟨🟨🟨:emoji-walking:⬜⬜⬜⬜⬜⬜ :flag-us: *New York*"
+      }
+    },
+    {
+      "type": "context",
+      "elements": [
+        {
+          "type": "mrkdwn",
+          "text": "*43%* of the way  ·  🟨 *+611 km* since the last board  ·  *10 of 25* walkers added steps"
+        }
+      ]
+    },
+    {
+      "type": "data_visualization",
+      "block_id": "gw_chart",
+      "title": "Kilometres walked together",
+      "chart": {
+        "type": "line",
+        "series": [
+          {
+            "name": "Walked",
+            "data": [
+              {
+                "label": "16 Oct",
+                "value": 1180
+              },
+              {
+                "label": "23 Oct",
+                "value": 1520
+              },
+              {
+                "label": "30 Oct",
+                "value": 1890
+              },
+              {
+                "label": "6 Nov",
+                "value": 2240
+              },
+              {
+                "label": "13 Nov",
+                "value": 2560
+              },
+              {
+                "label": "20 Nov",
+                "value": 2790
+              },
+              {
+                "label": "27 Nov",
+                "value": 3012
+              },
+              {
+                "label": "4 Dec",
+                "value": 3623
+              }
+            ]
+          },
+          {
+            "name": "Next stop: New York",
+            "data": [
+              {
+                "label": "16 Oct",
+                "value": 4270
+              },
+              {
+                "label": "23 Oct",
+                "value": 4270
+              },
+              {
+                "label": "30 Oct",
+                "value": 4270
+              },
+              {
+                "label": "6 Nov",
+                "value": 4270
+              },
+              {
+                "label": "13 Nov",
+                "value": 4270
+              },
+              {
+                "label": "20 Nov",
+                "value": 4270
+              },
+              {
+                "label": "27 Nov",
+                "value": 4270
+              },
+              {
+                "label": "4 Dec",
+                "value": 4270
+              }
+            ]
+          }
+        ],
+        "axis_config": {
+          "categories": [
+            "16 Oct",
+            "23 Oct",
+            "30 Oct",
+            "6 Nov",
+            "13 Nov",
+            "20 Nov",
+            "27 Nov",
+            "4 Dec"
+          ],
+          "x_label": "Board",
+          "y_label": "km"
+        }
+      }
+    },
+    {
+      "type": "context",
+      "elements": [
+        {
+          "type": "mrkdwn",
+          "text": "👟 *5,067,133* steps  ·  :woman_running_facing_right::skin-tone-4: about *86* marathons  ·  ✅ *4 of 19* stops  ·  🌍 *8.9%* round the world"
+        }
+      ]
+    }
+  ]
+}

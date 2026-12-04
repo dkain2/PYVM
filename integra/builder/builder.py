@@ -1308,6 +1308,20 @@ def fail_detail_mode(value):
     return value if value in FAIL_DETAIL_MODES else FAIL_DETAIL_DEFAULT
 
 
+def not_built_note(failed, detail, name_limit=None):
+    """The "Not built" line(s) of an end message. detail (`fail_detail` on): one line per skill, with
+    up to FAIL_DETAIL_CHARS of its reason, less when many failed so the message stays inside Slack's
+    3,000 characters. Off: the old single line, each reason cut to 80 characters."""
+    names = [_text(s.get("name"), name_limit) if name_limit else str(s.get("name")) for s in failed]
+    limit = max(80, min(FAIL_DETAIL_CHARS, 2400 // max(len(failed), 1) - 70)) if detail else 80
+    parts = ["{} ({})".format(name, _text(" ".join(str(s.get("reason") or "").split()) if detail
+                                          else s.get("reason") or "", limit))
+             for name, s in zip(names, failed)]
+    if detail:
+        return "".join("\n:x: Not built: " + part for part in parts)
+    return "\n:x: Not built: " + ", ".join(parts)
+
+
 def integra_progress_blocks(state):
     """integra_progress as blocks: the same lines, but a skill that failed is a red cross and its name,
     with the actual error on a context line beneath it."""
@@ -3763,8 +3777,7 @@ def finish_add(ctx, row, state, built):
         text = "{} No new skills were added to *{}*.".format(
             ":x:" if missed else ":information_source:", genie.get("genie_name"))
     if missed:
-        text += "\n:x: Not built: " + ", ".join(
-            "{} ({})".format(_text(e["name"], 50), _text(e.get("reason") or "", 80)) for e in missed)
+        text += not_built_note(missed, fail_detail_mode(ctx.input.get("fail_detail")) == "on", 50)
     if failed:
         text += "\n:warning: Couldn't start the recipe of {}: start {} in Workato.".format(
             ", ".join(failed), "it" if len(failed) == 1 else "them")
@@ -4146,8 +4159,7 @@ def handle_integra_result(ctx):
         ctx.done(":hammer_and_wrench: Integra built *<{}|{}>* with {} skill{}.{}".format(
             GENIE_URL.format(genie_id), row.get("genie_name"), ctx.result["skills_count"],
             "" if ctx.result["skills_count"] == 1 else "s",
-            "\n:x: Not built: " + ", ".join("{} ({})".format(s["name"], _text(s["reason"], 80))
-                                            for s in failed) if failed else ""))
+            not_built_note(failed, detail) if failed else ""))
         return "confirm"
 
     # More to do: show where we are, and hand over the next job.

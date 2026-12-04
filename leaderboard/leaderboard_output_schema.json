@@ -316,6 +316,20 @@
   },
   {
     "control_type": "text",
+    "label": "look_used",
+    "name": "look_used",
+    "type": "string",
+    "optional": true
+  },
+  {
+    "control_type": "text",
+    "label": "walk_look_used",
+    "name": "walk_look_used",
+    "type": "string",
+    "optional": true
+  },
+  {
+    "control_type": "text",
     "label": "categories_posted",
     "render_input": "boolean_conversion",
     "parse_output": "boolean_conversion",

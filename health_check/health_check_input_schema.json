@@ -1,0 +1,682 @@
+[
+  {
+    "control_type": "password",
+    "label": "Workato DEV API token",
+    "name": "workato_dev_api_token",
+    "type": "string",
+    "optional": true,
+    "hint": "API client token of the development workspace"
+  },
+  {
+    "control_type": "password",
+    "label": "Workato PROD API token",
+    "name": "workato_prod_api_token",
+    "type": "string",
+    "optional": true,
+    "hint": "API client token of the production workspace"
+  },
+  {
+    "control_type": "text",
+    "label": "Environments",
+    "name": "envs",
+    "type": "string",
+    "optional": true,
+    "hint": "prod, dev or prod,dev (default): which workspaces to report on"
+  },
+  {
+    "control_type": "text",
+    "label": "Snapshot table id",
+    "name": "snapshot_table_id",
+    "type": "string",
+    "optional": true,
+    "hint": "The data table that keeps each day's counters (columns: snapshot_date, env, kind, part, parts, payload, taken_at). Default: Workato Health Snapshots (dev). none = keep no history"
+  },
+  {
+    "control_type": "text",
+    "label": "Snapshot table lives in",
+    "name": "store_env",
+    "type": "string",
+    "optional": true,
+    "hint": "dev (default) or prod: whose token reads and writes the table"
+  },
+  {
+    "control_type": "text",
+    "label": "Save today's snapshot",
+    "name": "save_snapshot",
+    "type": "string",
+    "optional": true,
+    "hint": "yes (default) or no. no = read only, e.g. for a test run"
+  },
+  {
+    "control_type": "text",
+    "label": "Keep snapshots (days)",
+    "name": "keep_days",
+    "type": "string",
+    "optional": true,
+    "hint": "Recipe snapshots older than this are pruned. Totals are kept. Default 120 (14 to 1000)"
+  },
+  {
+    "control_type": "text",
+    "label": "Prune per run",
+    "name": "prune_max",
+    "type": "string",
+    "optional": true,
+    "hint": "Most old rows deleted in one run. Default 40. 0 = never prune (0 to 500)"
+  },
+  {
+    "control_type": "text",
+    "label": "Use old lookup tables",
+    "name": "use_legacy",
+    "type": "string",
+    "optional": true,
+    "hint": "yes (default): fill missing history from lookup tables 3970630 and 4936309. no = the snapshot table only"
+  },
+  {
+    "control_type": "text",
+    "label": "Old lookup tables live in",
+    "name": "legacy_env",
+    "type": "string",
+    "optional": true,
+    "hint": "dev (default) or prod"
+  },
+  {
+    "control_type": "text",
+    "label": "Old daily totals table",
+    "name": "legacy_totals_table_id",
+    "type": "string",
+    "optional": true,
+    "hint": "Lookup table with Date, Dev/Prod Total Task Usage. Default 3970630. Blank = none"
+  },
+  {
+    "control_type": "text",
+    "label": "Old recipe counters table",
+    "name": "legacy_recipes_table_id",
+    "type": "string",
+    "optional": true,
+    "hint": "Lookup table with each recipe's counters from the last run. Default 4936309. Blank = none"
+  },
+  {
+    "control_type": "text",
+    "label": "Daily totals lookup table",
+    "name": "totals_lookup_table_id",
+    "type": "string",
+    "optional": true,
+    "hint": "Each run adds one row (date, daily and lifetime tasks, recipe counts) to this lookup table, what recipe step 4 used to do. Default 3970630. none = don't (keep the recipe's own step). Only when save_snapshot is yes"
+  },
+  {
+    "control_type": "text",
+    "label": "Read credits",
+    "name": "usage_api",
+    "type": "string",
+    "optional": true,
+    "hint": "yes (default): use the Usage API (needs the usage privilege on the API client)"
+  },
+  {
+    "control_type": "text",
+    "label": "Credits from",
+    "name": "usage_env",
+    "type": "string",
+    "optional": true,
+    "hint": "prod (default) or dev: whose token reads the Usage API; the other is tried next"
+  },
+  {
+    "control_type": "text",
+    "label": "Credit history per asset (days)",
+    "name": "usage_asset_days",
+    "type": "string",
+    "optional": true,
+    "hint": "Days of per-recipe / per-genie credits read. Default 8 (1 to 31)"
+  },
+  {
+    "control_type": "text",
+    "label": "Usage pages",
+    "name": "usage_max_pages",
+    "type": "string",
+    "optional": true,
+    "hint": "Most pages of 1,000 rows read from the Usage API per call. Default 12 (1 to 60)"
+  },
+  {
+    "control_type": "text",
+    "label": "Credits purchased",
+    "name": "credit_limit",
+    "type": "string",
+    "optional": true,
+    "hint": "Overrides the purchased credits the API reports, e.g. 55000000. 0 = from the API (0 to 1000000000000)"
+  },
+  {
+    "control_type": "text",
+    "label": "Genies",
+    "name": "include_genies",
+    "type": "string",
+    "optional": true,
+    "hint": "yes (default) or no"
+  },
+  {
+    "control_type": "text",
+    "label": "Connections",
+    "name": "include_connections",
+    "type": "string",
+    "optional": true,
+    "hint": "yes (default) or no"
+  },
+  {
+    "control_type": "text",
+    "label": "Dev anomalies",
+    "name": "dev_anomalies",
+    "type": "string",
+    "optional": true,
+    "hint": "yes or no (default no): flag things in Development (spikes, drops, broken connections, stopped recipes, genies). no = nothing is flagged for dev, the dev connections table is left out, and its banner shows no status badge"
+  },
+  {
+    "control_type": "text",
+    "label": "Dev genies",
+    "name": "dev_genies",
+    "type": "string",
+    "optional": true,
+    "hint": "yes or no (default no): read and show the Development genies. no = left out of the cards, the tiles and the inventory"
+  },
+  {
+    "control_type": "text",
+    "label": "Genie conversations",
+    "name": "genie_conversations",
+    "type": "string",
+    "optional": true,
+    "hint": "yes (default) or no: count each genie's conversations of the last 24 hours against the 24 hours before (test conversations left out). One to a few calls per genie"
+  },
+  {
+    "control_type": "text",
+    "label": "Conversation pages",
+    "name": "conversation_pages",
+    "type": "string",
+    "optional": true,
+    "hint": "Most pages of 50 conversations read per genie. Default 4, so a genie with more than 200 conversations a day shows 200+ (1 to 20)"
+  },
+  {
+    "control_type": "text",
+    "label": "Declutter list",
+    "name": "declutter",
+    "type": "string",
+    "optional": true,
+    "hint": "yes (default) or no: at the end of the report, list the STOPPED development recipes that have no twin in production (same project, same folder, same name) and were not run, stopped or edited for declutter_days. Running recipes are never listed. A suggestion list only: nothing is deleted or stopped"
+  },
+  {
+    "control_type": "text",
+    "label": "Declutter day",
+    "name": "declutter_on",
+    "type": "string",
+    "optional": true,
+    "hint": "The weekday(s) the declutter list is built and shown, e.g. monday (default) or mon,thu. daily = every day. On the other days it is skipped and costs no API calls"
+  },
+  {
+    "control_type": "text",
+    "label": "Declutter idle days",
+    "name": "declutter_days",
+    "type": "string",
+    "optional": true,
+    "hint": "A stopped dev recipe is listed when it was not run, stopped, edited or created in the last this-many days. Default 30 (1 to 730)"
+  },
+  {
+    "control_type": "text",
+    "label": "Declutter rows",
+    "name": "declutter_n",
+    "type": "string",
+    "optional": true,
+    "hint": "Most recipes listed. Default 60 (5 to 500)"
+  },
+  {
+    "control_type": "text",
+    "label": "Declutter folder lookups",
+    "name": "declutter_max_calls",
+    "type": "string",
+    "optional": true,
+    "hint": "Most API calls spent reading folder names to compare folders. Default 120. Over it, the rest are compared by project and recipe name only (0 to 1000)"
+  },
+  {
+    "control_type": "text",
+    "label": "Error samples",
+    "name": "error_samples",
+    "type": "string",
+    "optional": true,
+    "hint": "How many failing recipes get their latest error read. Default 5. 0 = none (0 to 15)"
+  },
+  {
+    "control_type": "text",
+    "label": "Title",
+    "name": "title",
+    "type": "string",
+    "optional": true,
+    "hint": "Default: Workato Task & Recipes Insights"
+  },
+  {
+    "control_type": "text",
+    "label": "Subtitle",
+    "name": "subtitle",
+    "type": "string",
+    "optional": true,
+    "hint": "A line under the title"
+  },
+  {
+    "control_type": "text",
+    "label": "Greeting",
+    "name": "greeting",
+    "type": "string",
+    "optional": true,
+    "hint": "A line above the banner, e.g. Hi Team,. Default: none"
+  },
+  {
+    "control_type": "text",
+    "label": "Intro",
+    "name": "intro",
+    "type": "string",
+    "optional": true,
+    "hint": "A line under the greeting. Default: none"
+  },
+  {
+    "control_type": "text-area",
+    "label": "Note",
+    "name": "note",
+    "type": "string",
+    "optional": true,
+    "hint": "A message in a box under the header (simple HTML allowed), e.g. a maintenance window"
+  },
+  {
+    "control_type": "text",
+    "label": "Detail",
+    "name": "detail",
+    "type": "string",
+    "optional": true,
+    "hint": "brief, standard or full (default): picks the set of sections"
+  },
+  {
+    "control_type": "text",
+    "label": "Sections",
+    "name": "sections",
+    "type": "string",
+    "optional": true,
+    "hint": "The exact sections, in order, comma separated. Blank = the detail set. Names: hero, trend, kpis, anomalies, credits, tasks_prod, tasks_dev, changes, lifecycle, connections, genies, month, weekly, assets, inventory, declutter"
+  },
+  {
+    "control_type": "text",
+    "label": "Show sections",
+    "name": "show_sections",
+    "type": "string",
+    "optional": true,
+    "hint": "Sections to add to the detail set"
+  },
+  {
+    "control_type": "text",
+    "label": "Hide sections",
+    "name": "hide_sections",
+    "type": "string",
+    "optional": true,
+    "hint": "Sections to leave out"
+  },
+  {
+    "control_type": "text",
+    "label": "Timezone",
+    "name": "timezone",
+    "type": "string",
+    "optional": true,
+    "hint": "Decides the report date and month. Default Asia/Kolkata"
+  },
+  {
+    "control_type": "text",
+    "label": "Report date",
+    "name": "report_date",
+    "type": "string",
+    "optional": true,
+    "hint": "YYYY-MM-DD. Blank = today in timezone"
+  },
+  {
+    "control_type": "text",
+    "label": "Trend length (days)",
+    "name": "trend_days",
+    "type": "string",
+    "optional": true,
+    "hint": "Days in the daily charts, 14 to 370. Default 120. Over 120 the bars get thin and the dashed average line is left out (14 to 370)"
+  },
+  {
+    "control_type": "text",
+    "label": "Baseline (days)",
+    "name": "baseline_days",
+    "type": "string",
+    "optional": true,
+    "hint": "Days a recipe's usual day is taken from. Default 7 (2 to 28)"
+  },
+  {
+    "control_type": "text",
+    "label": "Prod table threshold",
+    "name": "min_tasks",
+    "type": "string",
+    "optional": true,
+    "hint": "Prod recipes with more tasks than this today are listed. Default 200 (0 to 1000000000)"
+  },
+  {
+    "control_type": "text",
+    "label": "Dev table threshold",
+    "name": "dev_min_tasks",
+    "type": "string",
+    "optional": true,
+    "hint": "Dev recipes with more tasks than this today are listed. Default 200 (0 to 1000000000)"
+  },
+  {
+    "control_type": "text",
+    "label": "Rows per task table",
+    "name": "top_n",
+    "type": "string",
+    "optional": true,
+    "hint": "Default 40 (5 to 200)"
+  },
+  {
+    "control_type": "text",
+    "label": "Top recipes this month",
+    "name": "month_top_n",
+    "type": "string",
+    "optional": true,
+    "hint": "Rows per environment. Default 10 (3 to 50)"
+  },
+  {
+    "control_type": "text",
+    "label": "Deployments from",
+    "name": "changes_envs",
+    "type": "string",
+    "optional": true,
+    "hint": "prod (default), dev or prod,dev"
+  },
+  {
+    "control_type": "text",
+    "label": "Deployment rows",
+    "name": "changes_n",
+    "type": "string",
+    "optional": true,
+    "hint": "Default 25 (3 to 200)"
+  },
+  {
+    "control_type": "text",
+    "label": "Failure rows",
+    "name": "failures_n",
+    "type": "string",
+    "optional": true,
+    "hint": "Default 15 (3 to 100)"
+  },
+  {
+    "control_type": "text",
+    "label": "Genie cards",
+    "name": "genies_n",
+    "type": "string",
+    "optional": true,
+    "hint": "How many genie cards are shown, busiest first (most conversations in the last 24 hours). Default 10 (3 to 200)"
+  },
+  {
+    "control_type": "text",
+    "label": "Recipe spike ratio",
+    "name": "spike_ratio",
+    "type": "string",
+    "optional": true,
+    "hint": "A recipe spikes at this many times its usual day. Default 3 (1.2 to 100.0)"
+  },
+  {
+    "control_type": "text",
+    "label": "Recipe spike minimum (prod)",
+    "name": "spike_min_tasks",
+    "type": "string",
+    "optional": true,
+    "hint": "Ignore prod spikes under this many tasks. Default 1000 (1 to 1000000000)"
+  },
+  {
+    "control_type": "text",
+    "label": "Recipe spike minimum (dev)",
+    "name": "dev_spike_min_tasks",
+    "type": "string",
+    "optional": true,
+    "hint": "Ignore dev spikes under this many tasks. Default 300 (1 to 1000000000)"
+  },
+  {
+    "control_type": "text",
+    "label": "Spike sensitivity",
+    "name": "spike_z",
+    "type": "string",
+    "optional": true,
+    "hint": "Also needs this many robust deviations above the usual day. Default 3.5 (1.0 to 20.0)"
+  },
+  {
+    "control_type": "text",
+    "label": "Environment spike ratio",
+    "name": "total_spike_ratio",
+    "type": "string",
+    "optional": true,
+    "hint": "An environment's day over its usual day by this much. Default 1.5 (1.05 to 20.0)"
+  },
+  {
+    "control_type": "text",
+    "label": "Environment drop ratio",
+    "name": "total_drop_ratio",
+    "type": "string",
+    "optional": true,
+    "hint": "An environment's day under this share of its usual day. Default 0.4 (0.0 to 0.95)"
+  },
+  {
+    "control_type": "text",
+    "label": "Dev daily task alert",
+    "name": "dev_task_alert",
+    "type": "string",
+    "optional": true,
+    "hint": "Flag development using more tasks than this in a day. Default 5000. 0 = off (0 to 1000000000)"
+  },
+  {
+    "control_type": "text",
+    "label": "Failure minimum",
+    "name": "fail_min",
+    "type": "string",
+    "optional": true,
+    "hint": "Flag a recipe with at least this many failed jobs today. Default 10 (1 to 1000000)"
+  },
+  {
+    "control_type": "text",
+    "label": "Failure rate (%)",
+    "name": "fail_rate_pct",
+    "type": "string",
+    "optional": true,
+    "hint": "Or with this share of its jobs failing (and fail_min jobs). Default 25 (1 to 100)"
+  },
+  {
+    "control_type": "text",
+    "label": "Genie spike ratio",
+    "name": "genie_spike_ratio",
+    "type": "string",
+    "optional": true,
+    "hint": "A genie's skill calls at this many times its usual day. Default 3 (1.2 to 100.0)"
+  },
+  {
+    "control_type": "text",
+    "label": "Genie spike minimum",
+    "name": "genie_min_calls",
+    "type": "string",
+    "optional": true,
+    "hint": "Ignore genie spikes under this many calls. Default 20 (1 to 1000000)"
+  },
+  {
+    "control_type": "text",
+    "label": "Credit pace warning (%)",
+    "name": "credit_warn_pct",
+    "type": "string",
+    "optional": true,
+    "hint": "Warn when the projection passes this share of purchased credits. Default 90 (50 to 200)"
+  },
+  {
+    "control_type": "text",
+    "label": "Idle after (days)",
+    "name": "idle_days",
+    "type": "string",
+    "optional": true,
+    "hint": "A running recipe with no run for this long counts as idle. Default 30 (1 to 365)"
+  },
+  {
+    "control_type": "text",
+    "label": "Subject format",
+    "name": "subject_format",
+    "type": "string",
+    "optional": true,
+    "hint": "Placeholders: {icon} {title} {date} {status} {critical} {warnings} {prod_tasks} {dev_tasks} {credits}"
+  },
+  {
+    "control_type": "text",
+    "label": "Skip if all clear",
+    "name": "skip_if_clear",
+    "type": "string",
+    "optional": true,
+    "hint": "send_email = false when nothing is flagged. Default no. yes or no. Blank = no"
+  },
+  {
+    "control_type": "text",
+    "label": "To email",
+    "name": "to_email",
+    "type": "string",
+    "optional": true,
+    "hint": "Passed through to the to_email output (blank = alert_email)"
+  },
+  {
+    "control_type": "text",
+    "label": "Alert email",
+    "name": "alert_email",
+    "type": "string",
+    "optional": true,
+    "hint": "Team address for the footer Email link"
+  },
+  {
+    "control_type": "text",
+    "label": "Brand color",
+    "name": "brand_color",
+    "type": "string",
+    "optional": true,
+    "hint": "Default #0056D2"
+  },
+  {
+    "control_type": "text",
+    "label": "Max width (px)",
+    "name": "max_width",
+    "type": "string",
+    "optional": true,
+    "hint": "Default 680 (narrow keeps the email short and readable on a phone) (560 to 1400)"
+  },
+  {
+    "control_type": "text",
+    "label": "Logo URL",
+    "name": "logo_url",
+    "type": "string",
+    "optional": true,
+    "hint": "Shown at the top. Blank = the word coursera"
+  },
+  {
+    "control_type": "text",
+    "label": "Team logo URL",
+    "name": "team_logo_url",
+    "type": "string",
+    "optional": true,
+    "hint": "Shown in the footer"
+  },
+  {
+    "control_type": "text",
+    "label": "Team name",
+    "name": "team_name",
+    "type": "string",
+    "optional": true,
+    "hint": "Default IT Integration Solutions"
+  },
+  {
+    "control_type": "text",
+    "label": "ServiceNow URL",
+    "name": "servicenow_url",
+    "type": "string",
+    "optional": true,
+    "hint": "Footer link"
+  },
+  {
+    "control_type": "text",
+    "label": "Slack URL",
+    "name": "slack_url",
+    "type": "string",
+    "optional": true,
+    "hint": "Footer link"
+  },
+  {
+    "control_type": "text",
+    "label": "Team charter URL",
+    "name": "charter_url",
+    "type": "string",
+    "optional": true,
+    "hint": "Footer link"
+  },
+  {
+    "control_type": "text",
+    "label": "Dashboard URL",
+    "name": "dashboard_url",
+    "type": "string",
+    "optional": true,
+    "hint": "Workato dashboard link"
+  },
+  {
+    "control_type": "text",
+    "label": "Billing page URL",
+    "name": "billing_url",
+    "type": "string",
+    "optional": true,
+    "hint": "Link from the credits section"
+  },
+  {
+    "control_type": "text",
+    "label": "Mask emails",
+    "name": "mask_emails",
+    "type": "string",
+    "optional": true,
+    "hint": "Take email addresses out of error samples. Default yes"
+  },
+  {
+    "control_type": "text",
+    "label": "Time budget (s)",
+    "name": "time_budget",
+    "type": "string",
+    "optional": true,
+    "hint": "All lookups share it. Default 80 (15 to 85)"
+  },
+  {
+    "control_type": "text",
+    "label": "HTTP timeout (s)",
+    "name": "http_timeout",
+    "type": "string",
+    "optional": true,
+    "hint": "Default 25 (3 to 60)"
+  },
+  {
+    "control_type": "text",
+    "label": "Parallel calls",
+    "name": "parallel",
+    "type": "string",
+    "optional": true,
+    "hint": "Default 4 (1 to 8)"
+  },
+  {
+    "control_type": "text",
+    "label": "HTML limit (KB)",
+    "name": "html_limit_kb",
+    "type": "string",
+    "optional": true,
+    "hint": "Gmail clips mail over ~102 KB: lists get shorter, then sections drop. 0 = no limit (0 to 5000)"
+  },
+  {
+    "control_type": "text-area",
+    "label": "Config JSON",
+    "name": "config_json",
+    "type": "string",
+    "optional": true,
+    "hint": "Any setting above as a JSON object, plus recipe_owners, ignore_recipes, environment_names"
+  },
+  {
+    "control_type": "text",
+    "label": "Now (testing)",
+    "name": "now",
+    "type": "string",
+    "optional": true,
+    "hint": "ISO time to build the report as. Leave blank"
+  }
+]

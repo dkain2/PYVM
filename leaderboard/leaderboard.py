@@ -13,7 +13,13 @@ played, and defaults to 1.
 
 THE GREAT WALK: activity = greatwalk (great_walk, "great walk" and walk work too) posts the
 channel's walk round the world as a shared dashboard, not a board: nobody is ranked or
-named. A banner; a one-line summary with the totals under it; a divider; the road along
+named. look = new (the default) is built to be read at a glance: the banner; a big
+headline (a stop reached since the last board, else the next stop and how far); one short line;
+the route as three tiles (Start, Next stop in bold with the km and the date at this pace, Finish);
+the road along this leg between its two named stops; a line chart of the km walked together at
+each board against a flat line at the next stop; one small line of totals. If Slack refuses a
+block of it, the step posts it without the chart, then as the old look. look = old is the
+dashboard as it was, described next. A banner; a one-line summary with the totals under it; a divider; the road along
 this leg as a line of emoji (a walker on it between its two flags, the way walked since
 the last board in yellow) and what changed since then (km added, how many people added
 steps, any stops reached); and the route as a labelled strip (stops reached, the walkers,
@@ -24,6 +30,12 @@ keeps its own snapshot row (greatwalk_leaderboard), which is where "since the la
 and the pace come from. By default the post carries the storyboard as a one-line route
 strip and the carousel goes in a thread reply (see walk_layout). If a workspace rejects the
 carousel block, the strip alone tells the story. The route is the one in channel_summary.py (see "journey" below).
+
+THE CREW CHART: the activity, game and challenge boards post as they always have. The thread
+reply under them starts with a bar chart (`data_visualization`) of what the crew added at each
+board, the latest eight (the "chart" section; not on a best-score game, and only from three
+boards on), then the rest of the board. With nobody in the thread the reply is the chart alone.
+If Slack refuses the chart, the reply goes without it.
 
 WEEKLY CHALLENGES: activity = challenge (challenges, weekly_challenge and wc work too) posts a
 board of who has cleared the most weekly challenges (weekly_challenge.py), all time. Nothing
@@ -68,9 +80,12 @@ Important input fields:
                        road, next, then, home) in a thread reply. strip: the strip
                        only. carousel: the carousel in the post, no strip.
     use_carousel       Optional boolean, Great Walk only. false is walk_layout = strip.
+    look               Optional text, Great Walk only: new (default) or old (see THE GREAT
+                       WALK). walk_look, its earlier name, is read too. look_used (and
+                       walk_look_used) in the output says which went out; "old" on a board.
     weekly_sections    Optional comma separated list of the parts of the post to show (see
                        WEEKLY_SECTIONS): podium, banner, table, share, active, streak, pb, overall,
-                       shoutout, crew, climbers, welcome, footer. Blank or "all": everything. A list
+                       shoutout, crew, climbers, welcome, chart, footer. Blank or "all": everything. A list
                        shows only those; "all,-streak,-share" is everything but those two.
     weekly_image_url   Optional image URL: the thin banner above the weekly top three (1300 x 100,
                        see make_weekly_banner.py). Without it the section has a text heading.
@@ -106,8 +121,9 @@ Important input fields:
     up_marker          Optional character for a rank gain. Default: \u25b2
     down_marker        Optional character for a rank drop. Default: red down triangle.
                        Use Unicode, not :shortcodes:, which do not render in a code block.
-    history_runs       Optional integer. Past runs kept for the trend column.
-                       Default: 12. Allowed 1 to 26.
+    history_runs       Optional integer. Past runs kept, for the trend column and the
+                       thread's chart (one bar per kept run, 20 bars at most).
+                       Default: 20. Allowed 1 to 26.
     dry_run            Optional boolean. Posts the board to Slack as usual but stores
                        nothing: the snapshot row is not written, so the next real run
                        still compares against the last saved board. (save_snapshot =
@@ -182,7 +198,7 @@ SNAPSHOT_ROOM = SNAPSHOT_CAPACITY - 64
 # What each run records per person, in this order: rank, total, best day, best set, days.
 RANK, TOTAL, BEST, BEST_SET, DAYS = range(5)
 SERIES = (("r", RANK), ("t", TOTAL), ("b", BEST), ("s", BEST_SET), ("d", DAYS))
-HISTORY_RUNS = 12
+HISTORY_RUNS = 20
 # Trend column: latest run on the right, one bar per run gap.
 TREND_WIDTH = 8
 TREND_BARS = "\u2581\u2582\u2583\u2584\u2585\u2586\u2587\u2588"
@@ -320,6 +336,19 @@ WALK_ARROW = ":arrow_right:"       # between the steps of the route strip
 # Where the walk began, said in the summary so the distance has somewhere to be measured from.
 WALK_START = "the Coursera office in Mountain View"
 WALK_START_BOLD = "the :office: *Coursera office in Mountain View*"
+# The look of the Great Walk post (the `look` input; `walk_look` is read too). new: see
+# build_walk_new. old: the walk as it was. The other boards have one look, the one they always had.
+# If Slack refuses a block of the new look, the step drops the chart, then posts the old look.
+LOOKS = ("new", "old")
+OLD_LOOK_WORDS = ("old", "plain", "original", "legacy", "previous", "classic")
+WALK_NEW_CELLS = 12        # squares in the road in the new look: short enough to sit beside two names
+WALK_CHART_POINTS = 20     # points on the chart at most (Slack's limit): saved boards and now
+WALK_CHART_MIN_POINTS = 3  # fewer is not a trend, so no chart
+WALK_ALMOST = 0.8          # share of a leg from which the headline says "almost"
+WALK_TILE_START = ":triangular_flag_on_post:"
+WALK_TILE_NEXT = ":round_pushpin:"
+WALK_TILE_FINISH = ":checkered_flag:"
+WALK_START_ICON = ":office:"
 
 # Where each maths game's difficulty levels begin, in correct answers. A player whose
 # best is `n` is on the level of the last mark at or below n: the same "Level" the
@@ -402,6 +431,7 @@ WEEKLY_SECTIONS = (
     "crew",       # "Crew added 315,871 steps."
     "climbers",   # "Biggest climb: X up 6, now #3."
     "welcome",    # "Welcome X, new this week."
+    "chart",      # the thread reply's bar chart of what the crew added at each board
     "footer",     # the all-time total and the headcount at the bottom
 )
 
@@ -480,6 +510,13 @@ def walk_layout(input_data):
     return word if word in WALK_LAYOUTS else WALK_LAYOUTS[0]
 
 
+def board_look(input_data):
+    """new (the default) or old (see LOOKS), from `look` or `walk_look`: the walk's. Free text,
+    as the step is called from other recipes: anything unrecognised is new."""
+    word = str(input_data.get("look") or input_data.get("walk_look") or "").strip().lower()
+    return "old" if word in OLD_LOOK_WORDS else "new"
+
+
 def activity_config(input_data):
     activity = clean_activity(input_data.get("activity"))
     unit = (input_data.get("unit") or DEFAULT_UNITS.get(activity) or "").strip().lower()
@@ -505,6 +542,7 @@ def activity_config(input_data):
         "points": bool(game) and activity in GAME_LEVELS,
         "walk": walk,
         "walk_layout": walk_layout(input_data),
+        "look": board_look(input_data),
         "row_type": input_data.get("row_type") or default_row_type,
         "unit": unit,
         "title": input_data.get("title") or (game["title"] if game else "Challenges" if challenge else
@@ -1232,7 +1270,8 @@ def gain_text(change, config):
     return sign + humanize(abs(change["gain"]), config)
 
 
-def table_lines(board, config, changes=None, trends=None):
+def table_columns(board, config, changes=None, trends=None):
+    """The board's columns as (head, width, align, value of an entry)."""
     rank_width = max([2] + [len(rank_text(entry)) for entry in board])
     cols = [("#", rank_width, ">", rank_text)]
     if changes is not None:
@@ -1284,7 +1323,11 @@ def table_lines(board, config, changes=None, trends=None):
                      if entry["days"] >= config.get("average_min_days", AVERAGE_MIN_DAYS) else FLAT))
     if trends is not None:
         cols.append(("trend", TREND_WIDTH, ">", lambda entry: trends[person_key(entry)]))
+    return cols
 
+
+def table_lines(board, config, changes=None, trends=None):
+    cols = table_columns(board, config, changes, trends)
     header = format_row([(head, width, align) for head, width, align, _ in cols])
     body = [format_row([(get(entry), width, align) for _, width, align, get in cols]) for entry in board]
     return header, body
@@ -1332,14 +1375,18 @@ def table_blocks(board, config, changes=None, trends=None):
     return code_blocks(header, body)
 
 
-def starter_blocks(starters, config):
-    cols = [
+def starter_columns(config):
+    return [
         ("name", NAME_WIDTH, "<", lambda entry: trim(entry["name"])),
         ("cleared" if config["challenge"] else "points" if config["points"] else "best" if config["game"] else "total",
          9, ">", lambda entry: humanize(entry["total"], config)),
         ("taken" if config["challenge"] else config["day_noun"][1], 5, ">", lambda entry: str(entry["days"])),
         ("to rank", 9, ">", lambda entry: "{} more".format(config["min_days"] - entry["days"])),
     ]
+
+
+def starter_blocks(starters, config):
+    cols = starter_columns(config)
     header = format_row([(head, width, align) for head, width, align, _ in cols])
     body = [format_row([(get(entry), width, align) for _, width, align, get in cols]) for entry in starters]
     return code_blocks(header, body)
@@ -1481,6 +1528,25 @@ def compute_weekly(entries, ranked_keys, history, config, now=None):
     }
 
 
+def weekly_active_text(item, config):
+    if item["active"] is None:
+        return FLAT
+    # An activity's days are out of the week; a game's games and a challenge's taken are just counts.
+    if config["game"] or config["challenge"]:
+        return "{:,}".format(item["active"])
+    return "{}/{}".format(min(item["active"], WEEK_DAYS), WEEK_DAYS)
+
+
+def weekly_share_text(item):
+    return "<1%" if item["share"] < 1 else "{:.0f}%".format(item["share"])
+
+
+def weekly_heading(weekly, config):
+    """The weekly section's text heading, when there is no banner image."""
+    return "{}  *Weekly leaders*  -  most {} {}".format(
+        WEEKLY_ICON, "cleared" if config["challenge"] else "added", weekly["label"])
+
+
 def weekly_blocks(weekly, config):
     """The weekly top three: a banner (or a text heading), then a small table in the main board's
     style. Which of it shows follows config["sections"]."""
@@ -1490,21 +1556,14 @@ def weekly_blocks(weekly, config):
         if config["weekly_image_url"]:
             blocks.append({"type": "image", "image_url": config["weekly_image_url"], "alt_text": "Weekly leaders"})
         else:
-            blocks.append({"type": "section", "text": {"type": "mrkdwn", "text": "{}  *Weekly leaders*  -  most {} {}".format(
-                WEEKLY_ICON, "cleared" if config["challenge"] else "added", weekly["label"])}})
+            blocks.append({"type": "section", "text": {"type": "mrkdwn", "text": weekly_heading(weekly, config)}})
     if "table" not in on:
         return blocks
 
     def active(item):
-        if item["active"] is None:
-            return FLAT
-        # An activity's days are out of the week; a game's games and a challenge's taken are just counts.
-        if config["game"] or config["challenge"]:
-            return "{:,}".format(item["active"])
-        return "{}/{}".format(min(item["active"], WEEK_DAYS), WEEK_DAYS)
+        return weekly_active_text(item, config)
 
-    def share(item):
-        return "<1%" if item["share"] < 1 else "{:.0f}%".format(item["share"])
+    share = weekly_share_text
 
     plain = not config["game"] and not config["challenge"]
     # Two-line headers (a small word over the main one), so a column can be named in words
@@ -1572,23 +1631,26 @@ def shoutout_lines(weekly, config):
     return lines
 
 
+def board_banner(config):
+    return {"type": "image", "image_url": config["image_url"],
+            "alt_text": "{} activity leaderboard".format(config["title"])}
+
+
+def board_subtitle(config):
+    return ("weekly challenges cleared" if config["challenge"] else "total points" if config["points"]
+            else "best scores" if config["game"] else "all time")
+
+
 def build_message(board, config, top_n, full_board=None, changes=None, has_thread=False, trends=None, movers="",
                   weekly=None):
     shown = board[:top_n]
-    total = sum(entry["total"] for entry in board)
     record_pool = full_board or board
 
     if config["image_url"]:
-        blocks = [{
-            "type": "image",
-            "image_url": config["image_url"],
-            "alt_text": "{} activity leaderboard".format(config["title"]),
-        }]
+        blocks = [board_banner(config)]
     else:
         heading = "{}  *{} leaderboard*  -  {}".format(
-            config["icon"], config["title"],
-            "weekly challenges cleared" if config["challenge"] else "total points" if config["points"]
-            else "best scores" if config["game"] else "all time").strip()
+            config["icon"], config["title"], board_subtitle(config)).strip()
         blocks = [{"type": "section", "text": {"type": "mrkdwn", "text": heading}}]
 
     blocks.extend(table_blocks(shown, config, changes, trends))
@@ -1617,8 +1679,14 @@ def build_message(board, config, top_n, full_board=None, changes=None, has_threa
     if "footer" not in on:
         return blocks
 
-    # The footer keeps to what lasts: the all-time total and who is on the board. (Without a record
-    # pool the line leaves out the best-effort phrase; a game or challenge board needs the pool.)
+    blocks.append(footer_block(board, config, has_thread, record_pool))
+    return blocks
+
+
+def footer_block(board, config, has_thread, record_pool):
+    """The footer keeps to what lasts: the all-time total and who is on the board. (Without a record
+    pool the line leaves out the best-effort phrase; a game or challenge board needs the pool.)"""
+    total = sum(entry["total"] for entry in board)
     pool = record_pool if config["game"] or config["challenge"] else None
     footer = [
         flourish(total, config, pool),
@@ -1630,9 +1698,7 @@ def build_message(board, config, top_n, full_board=None, changes=None, has_threa
         line = most_cleared_line(board)
         if line:
             footer.append(line)
-    blocks.append({"type": "context", "elements": [{"type": "mrkdwn", "text": "\n".join(footer)}]})
-
-    return blocks
+    return {"type": "context", "elements": [{"type": "mrkdwn", "text": "\n".join(footer)}]}
 
 
 def build_thread(rest, starters, config, changes=None, trends=None):
@@ -1658,6 +1724,87 @@ def build_thread(rest, starters, config, changes=None, trends=None):
         })
         blocks.extend(starter_blocks(starters, config))
     return blocks
+
+
+# ----------------------------------------------------------------- the crew chart, in the thread
+#
+# The activity, game and challenge boards post exactly as they always have. Under them, the
+# thread reply starts with a bar chart of what the crew added at each board (the "chart"
+# section), then the rest of the board as before. If Slack refuses the chart, the reply goes
+# without it. The bar chart is a block friday_summary.py already posts.
+
+CHART_BARS = 20         # Slack's most points in a series; history_runs decides how many there are
+CHART_MIN_BARS = 3      # fewer is not a trend, so no chart
+TILES_PER_ROW = 3
+
+
+def tile_layout(label, texts, block_id, label_visible=True):
+    """Tiles in a `layout` block, TILES_PER_ROW to a row, each centred, under a label (the walk's
+    route tiles)."""
+    rows = []
+    for start in range(0, len(texts), TILES_PER_ROW):
+        rows.append({"items": [
+            {"block": {"type": "section", "block_id": "{}_{}".format(block_id, start + number),
+                       "text": {"type": "mrkdwn", "text": text}},
+             "width": "standard", "horizontal_alignment": "center"}
+            for number, text in enumerate(texts[start:start + TILES_PER_ROW], start=1)]})
+    return {"type": "layout", "block_id": block_id, "label": label, "is_label_visible": label_visible,
+            "grid_lines": "outer", "rows": rows}
+
+
+def chart_value(value, config):
+    """A chart's numbers are plain numbers: time as whole minutes, counts as they are."""
+    if config["unit"] == "seconds":
+        return int(round(value / 60.0))
+    return int(round(value))
+
+
+def crew_chart(everyone, history, config, now):
+    """A bar chart of what the crew added at each board (since the board before), the latest
+    CHART_BARS of them: each person's gain, never below zero, so someone leaving the board does
+    not take a bar down. One point a day, the latest board that day. None on a board where gains
+    do not add up (a best-score game), or with fewer than CHART_MIN_BARS bars."""
+    if not weekly_applies(config):
+        return None
+    points = []
+    for run in history:
+        stamp = _run_time_of(run)
+        if stamp:
+            points.append((short_date(stamp), {key: int(values[TOTAL] or 0)
+                                               for key, values in (run.get("p") or {}).items()
+                                               if len(values) > TOTAL}))
+    points.append((short_date(now), {person_key(entry): int(entry["total"]) for entry in everyone}))
+    merged = []
+    for label, totals in points:
+        if merged and merged[-1][0] == label:
+            merged[-1] = (label, totals)
+        else:
+            merged.append((label, totals))
+    bars = [(label, sum(max(0, total - before.get(key, 0)) for key, total in after.items()))
+            for (_, before), (label, after) in zip(merged, merged[1:])][-CHART_BARS:]
+    if len(bars) < CHART_MIN_BARS:
+        return None
+    what = ("Challenges cleared" if config["challenge"] else "Points scored" if config["points"]
+            else "{} added".format(config["title"]))
+    unit = ("challenges" if config["challenge"] else "points" if config["points"]
+            else "minutes" if config["unit"] in ("seconds", "minutes") else config["noun"])
+    data = [{"label": label, "value": chart_value(value, config)} for label, value in bars]
+    return {"type": "data_visualization", "block_id": "lb_chart",
+            "title": "{}, board by board".format(what),
+            "chart": {"type": "bar", "series": [{"name": unit[:1].upper() + unit[1:], "data": data}],
+                      "axis_config": {"categories": [point["label"] for point in data],
+                                      "x_label": "Board", "y_label": unit}}}
+
+
+def unique_tries(tries):
+    """The tries (look, blocks, ...) without any whose blocks repeat an earlier one's."""
+    unique, seen = [], set()
+    for attempt in tries:
+        key = json.dumps(attempt[1], sort_keys=True)
+        if key not in seen:
+            seen.add(key)
+            unique.append(attempt)
+    return unique
 
 
 # ---------------------------------------------------------------------------- journey
@@ -2095,6 +2242,204 @@ def build_walk_message(full_board, status, config, now=None, carousel=True):
     return blocks
 
 
+# ----------------------------------------------------------------- the walk, new look
+#
+#   [banner]
+#   :tada: We reached Chicago!                          a header: the news, or the next stop
+#   On the shore of Lake Michigan. Next up: New York.   one short line, small and grey
+#   +--------------- Our route round the world ----------------+
+#   |  Start          |  Next stop          |  Finish           |  a layout block: three tiles
+#   |  Mountain View  |  *New York*         |  Mountain View    |
+#   |  3,623 km behind|  648 km, due 12 Dec |  36,421 km to go  |
+#   +-----------------------------------------------------------+
+#   *Chicago* [road along this leg, the walker on it] *New York*
+#   43% of the way . +611 km since the last board . 10 of 25 walkers added steps
+#   [line chart: km walked together at each board, and the next stop as a flat line]
+#   steps . marathons . stops reached . share of the world      one line, small and grey
+#
+# The layout and data_visualization blocks are the ones friday_summary.py already posts. If
+# Slack refuses one, main() sends the post again without the chart, then as the old look.
+
+def walk_last_leg(pos):
+    """True on the leg that ends back at the office, where the next stop is the finish."""
+    return pos["leg"] == pos["legs"]
+
+
+def walk_headline(status):
+    """The post's headline as (emoji, words) and the short line under it. A stop reached since
+    the last board leads; otherwise the next stop and how near it is."""
+    pos, arrivals = status["pos"], status["arrivals"]
+    ahead = pos["ahead"]
+    # the km to it is on the Next stop tile, right under this
+    away = "{} *the finish*".format(WALK_HOME_ICON) if walk_last_leg(pos) else \
+        "{} *{}*".format(ahead[1], stop_name(ahead))
+    if arrivals:
+        lap, index, stop = arrivals[-1]
+        if index == len(ROUTE) - 1:
+            return (":tada:", "We walked all the way round the world!",
+                    "*{:,.0f} km* together, back at the Coursera office. Lap {} starts now.".format(
+                        LAP_KM, lap + 1))
+        under = sentence(stop[4])
+        if len(arrivals) > 1:
+            under += " {} stops reached since the last board.".format(len(arrivals))
+        return ":tada:", "We reached {}!".format(stop[0]), "{} Next up: {}!".format(under, away)
+    if walk_last_leg(pos):
+        return (WALK_TILE_FINISH, "Final leg: {:,.0f} km to the finish!".format(pos["to_go"]),
+                "Back to the Coursera office, once round the world. Every step you log brings it closer.")
+    if pos["share"] >= WALK_ALMOST:
+        return (":fire:", "Almost there: {}, {:,.0f} km to go!".format(stop_name(ahead), pos["to_go"]),
+                "{} One more push gets us there.".format(sentence(ahead[4])))
+    return (WALK_TILE_NEXT, "Next stop: {}, {:,.0f} km to go".format(ahead[0], pos["to_go"]),
+            "Every step you log moves the whole team closer.")
+
+
+def walk_new_text(status):
+    """The message's text: what a notification shows. The headline, without its emoji."""
+    return "{}: {}".format(JOURNEY_NAME, walk_headline(status)[1])
+
+
+def walk_route_tiles(status, now):
+    """The route as tiles in one `layout` block: where we set off (and how far behind us that
+    is), the next stop (how far, and when at this pace), the finish. The next stop is the one
+    in bold. On the last leg the next stop is the finish, so there are two tiles."""
+    pos = status["pos"]
+    eta = walk_eta(pos["to_go"], status["pace"], now)
+    to_next = "*{:,.0f} km* to go{}".format(pos["to_go"], ", due *{}*".format(eta) if eta else "")
+    home = "{} {}".format(WALK_HOME_ICON, stop_name(ROUTE[-1]))
+    tiles = [(WALK_TILE_START, "Start" if pos["lap"] == 1 else "Start, lap {}".format(pos["lap"]),
+              "{} {}".format(WALK_START_ICON, stop_name(ROUTE[0])),
+              "_{:,.0f} km behind us_".format(pos["km"]))]
+    if walk_last_leg(pos):
+        tiles.append((WALK_TILE_FINISH, "Next stop: the finish", "*{}*".format(home), to_next))
+    else:
+        ahead = pos["ahead"]
+        tiles.append((WALK_TILE_NEXT, "Next stop", "{} *{}*".format(ahead[1], stop_name(ahead)), to_next))
+        tiles.append((WALK_TILE_FINISH, "Finish", home, "_{:,.0f} km to go_".format(LAP_KM - pos["within"])))
+    return tile_layout("Our route round the world", ["{} *{}*\n{}\n{}".format(*tile) for tile in tiles], "gw_route")
+
+
+def walk_road_blocks(status):
+    """The road along this leg between its two stops, named, with the walker on it (the way
+    walked since the last board in yellow), and one small line under it saying what that was."""
+    pos = status["pos"]
+    behind, ahead = pos["behind"], pos["ahead"]
+    since = leg_share_before(pos, status["added"]) if status["added"] else None
+    road = walk_road(pos["share"], WALK_LEG_TILE, WALK_WALKER, cells=WALK_NEW_CELLS, since=since)
+    line = "*{}* {} {} {} *{}*".format(stop_name(behind), behind[1], road, ahead[1], stop_name(ahead))
+    facts = ["*{}%* of the way".format(int(pos["share"] * 100))]
+    if status["added"]:
+        facts.append("{} *+{:,.0f} km* since the last board".format(
+            WALK_RECENT_TILE, steps_to_km(status["added"])))
+        facts.append("*{:,} of {:,}* walkers added steps".format(status["active"], status["walkers"]))
+    return [{"type": "section", "text": {"type": "mrkdwn", "text": line}},
+            {"type": "context", "elements": [{"type": "mrkdwn", "text": "  \u00b7  ".join(facts)}]}]
+
+
+def walk_distance_chart(status):
+    """A line chart of the km walked together at each saved board and now, against a flat line
+    at the next stop, so the gap closing is the picture. One point a day (the latest board that
+    day), the last WALK_CHART_POINTS of them. None with fewer than WALK_CHART_MIN_POINTS."""
+    points = {}
+    for day, steps in status.get("boards") or []:
+        km = int(round(steps_to_km(steps)))
+        if km > 0:
+            points[short_date(day)] = km
+    labels = list(points)[-WALK_CHART_POINTS:]
+    if len(labels) < WALK_CHART_MIN_POINTS:
+        return None
+    pos = status["pos"]
+    goal = int(round((pos["lap"] - 1) * LAP_KM + STOP_KM[pos["leg"]]))
+    goal_name = "The finish" if walk_last_leg(pos) else "Next stop: {}".format(stop_name(pos["ahead"]))
+    return {"type": "data_visualization", "block_id": "gw_chart",
+            "title": "Kilometres walked together",
+            "chart": {"type": "line",
+                      "series": [{"name": "Walked", "data": [{"label": label, "value": points[label]}
+                                                             for label in labels]},
+                                 {"name": goal_name, "data": [{"label": label, "value": goal}
+                                                              for label in labels]}],
+                      "axis_config": {"categories": labels, "x_label": "Board", "y_label": "km"}}}
+
+
+def walk_totals_line(status):
+    """The all-time figures, in one small line: steps, marathons, stops reached, the world."""
+    pos, km = status["pos"], status["pos"]["km"]
+    parts = ["\U0001F45F *{:,}* steps".format(status["steps"])]
+    if not status["added"]:
+        parts.append("{} *{:,}* walker{}".format(WALK_FIGURE_WALKING, status["walkers"],
+                                                 "" if status["walkers"] == 1 else "s"))
+    if km >= MARATHON_KM:
+        marathons = int(round(km / MARATHON_KM))
+        parts.append("{} about *{:,}* marathon{}".format(WALK_FIGURE_RUNNING, marathons,
+                                                         "" if marathons == 1 else "s"))
+    parts.append("\u2705 *{} of {}* stops".format(pos["leg"] - 1, len(ROUTE) - 2))
+    around = pos["around"] * 100
+    parts.append("{} *{}%* round the world{}".format(
+        WALK_GLOBE, "{:.1f}".format(around) if around < 10 else "{:.0f}".format(around),
+        ", lap {}".format(pos["lap"]) if pos["lap"] > 1 else ""))
+    return "  \u00b7  ".join(parts)
+
+
+def build_walk_new(full_board, status, config, now=None, chart=True, carousel=True):
+    """The Great Walk in the new look (see the sketch above). `chart` False leaves the chart
+    out; `carousel` False leaves the carousel out (it is only ever in the post in the carousel
+    layout). Nobody is ranked or named."""
+    now = now or datetime.now(timezone.utc)
+    status = dict(status, walkers=len(full_board))
+    emoji, words, under = walk_headline(status)
+    blocks = []
+    if config["image_url"]:
+        blocks.append({"type": "image", "image_url": config["image_url"],
+                       "alt_text": "{}: {}".format(JOURNEY_NAME, words)})
+    else:
+        under = "{} *{}*  \u00b7  {}".format(config["icon"], JOURNEY_NAME, under).strip()
+    blocks.append({"type": "header", "text": {"type": "plain_text", "text": "{} {}".format(emoji, words),
+                                              "emoji": True}})
+    blocks.append({"type": "context", "elements": [{"type": "mrkdwn", "text": under}]})
+    blocks.append(walk_route_tiles(status, now))
+    blocks.extend(walk_road_blocks(status))
+    graph = walk_distance_chart(status) if chart else None
+    if graph:
+        blocks.append(graph)
+    blocks.append({"type": "context", "elements": [{"type": "mrkdwn", "text": walk_totals_line(status)}]})
+    if carousel and config["walk_layout"] == "carousel":
+        blocks.extend(walk_carousel(status, now))
+    return blocks
+
+
+def walk_tries(full_board, status, config, now):
+    """The walk post, best first, as [(look, blocks, carousel in the post)]: main() sends the
+    next one while Slack refuses a block (invalid_blocks). The new look; without its chart (the
+    newest block); with the carousel in the post, without that too; then the old look, and the
+    old look without the carousel. A try the same as an earlier one is left out."""
+    in_post = config["walk_layout"] == "carousel"
+    tries = []
+    if config["look"] == "new":
+        tries.append(("new", build_walk_new(full_board, status, config, now), in_post))
+        tries.append(("new without the chart",
+                      build_walk_new(full_board, status, config, now, chart=False), in_post))
+        if in_post:
+            tries.append(("new without the chart or the carousel",
+                          build_walk_new(full_board, status, config, now, chart=False, carousel=False), False))
+    tries.append(("old", build_walk_message(full_board, status, config, now), in_post))
+    if in_post:
+        tries.append(("old without the carousel",
+                      build_walk_message(full_board, status, config, now, carousel=False), False))
+    return unique_tries(tries)
+
+
+def post_tries(token, channel, text, tries, errors, what, thread_ts=None):
+    """Sends tries[0]'s blocks; while Slack refuses a block (invalid_blocks), the next try's, each
+    refusal noted in `errors` with Slack's own words. Returns (ts, error, index of the try sent)."""
+    used = 0
+    ts, error = slack_post(token, channel, text, tries[0][1], thread_ts=thread_ts)
+    while error and "invalid_blocks" in error and used + 1 < len(tries):
+        errors.append("the {} {} was refused by Slack ({}); sent the {} one".format(
+            tries[used][0], what, error[:200], tries[used + 1][0]))
+        used += 1
+        ts, error = slack_post(token, channel, text, tries[used][1], thread_ts=thread_ts)
+    return ts, error, used
+
+
 def slack_post(token, channel, text, blocks, thread_ts=None):
     """Returns (ts, error)."""
     payload = {"channel": channel, "text": text, "blocks": blocks}
@@ -2108,7 +2453,13 @@ def slack_post(token, channel, text, blocks, thread_ts=None):
     if error:
         return "", error
     if not body.get("ok"):
-        return "", "slack: {}".format(body.get("error"))
+        error = "slack: {}".format(body.get("error"))
+        # For invalid_blocks Slack says which block and why ("unsupported type: layout
+        # [json-pointer:/blocks/4/type]"); kept, so the error names the block it refused.
+        notes = (body.get("response_metadata") or {}).get("messages") or []
+        if notes:
+            error += ": " + "; ".join(str(note) for note in notes[:2])[:300]
+        return "", error
     return body.get("ts") or "", None
 
 
@@ -2308,6 +2659,8 @@ def main(input):
         "walkers_active": 0,
         "stops_passed": 0,
         "carousel_posted": False,
+        "look_used": "",
+        "walk_look_used": "",
         "categories_posted": False,
         "ok": False,
         "error": "",
@@ -2393,56 +2746,73 @@ def main(input):
     movers = "" if weekly and weekly["top"] else movers_line(qualified, changes, config)
     shown_count = min(top_n, len(board))
     has_thread = config["thread_full_list"] and (len(qualified) > shown_count or bool(starters))
-    plain_blocks = None
+    new_look = config["look"] == "new"
+    now = datetime.now(timezone.utc)
+    rest = qualified[shown_count:]
+    # Each message as tries, best first: (look, blocks, carousel in it). It is sent again with the
+    # next while Slack refuses a block (invalid_blocks): a workspace without the chart, the layout
+    # or the carousel still gets a post.
     if config["walk"]:
-        now = datetime.now(timezone.utc)
         status = walk_status(full_board, qualified, previous_people, history, now)
         result["journey_km"] = round(status["pos"]["km"], 1)
         result["journey_lap"] = status["pos"]["lap"]
         result["journey_leg"] = status["pos"]["leg"]
         result["next_stop"] = status["pos"]["ahead"][0]
-        text = walk_fallback_text(status)
+        text = walk_new_text(status) if new_look else walk_fallback_text(status)
         result["walkers_active"] = status["active"]
         result["stops_passed"] = len(status["arrivals"])
-        blocks = build_walk_message(full_board, status, config, now)
-        if config["walk_layout"] == "carousel":
-            plain_blocks = build_walk_message(full_board, status, config, now, carousel=False)
+        tries = walk_tries(full_board, status, config, now)
         has_thread = False
+        thread_tries = ([("carousel", walk_carousel(status, now), True)]     # the storyboard, under the post
+                        if config["walk_layout"] == "thread" else [])
     else:
-        blocks = build_message(board, config, top_n, full_board, changes, has_thread, trends, movers, weekly)
-    rest = qualified[shown_count:]
-    thread = build_thread(rest, starters, config, changes, trends) if has_thread else []
-    if config["walk"] and config["walk_layout"] == "thread":
-        thread = walk_carousel(status, now)          # the storyboard, under the post
+        # The board is the post it has always been (`look` is the walk's only).
+        tries = [("old", build_message(board, config, top_n, full_board, changes, has_thread, trends, movers,
+                                       weekly), False)]
+        rest_blocks = build_thread(rest, starters, config, changes, trends) if has_thread else []
+        chart = crew_chart(list(qualified) + list(starters), history, config, now) \
+            if "chart" in config["sections"] else None
+        # The thread reply: the crew chart on top, then the rest of the board. Refused, it goes without.
+        thread_tries = ([("with the chart", [chart] + rest_blocks, False)] if chart else []) + \
+                       ([("without the chart", rest_blocks, False)] if rest_blocks else [])
+    tries, thread_tries = unique_tries(tries), unique_tries(thread_tries)
 
-    categories = build_category_thread(board, config) if config["challenge"] and config["category_thread"] else []
+    category_tries = []
+    if config["challenge"] and config["category_thread"]:
+        categories = build_category_thread(board, config)
+        if categories:
+            category_tries = [("old", categories, False)]
     if dry_run:
         # A dry run posts the board like any other; all it does not do is store anything. The
         # payloads come back in `preview` too, for looking at what was sent.
-        result["preview"] = json.dumps({"message": blocks, "thread": thread,
-                                        "categories": categories}, indent=2)
+        result["preview"] = json.dumps({"message": tries[0][1],
+                                        "thread": thread_tries[0][1] if thread_tries else [],
+                                        "categories": category_tries[0][1] if category_tries else []}, indent=2)
 
-    ts, error = slack_post(slack_token, channel_id, text, blocks)
-    if error and plain_blocks and "invalid_blocks" in error:
-        # A workspace that does not take the carousel block: the board is still worth posting.
-        errors.append("carousel refused by Slack ({}); posted without it".format(error[:80]))
-        ts, error = slack_post(slack_token, channel_id, text, plain_blocks)
-    elif not error and plain_blocks:
-        result["carousel_posted"] = True
+    what = "walk post" if config["walk"] else "post"
+    ts, error, used = post_tries(slack_token, channel_id, text, tries, errors, what)
     if error:
         # Nothing saved: the next run still compares against the last board people saw.
         result["error"] = "; ".join(errors + ["post failed: " + error])
         return result
     result["posted"] = True
     result["message_ts"] = ts
+    result["look_used"] = tries[used][0]
+    if config["walk"]:
+        result["walk_look_used"] = tries[used][0]
+        result["carousel_posted"] = tries[used][2]
 
-    if thread:
+    if thread_tries:
         thread_text = ("{} - on the road".format(JOURNEY_NAME) if config["walk"] else
-                       "{} leaderboard - the rest of the board".format(config["title"]))
-        thread_message_ts, error = slack_post(slack_token, channel_id, thread_text, thread, thread_ts=ts)
-        if error and config["walk"] and "invalid_blocks" in error:
-            # The route strip in the post already tells the same story.
-            errors.append("carousel refused by Slack ({}); the post has the route strip".format(error[:80]))
+                       "{} leaderboard - the rest of the board".format(config["title"]) if has_thread else
+                       "{} leaderboard - the crew, board by board".format(config["title"]))
+        thread_message_ts, error, _used = post_tries(slack_token, channel_id, thread_text, thread_tries, errors,
+                                                     "thread", thread_ts=ts)
+        if error and "invalid_blocks" in error and (config["walk"] or not has_thread):
+            # The walk: the route (tiles in the new look, the strip in the old) already tells the same
+            # story. A board whose thread was only the chart: the board itself is posted.
+            errors.append("{} refused by Slack ({}); the post still shows the {}".format(
+                "carousel" if config["walk"] else "chart", error[:80], "route" if config["walk"] else "board"))
         elif error:
             errors.append("thread failed: " + error)
         else:
@@ -2450,10 +2820,10 @@ def main(input):
             result["thread_ts"] = thread_message_ts
             result["carousel_posted"] = config["walk"]
 
-    if categories:
+    if category_tries:
         # a reply of its own, so the rest of the list (above) and this one are two things to open or skip
-        _ts, error = slack_post(slack_token, channel_id, "{} leaderboard - who cleared what".format(config["title"]),
-                                categories, thread_ts=ts)
+        _ts, error, _used = post_tries(slack_token, channel_id, "{} leaderboard - who cleared what".format(
+            config["title"]), category_tries, errors, "category thread", thread_ts=ts)
         if error:
             errors.append("category thread failed: " + error)
         else:
@@ -2506,6 +2876,7 @@ def cli():
     parser.add_argument("--no-thread", action="store_true", help="skip the full list thread reply")
     parser.add_argument("--no-carousel", action="store_true", help="greatwalk: leave out the carousel")
     parser.add_argument("--walk-layout", choices=WALK_LAYOUTS, help="greatwalk: thread (default), strip or carousel")
+    parser.add_argument("--look", choices=LOOKS, help="greatwalk: new (default) or old")
     parser.add_argument("--dry-run", action="store_true", help="post the board but store nothing (no snapshot save)")
     args = parser.parse_args()
 

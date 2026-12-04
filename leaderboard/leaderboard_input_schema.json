@@ -38,7 +38,7 @@
     "name": "activity",
     "type": "string",
     "optional": false,
-    "hint": "Activity key without _users. Current values from the data table: step, pushup, plank, yoga, meditate, swim, cardio, read, workout. For the games use imemory, iadd, isub or imultiple (imultiply also works): the row type, title and icon are filled in from the name, and the board ranks on best score (faster run breaks a tie). Nothing else is needed to switch between activities and games. The three maths games also show each player's top level reached. challenge (or challenges, weekly_challenge, wc) posts the weekly challenge board: who has cleared the most weekly challenges, all time, added up across all of a person’s activity and game rows. Nothing else is needed; people who have cleared none are not listed, the columns are name, cleared, added and taken, and show_average is off by default there. greatwalk (or great_walk) posts the Great Walk dashboard: a shared view of where the channel is on the route, what was added since the last post, a one-line route strip, and a carousel that tells the walk in five cards (in a thread reply by default; see Walk layout). Nobody is ranked or named, and there is no table or thread (top_n, thread_full_list and the filters do not apply). It reads the step rows and keeps its own snapshot (greatwalk_leaderboard); min_days defaults to 0 there.",
+    "hint": "Activity key without _users. Current values from the data table: step, pushup, plank, yoga, meditate, swim, cardio, read, workout. For the games use imemory, iadd, isub or imultiple (imultiply also works): the row type, title and icon are filled in from the name, and the board ranks on best score (faster run breaks a tie). Nothing else is needed to switch between activities and games. The three maths games also show each player's top level reached. challenge (or challenges, weekly_challenge, wc) posts the weekly challenge board: who has cleared the most weekly challenges, all time, added up across all of a person’s activity and game rows. Nothing else is needed; people who have cleared none are not listed, the columns are name, cleared, added and taken, and show_average is off by default there. greatwalk (or great_walk) posts the Great Walk dashboard: a shared view of where the channel is on the route (in the new look a headline, Start / Next stop / Finish tiles and a distance chart), what was added since the last post, and a carousel that tells the walk in five cards (in a thread reply by default; see Walk layout). Nobody is ranked or named, and there is no table or thread (top_n, thread_full_list and the filters do not apply). It reads the step rows and keeps its own snapshot (greatwalk_leaderboard); min_days defaults to 0 there.",
     "details": {
       "real_name": "activity"
     }
@@ -243,7 +243,7 @@
     "name": "history_runs",
     "type": "integer",
     "optional": true,
-    "hint": "Past runs stored in the snapshot row for the trend column. Default 12, allowed 1 to 26.",
+    "hint": "Past runs stored in the snapshot row, for the trend column and the bar chart in the thread (one bar per stored run, at most 20, which is Slack's limit). Default 20, allowed 1 to 26. Raising it adds bars only as future boards are saved.",
     "details": {
       "real_name": "history_runs"
     },
@@ -317,6 +317,17 @@
   },
   {
     "control_type": "text",
+    "label": "Look",
+    "name": "look",
+    "type": "string",
+    "optional": true,
+    "hint": "Great Walk only. new or old. Blank is new. new: a headline, Start / Next stop / Finish tiles and a distance chart. old: the walk post exactly as before. If Slack refuses a block of the new look, the step sends it without the chart, then as the old look, by itself; walk_look_used in the output says which went out. walk_look is read too, as an older name. The activity, game and challenge boards ignore it: they always post as before.",
+    "details": {
+      "real_name": "look"
+    }
+  },
+  {
+    "control_type": "text",
     "label": "Header image URL",
     "name": "header_image_url",
     "type": "string",
@@ -343,32 +354,18 @@
     "name": "weekly_sections",
     "type": "string",
     "optional": true,
-    "hint": "Comma separated list of the parts of the post to show. Blank or \"all\" shows everything. Names: podium, banner, table, share, active, streak, pb, overall, shoutout, crew, climbers, welcome, footer. A list shows only those (\"podium,banner,table,overall\"); a minus takes one away from everything (\"all,-streak,-share\" or just \"-streak,-share\"). Unknown names are ignored and reported in the result's error.",
+    "hint": "Comma separated list of the parts of the post to show. Blank or \"all\" shows everything. Names: podium, banner, table, share, active, streak, pb, overall, shoutout, crew, climbers, welcome, chart, footer. chart is the bar chart of what the crew added at each board, at the top of the thread reply (from the third board on). A list shows only those (\"podium,banner,table,overall\"); a minus takes one away from everything (\"all,-streak,-share\" or just \"-chart\"). Unknown names are ignored and reported in the result's error.",
     "details": {
       "real_name": "weekly_sections"
     }
   },
   {
-    "control_type": "select",
+    "control_type": "text",
     "label": "Walk layout (Great Walk)",
     "name": "walk_layout",
     "type": "string",
     "optional": true,
-    "pick_list": [
-      [
-        "Strip in the post, carousel in the thread",
-        "thread"
-      ],
-      [
-        "Strip only",
-        "strip"
-      ],
-      [
-        "Carousel in the post",
-        "carousel"
-      ]
-    ],
-    "hint": "Great Walk only. thread (default): the post carries a one-line route strip (reached, the walkers, the next stop, how many more, home) and the carousel of cards goes in a thread reply, so the post stays short. strip: the strip only. carousel: the carousel in the post itself, with no strip.",
+    "hint": "Great Walk only. thread, strip or carousel. Blank is thread. thread: the carousel of cards goes in a thread reply. strip: no carousel. carousel: the carousel in the post itself.",
     "details": {
       "real_name": "walk_layout"
     }

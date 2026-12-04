@@ -1,0 +1,607 @@
+[
+  {
+    "control_type": "checkbox",
+    "label": "Ok",
+    "name": "ok",
+    "type": "boolean",
+    "optional": true,
+    "render_input": "boolean_conversion",
+    "parse_output": "boolean_conversion"
+  },
+  {
+    "control_type": "text",
+    "label": "Error",
+    "name": "error",
+    "type": "string",
+    "optional": true
+  },
+  {
+    "name": "warnings",
+    "label": "Warnings",
+    "type": "array",
+    "of": "string",
+    "optional": true
+  },
+  {
+    "control_type": "text",
+    "label": "Version",
+    "name": "version",
+    "type": "string",
+    "optional": true
+  },
+  {
+    "control_type": "text",
+    "label": "HTML",
+    "name": "html",
+    "type": "string",
+    "optional": true
+  },
+  {
+    "control_type": "text",
+    "label": "HTML full",
+    "name": "html_full",
+    "type": "string",
+    "optional": true
+  },
+  {
+    "control_type": "text",
+    "label": "Subject",
+    "name": "subject",
+    "type": "string",
+    "optional": true
+  },
+  {
+    "control_type": "text",
+    "label": "Preheader",
+    "name": "preheader",
+    "type": "string",
+    "optional": true
+  },
+  {
+    "control_type": "text",
+    "label": "Text body",
+    "name": "text_body",
+    "type": "string",
+    "optional": true
+  },
+  {
+    "control_type": "text",
+    "label": "Slack text",
+    "name": "slack_text",
+    "type": "string",
+    "optional": true
+  },
+  {
+    "control_type": "checkbox",
+    "label": "Send email",
+    "name": "send_email",
+    "type": "boolean",
+    "optional": true,
+    "render_input": "boolean_conversion",
+    "parse_output": "boolean_conversion"
+  },
+  {
+    "control_type": "text",
+    "label": "To email",
+    "name": "to_email",
+    "type": "string",
+    "optional": true
+  },
+  {
+    "control_type": "text",
+    "label": "Status",
+    "name": "status",
+    "type": "string",
+    "optional": true
+  },
+  {
+    "control_type": "integer",
+    "label": "Anomaly count",
+    "name": "anomaly_count",
+    "type": "integer",
+    "optional": true,
+    "parse_output": "integer_conversion"
+  },
+  {
+    "control_type": "integer",
+    "label": "Critical count",
+    "name": "critical_count",
+    "type": "integer",
+    "optional": true,
+    "parse_output": "integer_conversion"
+  },
+  {
+    "control_type": "integer",
+    "label": "Warning count",
+    "name": "warning_count",
+    "type": "integer",
+    "optional": true,
+    "parse_output": "integer_conversion"
+  },
+  {
+    "name": "anomalies",
+    "label": "Anomalies",
+    "type": "array",
+    "of": "object",
+    "optional": true,
+    "properties": [
+      {
+        "name": "severity",
+        "label": "Severity",
+        "type": "string",
+        "optional": true
+      },
+      {
+        "name": "kind",
+        "label": "Kind",
+        "type": "string",
+        "optional": true
+      },
+      {
+        "name": "env",
+        "label": "Env",
+        "type": "string",
+        "optional": true
+      },
+      {
+        "name": "title",
+        "label": "Title",
+        "type": "string",
+        "optional": true
+      },
+      {
+        "name": "detail",
+        "label": "Detail",
+        "type": "string",
+        "optional": true
+      },
+      {
+        "name": "url",
+        "label": "Url",
+        "type": "string",
+        "optional": true
+      }
+    ]
+  },
+  {
+    "control_type": "integer",
+    "label": "Prod tasks today",
+    "name": "prod_tasks_today",
+    "type": "integer",
+    "optional": true,
+    "parse_output": "integer_conversion"
+  },
+  {
+    "control_type": "integer",
+    "label": "Dev tasks today",
+    "name": "dev_tasks_today",
+    "type": "integer",
+    "optional": true,
+    "parse_output": "integer_conversion"
+  },
+  {
+    "control_type": "integer",
+    "label": "Prod tasks usual",
+    "name": "prod_tasks_usual",
+    "type": "integer",
+    "optional": true,
+    "parse_output": "integer_conversion"
+  },
+  {
+    "control_type": "integer",
+    "label": "Dev tasks usual",
+    "name": "dev_tasks_usual",
+    "type": "integer",
+    "optional": true,
+    "parse_output": "integer_conversion"
+  },
+  {
+    "control_type": "integer",
+    "label": "Prod failed jobs today",
+    "name": "prod_failed_jobs_today",
+    "type": "integer",
+    "optional": true,
+    "parse_output": "integer_conversion"
+  },
+  {
+    "control_type": "integer",
+    "label": "Dev failed jobs today",
+    "name": "dev_failed_jobs_today",
+    "type": "integer",
+    "optional": true,
+    "parse_output": "integer_conversion"
+  },
+  {
+    "control_type": "integer",
+    "label": "Credits used",
+    "name": "credits_used",
+    "type": "integer",
+    "optional": true,
+    "parse_output": "integer_conversion"
+  },
+  {
+    "control_type": "integer",
+    "label": "Credits purchased",
+    "name": "credits_purchased",
+    "type": "integer",
+    "optional": true,
+    "parse_output": "integer_conversion"
+  },
+  {
+    "control_type": "number",
+    "label": "Credits used pct",
+    "name": "credits_used_pct",
+    "type": "number",
+    "optional": true,
+    "parse_output": "float_conversion"
+  },
+  {
+    "control_type": "integer",
+    "label": "Credits projected",
+    "name": "credits_projected",
+    "type": "integer",
+    "optional": true,
+    "parse_output": "integer_conversion"
+  },
+  {
+    "control_type": "integer",
+    "label": "Credits yesterday",
+    "name": "credits_yesterday",
+    "type": "integer",
+    "optional": true,
+    "parse_output": "integer_conversion"
+  },
+  {
+    "control_type": "checkbox",
+    "label": "Credits available",
+    "name": "credits_available",
+    "type": "boolean",
+    "optional": true,
+    "render_input": "boolean_conversion",
+    "parse_output": "boolean_conversion"
+  },
+  {
+    "control_type": "integer",
+    "label": "Genie calls today",
+    "name": "genie_calls_today",
+    "type": "integer",
+    "optional": true,
+    "parse_output": "integer_conversion"
+  },
+  {
+    "name": "top_recipes",
+    "label": "Top recipes",
+    "type": "array",
+    "of": "object",
+    "optional": true,
+    "properties": [
+      {
+        "name": "id",
+        "label": "Id",
+        "type": "string",
+        "optional": true
+      },
+      {
+        "name": "name",
+        "label": "Name",
+        "type": "string",
+        "optional": true
+      },
+      {
+        "name": "env",
+        "label": "Env",
+        "type": "string",
+        "optional": true
+      },
+      {
+        "name": "url",
+        "label": "Url",
+        "type": "string",
+        "optional": true
+      },
+      {
+        "name": "tasks_today",
+        "label": "Tasks today",
+        "type": "integer",
+        "optional": true
+      },
+      {
+        "name": "tasks_yesterday",
+        "label": "Tasks yesterday",
+        "type": "number",
+        "optional": true
+      },
+      {
+        "name": "tasks_usual",
+        "label": "Tasks usual",
+        "type": "number",
+        "optional": true
+      },
+      {
+        "name": "change_pct",
+        "label": "Change pct",
+        "type": "number",
+        "optional": true
+      },
+      {
+        "name": "failed_today",
+        "label": "Failed today",
+        "type": "integer",
+        "optional": true
+      }
+    ]
+  },
+  {
+    "name": "genies",
+    "label": "Genies",
+    "type": "array",
+    "of": "object",
+    "optional": true,
+    "properties": [
+      {
+        "name": "id",
+        "label": "Id",
+        "type": "string",
+        "optional": true
+      },
+      {
+        "name": "name",
+        "label": "Name",
+        "type": "string",
+        "optional": true
+      },
+      {
+        "name": "env",
+        "label": "Env",
+        "type": "string",
+        "optional": true
+      },
+      {
+        "name": "state",
+        "label": "State",
+        "type": "string",
+        "optional": true
+      },
+      {
+        "name": "skills",
+        "label": "Skills",
+        "type": "integer",
+        "optional": true
+      },
+      {
+        "name": "calls_today",
+        "label": "Calls today",
+        "type": "integer",
+        "optional": true
+      },
+      {
+        "name": "tasks_today",
+        "label": "Tasks today",
+        "type": "integer",
+        "optional": true
+      },
+      {
+        "name": "credits_yesterday",
+        "label": "Credits yesterday",
+        "type": "number",
+        "optional": true
+      },
+      {
+        "name": "conversations_24h",
+        "label": "Conversations 24h",
+        "type": "integer",
+        "optional": true
+      }
+    ]
+  },
+  {
+    "control_type": "integer",
+    "label": "Declutter count",
+    "name": "declutter_count",
+    "type": "integer",
+    "optional": true,
+    "parse_output": "integer_conversion"
+  },
+  {
+    "name": "declutter",
+    "label": "Declutter",
+    "type": "array",
+    "of": "object",
+    "optional": true,
+    "properties": [
+      {
+        "name": "project",
+        "label": "Project",
+        "type": "string",
+        "optional": true
+      },
+      {
+        "name": "folder",
+        "label": "Folder",
+        "type": "string",
+        "optional": true
+      },
+      {
+        "name": "name",
+        "label": "Name",
+        "type": "string",
+        "optional": true
+      },
+      {
+        "name": "id",
+        "label": "Id",
+        "type": "string",
+        "optional": true
+      },
+      {
+        "name": "url",
+        "label": "Url",
+        "type": "string",
+        "optional": true
+      },
+      {
+        "name": "last_run",
+        "label": "Last run",
+        "type": "string",
+        "optional": true
+      },
+      {
+        "name": "running",
+        "label": "Running",
+        "type": "boolean",
+        "optional": true
+      }
+    ]
+  },
+  {
+    "control_type": "integer",
+    "label": "Genie conversations 24h",
+    "name": "genie_conversations_24h",
+    "type": "integer",
+    "optional": true,
+    "parse_output": "integer_conversion"
+  },
+  {
+    "control_type": "text",
+    "label": "Report date",
+    "name": "report_date",
+    "type": "string",
+    "optional": true
+  },
+  {
+    "control_type": "integer",
+    "label": "Dev lifetime task count",
+    "name": "dev_lifetime_task_count",
+    "type": "integer",
+    "optional": true,
+    "parse_output": "integer_conversion"
+  },
+  {
+    "control_type": "integer",
+    "label": "Prod lifetime task count",
+    "name": "prod_lifetime_task_count",
+    "type": "integer",
+    "optional": true,
+    "parse_output": "integer_conversion"
+  },
+  {
+    "control_type": "integer",
+    "label": "Dev recipe count",
+    "name": "dev_recipe_count",
+    "type": "integer",
+    "optional": true,
+    "parse_output": "integer_conversion"
+  },
+  {
+    "control_type": "integer",
+    "label": "Prod recipe count",
+    "name": "prod_recipe_count",
+    "type": "integer",
+    "optional": true,
+    "parse_output": "integer_conversion"
+  },
+  {
+    "control_type": "integer",
+    "label": "Dev daily task usage",
+    "name": "dev_daily_task_usage",
+    "type": "integer",
+    "optional": true,
+    "parse_output": "integer_conversion"
+  },
+  {
+    "control_type": "integer",
+    "label": "Prod daily task usage",
+    "name": "prod_daily_task_usage",
+    "type": "integer",
+    "optional": true,
+    "parse_output": "integer_conversion"
+  },
+  {
+    "control_type": "checkbox",
+    "label": "Snapshot saved",
+    "name": "snapshot_saved",
+    "type": "boolean",
+    "optional": true,
+    "render_input": "boolean_conversion",
+    "parse_output": "boolean_conversion"
+  },
+  {
+    "control_type": "integer",
+    "label": "Snapshot rows written",
+    "name": "snapshot_rows_written",
+    "type": "integer",
+    "optional": true,
+    "parse_output": "integer_conversion"
+  },
+  {
+    "control_type": "checkbox",
+    "label": "Daily totals written",
+    "name": "daily_totals_written",
+    "type": "boolean",
+    "optional": true,
+    "render_input": "boolean_conversion",
+    "parse_output": "boolean_conversion"
+  },
+  {
+    "control_type": "integer",
+    "label": "History days",
+    "name": "history_days",
+    "type": "integer",
+    "optional": true,
+    "parse_output": "integer_conversion"
+  },
+  {
+    "control_type": "text",
+    "label": "Baseline source",
+    "name": "baseline_source",
+    "type": "string",
+    "optional": true
+  },
+  {
+    "control_type": "integer",
+    "label": "Api calls",
+    "name": "api_calls",
+    "type": "integer",
+    "optional": true,
+    "parse_output": "integer_conversion"
+  },
+  {
+    "control_type": "checkbox",
+    "label": "Data complete",
+    "name": "data_complete",
+    "type": "boolean",
+    "optional": true,
+    "render_input": "boolean_conversion",
+    "parse_output": "boolean_conversion"
+  },
+  {
+    "name": "sections_rendered",
+    "label": "Sections rendered",
+    "type": "array",
+    "of": "string",
+    "optional": true
+  },
+  {
+    "control_type": "integer",
+    "label": "HTML bytes",
+    "name": "html_bytes",
+    "type": "integer",
+    "optional": true,
+    "parse_output": "integer_conversion"
+  },
+  {
+    "control_type": "integer",
+    "label": "Elapsed ms",
+    "name": "elapsed_ms",
+    "type": "integer",
+    "optional": true,
+    "parse_output": "integer_conversion"
+  },
+  {
+    "control_type": "text",
+    "label": "Summary JSON",
+    "name": "summary_json",
+    "type": "string",
+    "optional": true
+  }
+]

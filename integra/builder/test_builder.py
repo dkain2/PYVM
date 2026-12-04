@@ -181,6 +181,7 @@ class FinishStub(Stub):
     def __init__(self, not_started=()):
         Stub.__init__(self, ROW, {"key": "draft:add1"})
         self.result, self.told, self.not_started = {}, [], list(not_started)
+        self.input = {}
     def start_recipes(self, skills): return [], self.not_started
     def audit(self, row, text): pass
     def notify_creator(self, row, text): self.told.append(text)
@@ -210,6 +211,25 @@ check("some built: the message says how many",
 card, told = finish([one], [], ["Get invoice"])
 check("a recipe that didn't start is not called switched on",
       told == "Your new skills are on the genie, but not everything could be switched on. See above.", told)
+
+# the "Not built" line shows the whole reason, unless fail_detail is off
+long = "After 10 automatic retries: Step 2 failed in recipe_builder_set_input_field: " + "mode " * 30 + "END"
+two = [{"name": "Get quote", "reason": long}, {"name": "Get order", "reason": "no\nconnection"}]
+note = builder.not_built_note(two, True)
+check("fail_detail on: the whole reason, one line per skill",
+      long in note and note.count("\n:x: Not built: ") == 2 and note.endswith("Get order (no connection)"), note)
+old = builder.not_built_note(two, False)
+check("fail_detail off: the old single line, cut to 80",
+      old == "\n:x: Not built: Get quote ({}), Get order (no\nconnection)".format(builder._text(long, 80)), old)
+many = [{"name": "Get a record with quite a long name " + str(i), "reason": "x" * 280} for i in range(15)]
+check("many failures stay inside Slack's section limit",
+      len(builder.not_built_note(many, True, 50)) < 2800, len(builder.not_built_note(many, True, 50)))
+for setting, shown in (({}, True), ({"fail_detail": "off"}, False)):
+    stub = FinishStub()
+    stub.input = setting
+    builder.finish_add(stub, dict(ROW), {"add_to": "x:C1", "plan": [dict(two[0], state="failed")]}, [])
+    check("add skills end card, fail_detail {}".format(setting.get("fail_detail", "blank")),
+          (long in stub.said[0]) == shown, stub.said[0])
 
 # ---------------------------------------------------------------------------
 # Projects step: the dropdown only searches its own page, and says so
