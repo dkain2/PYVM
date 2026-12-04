@@ -3723,6 +3723,21 @@ def handle_skills_none(ctx):
     return "build"
 
 
+def added_notice(built, missed, not_started):
+    """What the person who asked for the skills is told when the run ends. "Switched on" is said
+    only of skills that were built and whose recipes started."""
+    if not built:
+        return ("No new skills were added: Integra couldn't build {}. The reason is above.".format(
+            "it" if missed == 1 else "them") if missed else "No new skills were added.")
+    total = built + missed
+    lead = "{} of {} new skills".format(built, total) if missed else "Your new skills"
+    verb = "is" if missed and built == 1 else "are"
+    if not_started:
+        return "{} {} on the genie, but not everything could be switched on. See above.".format(lead, verb)
+    rest = " The rest couldn't be built: see above." if missed else ""
+    return "{} {} on the genie and switched on.{}".format(lead, verb, rest)
+
+
 def finish_add(ctx, row, state, built):
     """The last Integra job of an "add skills" run: the genie has them. Put them on the genie's own
     row, start their recipes, and close this run's row. (`row` is the run's own row.)"""
@@ -3737,11 +3752,16 @@ def finish_add(ctx, row, state, built):
                      "forge_state": outline})
     started, failed = ctx.start_recipes(built)
     ctx.save(row, {"status": STATUS_ADD_DONE, "skills": built, "forge_state": state})
-    ctx.audit(genie, "skills added: {}".format(", ".join(_text(s.get("name"), 40) for s in built)))
+    ctx.audit(genie, "skills added: {}".format(
+        ", ".join(_text(s.get("name"), 40) for s in built) or "none"))
     missed = [e for e in wanted(state) if e.get("state") == "failed"]
-    text = ":white_check_mark: Added {} skill{} to *{}*: {}.".format(
-        len(built), "" if len(built) == 1 else "s", genie.get("genie_name"),
-        ", ".join(_text(s.get("name"), 50) for s in built) or "none")
+    if built:
+        text = ":white_check_mark: Added {} skill{} to *{}*: {}.".format(
+            len(built), "" if len(built) == 1 else "s", genie.get("genie_name"),
+            ", ".join(_text(s.get("name"), 50) for s in built))
+    else:
+        text = "{} No new skills were added to *{}*.".format(
+            ":x:" if missed else ":information_source:", genie.get("genie_name"))
     if missed:
         text += "\n:x: Not built: " + ", ".join(
             "{} ({})".format(_text(e["name"], 50), _text(e.get("reason") or "", 80)) for e in missed)
@@ -3751,7 +3771,7 @@ def finish_add(ctx, row, state, built):
     ctx.result.update({"genie_handle": row.get("id"), "skills_count": len(built),
                        "recipes_started": started})
     ctx.done(text)
-    ctx.notify_creator(row, "Your new skills are on the genie and switched on.")
+    ctx.notify_creator(row, added_notice(len(built), len(missed), failed))
 
 
 def handle_skills_add(ctx):
@@ -4117,9 +4137,12 @@ def handle_integra_result(ctx):
 
     if job == JOB_GENIE:
         # The notification text carries the mention too: it is what the push shows.
-        text = "{}{} is ready to switch on".format(_mention(row), row.get("genie_name"))
-        post_confirm(ctx, text, row)
         failed = [s for s in state["plan"] if s.get("state") == "failed"]
+        text = "{}{} is ready to switch on".format(_mention(row), row.get("genie_name"))
+        if failed:
+            text += ", but {} skill{} could not be built".format(
+                len(failed), "" if len(failed) == 1 else "s")
+        post_confirm(ctx, text, row)
         ctx.done(":hammer_and_wrench: Integra built *<{}|{}>* with {} skill{}.{}".format(
             GENIE_URL.format(genie_id), row.get("genie_name"), ctx.result["skills_count"],
             "" if ctx.result["skills_count"] == 1 else "s",

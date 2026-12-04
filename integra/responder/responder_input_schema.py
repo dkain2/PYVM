@@ -181,6 +181,18 @@
   },
   {
     "control_type": "text",
+    "label": "file_links",
+    "type": "string",
+    "name": "file_links",
+    "optional": true,
+    "extends_schema": false,
+    "details": {
+      "real_name": "file_links"
+    },
+    "hint": "Optional. allow (the default) or redact. allow: a Workato file download link (file-storage.workato.com/sharing/files?sign=...) in the genie's answer is shown whole, and the genie is told to write it out. Anyone with the link can download the file until it expires. redact: the old behaviour, the sign= value is replaced with [REDACTED]. Needed on both the ask and reply calls."
+  },
+  {
+    "control_type": "text",
     "label": "bold",
     "type": "string",
     "name": "bold",

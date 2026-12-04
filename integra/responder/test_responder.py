@@ -1107,11 +1107,26 @@ class NewLook(unittest.TestCase):
                 if block["type"] == "markdown":
                     self.assertTrue(block["text"].strip())
 
-    def test_hello_is_a_card(self):
-        card = r.hello_attachments_new("SNAP", "support", "SNAP", [{"name": "Proj"}])[0]["blocks"][0]
-        self.assertEqual(card["type"], "card")
-        self.assertIn("SNAP", card["title"]["text"])
-        self.assertIn("Proj", card["body"]["text"])
+    def hello_text(self, projects):
+        blocks = r.hello_attachments_new("SNAP", "support", "SNAP", projects)[0]["blocks"]
+        self.assertEqual([b["type"] for b in blocks], ["context", "rich_text"])
+        self.assertIn("SNAP", blocks[0]["elements"][0]["text"])
+        return blocks[1]["elements"]
+
+    def test_hello_lists_every_project_as_a_bullet(self):
+        projects = [{"name": "[Mega] - Project number {} with a long name".format(i)} for i in range(30)]
+        intro, bullets = self.hello_text(projects + [{"id": 7}])
+        self.assertEqual(intro["elements"][0]["text"], "Hi! Ask me anything about these projects:")
+        self.assertEqual(bullets["style"], "bullet")
+        self.assertEqual([item["elements"][0]["text"] for item in bullets["elements"]],
+                         [p["name"] for p in projects] + ["7"])
+
+    def test_hello_with_one_project_or_none(self):
+        intro, bullets = self.hello_text([{"name": "Proj"}])
+        self.assertEqual(intro["elements"][0]["text"], "Hi! Ask me anything about this project:")
+        self.assertEqual(len(bullets["elements"]), 1)
+        only = self.hello_text([])
+        self.assertEqual([e["type"] for e in only], ["rich_text_section"])
 
 
 class NewLookFallback(unittest.TestCase):
@@ -1169,7 +1184,7 @@ class NewLookFallback(unittest.TestCase):
         self.assertIn("bad card", slack.errors[0])
 
     def test_hello_falls_back_to_the_old_look(self):
-        slack = ReplyFallback.FakeSlack({"card"})
+        slack = ReplyFallback.FakeSlack({"rich_text"})
         result = {"channel": "C1", "reply_thread_ts": "1.0", "warnings": [], "genie_name": "SNAP",
                   "persona": "support", "keyword": "SNAP"}
         r.post_hello(slack, result, [{"name": "Proj"}], "new")
@@ -1449,6 +1464,69 @@ class SecretsAreWiped(unittest.TestCase):
 
 def urllib_quote(text):
     return __import__("urllib.parse").parse.quote(text, safe="")
+
+
+class FileDownloadLinks(unittest.TestCase):
+    """A skill's file download link reaches the person whole; other secrets still do not."""
+
+    # made up, in the JWT shape the responder was wiping
+    SIGN = "eyJhbGciOiJIUzI1NiJ9.eyJwYXRoIjoiL2ludGVncmEvai1BYjEyX18uY3N2In0.AbC_dEf-GhI__jKl-MnO_pQr0123456789"
+    LINK = "https://file-storage.workato.com/sharing/files?sign=" + SIGN
+    WIPED = "https://file-storage.workato.com/sharing/files?sign=[REDACTED]"
+    KEY = "AKIAIOSFODNN7EXAMPLE"
+
+    def reply(self, answer, look="new", **extra):
+        slack = ReplyFallback.FakeSlack()
+        result = {"channel": "C1", "reply_thread_ts": "1.0", "warnings": [], "dm_sent": []}
+        r.reply(dict({"genie_response": answer, "genie_name": "SNAP", "thinking_ts": "1.1",
+                      "look": look, "answer_layout": "card"}, **extra), FakeTable(), slack, result)
+        return json.dumps([payload for _m, payload in slack.sent]), result
+
+    def test_the_link_is_kept_in_both_looks(self):
+        for look in ("new", "old"):
+            for answer in ("Here is the file: [orders.csv]({})".format(self.LINK),
+                           "File URL: {}".format(self.LINK),
+                           "| Field | Value |\n|---|---|\n| File URL | {} |".format(self.LINK)):
+                with self.subTest(look=look, answer=answer[:12]):
+                    sent, result = self.reply(answer, look)
+                    self.assertIn(self.SIGN, sent)
+                    self.assertNotIn("REDACTED", sent)
+                    self.assertEqual(result.get("redacted_count", 0), 0)
+
+    def test_other_secrets_beside_the_link_are_still_wiped(self):
+        sent, result = self.reply("Link {} and the key {} and token: {}".format(self.LINK, self.KEY, self.SIGN + "x"))
+        self.assertIn(self.LINK, sent)
+        self.assertNotIn(self.KEY, sent)
+        self.assertNotIn(self.SIGN + "x", sent)
+        self.assertGreaterEqual(result["redacted_count"], 2)
+
+    def test_redact_is_the_old_behaviour(self):
+        sent, result = self.reply("File: " + self.LINK, file_links="redact")
+        self.assertNotIn(self.SIGN, sent)
+        self.assertEqual(result["redacted_count"], 1)
+        self.assertEqual(r.redact_text("File: " + self.LINK), ("File: " + self.WIPED, 1))
+
+    def test_only_workatos_file_storage_is_trusted(self):
+        for url in ("https://file-storage.workato.com.evil.test/sharing/files?sign=" + self.SIGN,
+                    "https://evil.test/sharing/files?sign=" + self.SIGN):
+            self.assertNotIn(self.SIGN, r.redact_text(url, keep_links=True)[0])
+
+    def test_a_token_dressed_up_as_a_link_is_wiped(self):
+        base = "https://file-storage.workato.com/sharing/files?sign="
+        self.assertNotIn(self.KEY, r.redact_text(base + self.KEY, keep_links=True)[0])
+        own = "xoxb-my-own-slack-bot-token"
+        self.assertNotIn(own, r.redact_text(base + own, [own], keep_links=True)[0])
+
+    def test_modes(self):
+        self.assertEqual([r.file_links_mode(v) for v in ("redact", " REDACT ", "allow", "", None, "x")],
+                         ["redact", "redact", "allow", "allow", "allow", "allow"])
+
+    def test_the_genie_is_told_unless_switched_off(self):
+        row = {"persona": "support", "genie_name": "SNAP", "channel": "C1"}
+        on = r.task_instructions(row, "export it", secrets_note=True, file_links_note=True)
+        self.assertIn("file_links_note: " + r.FILE_LINKS_NOTE, on)
+        for kwargs in ({"secrets_note": True}, {"file_links_note": True}):
+            self.assertNotIn("file_links_note", r.task_instructions(row, "export it", **kwargs))
 
 
 class SecretsInTheFlow(unittest.TestCase):

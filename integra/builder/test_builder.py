@@ -175,6 +175,43 @@ stub = run_add(dict(broken, fail_detail="off"))
 check("fail_detail off: an unreadable plan still retries", len(stub.failed) == 1 and not stub.said)
 
 # ---------------------------------------------------------------------------
+# Add skills: the end messages never say "switched on" for a skill that wasn't built
+# ---------------------------------------------------------------------------
+class FinishStub(Stub):
+    def __init__(self, not_started=()):
+        Stub.__init__(self, ROW, {"key": "draft:add1"})
+        self.result, self.told, self.not_started = {}, [], list(not_started)
+    def start_recipes(self, skills): return [], self.not_started
+    def audit(self, row, text): pass
+    def notify_creator(self, row, text): self.told.append(text)
+
+
+def finish(built, missed, not_started=()):
+    stub = FinishStub(not_started)
+    plan = [{"name": s["name"], "state": "built"} for s in built]
+    plan += [{"name": name, "state": "failed", "reason": "no builder tools"} for name in missed]
+    builder.finish_add(stub, dict(ROW), {"add_to": "x:C1", "plan": plan}, built)
+    return stub.said[0], stub.told[0]
+
+
+one = {"name": "Get invoice", "handle": "skl-1"}
+card, told = finish([], ["Get quote"])
+check("nothing built: no tick, no 'Added 0', the failure is listed",
+      card.startswith(":x: No new skills were added") and "Added" not in card and "Not built: Get quote" in card, card)
+check("nothing built: the person is not told anything is switched on",
+      told == "No new skills were added: Integra couldn't build it. The reason is above.", told)
+card, told = finish([one], [])
+check("all built: the old card and message",
+      card.startswith(":white_check_mark: Added 1 skill to")
+      and told == "Your new skills are on the genie and switched on.", (card, told))
+card, told = finish([one], ["Get quote"])
+check("some built: the message says how many",
+      told == "1 of 2 new skills is on the genie and switched on. The rest couldn't be built: see above.", told)
+card, told = finish([one], [], ["Get invoice"])
+check("a recipe that didn't start is not called switched on",
+      told == "Your new skills are on the genie, but not everything could be switched on. See above.", told)
+
+# ---------------------------------------------------------------------------
 # Projects step: the dropdown only searches its own page, and says so
 # ---------------------------------------------------------------------------
 def projects_input(count, page=0):
