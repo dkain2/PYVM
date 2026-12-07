@@ -1,0 +1,39 @@
+{
+ "id": "gin-AbxXsEGp-NgP9gw-CD",
+ "name": "Integra",
+ "description": "",
+ "state": "active",
+ "folder_id": 35842663,
+ "project_id": 18280980,
+ "ai_provider": "open_ai",
+ "chat_interface": null,
+ "skills_count": 0,
+ "knowledge_bases_count": 0,
+ "user_groups_count": 0,
+ "active_recipes_count": 0,
+ "inactive_skills_count": 0,
+ "custom_oauth_key_id": null,
+ "connection_id": null,
+ "folders": [
+  {
+   "id": 35842663,
+   "name": "Integra"
+  }
+ ],
+ "logo_url": "https://workato-assets.s3.us-west-2.amazonaws.com/agentic/models/genies/logos/000/039/673/medium/image_23_md5_e30d7c409a496f50dcd793df608fb1f8.png?1792069236",
+ "channel_mode": "dms_only",
+ "channel_scope": "specific",
+ "response_mode": "on_mention",
+ "channel_whitelist": [],
+ "user_groups": [],
+ "created_at": "2026-10-15T06:00:36.683-07:00",
+ "updated_at": "2026-12-04T06:58:26.841-08:00",
+ "ai_model": "gpt-5.4",
+ "ai_provider_type": "default",
+ "ai_provider_id": "gpt-5.4",
+ "web_search_enabled": false,
+ "web_search_available": false,
+ "code_interpreter_enabled": true,
+ "ai_model_label": "GPT-5.4",
+ "triggers": []
+}

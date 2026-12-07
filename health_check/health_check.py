@@ -228,6 +228,7 @@ SETTINGS = (
     ("to_email", "str", ""),
     ("alert_email", "str", ""),
     ("brand_color", "str", "#0056D2"),
+    ("banner_style", "str", "light"),
     ("max_width", "int", 680, 560, 1400),
     ("logo_url", "str", ""),
     ("team_logo_url", "str", ""),
@@ -249,7 +250,7 @@ SETTINGS = (
     ("app_host", "str", APP_HOST),
 )
 CONFIG_ONLY = {"workato_api_base", "data_tables_base", "app_host"}
-CHOICES = {"detail": ("brief", "standard", "full"), "store_env": ENVS, "legacy_env": ENVS, "usage_env": ENVS}
+CHOICES = {"detail": ("brief", "standard", "full"), "banner_style": ("light", "dark"), "store_env": ENVS, "legacy_env": ENVS, "usage_env": ENVS}
 # Old input names (step 36 of the old recipe) that still work.
 INPUT_ALIASES = {"workato_dev_api_token": ("devToken", "dev_api_token"),
                  "workato_prod_api_token": ("prodToken", "prod_api_token")}
@@ -352,6 +353,7 @@ INPUT_HELP = {
     "to_email": ("To email", "Passed through to the to_email output (blank = alert_email)"),
     "alert_email": ("Alert email", "Team address for the footer Email link"),
     "brand_color": ("Brand color", "Default #0056D2"),
+    "banner_style": ("Banner style", "light (default): pale slate gradient banners with dark text. dark = blue to violet gradient banners with white text"),
     "max_width": ("Max width (px)", "Default 680 (narrow keeps the email short and readable on a phone)"),
     "logo_url": ("Logo URL", "Shown at the top. Blank = the word coursera"),
     "team_logo_url": ("Team logo URL", "Shown in the footer"),
@@ -1900,6 +1902,23 @@ SECTION_COLORS = {"anomalies": "#E11D48", "credits": "#9333EA", "trend": "#2563E
                   "inventory": "#059669", "assets": "#9333EA"}
 ENV_THEME = {"prod": ("#0056D2", "#6D28D9"), "dev": ("#0F766E", "#0369A1")}     # banner gradient, from -> to
 HERO_THEME = ("#0056D2", "#7C3AED")
+# The banners (hero and environment) have their own colours so the charts and tags keep ENV_THEME.
+# dark: a medium blue to violet (softer than the old 0056D2 to 6D28D9). light: a cool slate gradient, a hue none of the
+# sections below use. Each is (from, to, small label, title, subtitle).
+BANNER_DARK = {"hero": ("#2F6BDB", "#7A5AE0", "#DCE6FF", "#FFFFFF", "#E8EEFF"),
+               "prod": ("#2F6BDB", "#7A5AE0", "#DCE6FF", "#FFFFFF", "#E8EEFF"),
+               "dev": ("#2A8C84", "#2F7FB8", "#D5F0EC", "#FFFFFF", "#E3F5F2")}
+BANNER_LIGHT = {"hero": ("#F1F3F8", "#DDE2EE", "#475569", "#1E293B", "#64748B"),
+                "prod": ("#F1F3F8", "#DDE2EE", "#475569", "#1E293B", "#64748B"),
+                "dev": ("#EEF4F3", "#D6E4E1", "#3F6560", "#1B3D39", "#5B7773")}
+
+
+def banner_theme(cfg, env):
+    return (BANNER_DARK if cfg["banner_style"] == "dark" else BANNER_LIGHT).get(env) or BANNER_LIGHT["hero"]
+
+
+def banner_style(c1, c2):
+    return "background:{c1};background-image:linear-gradient(120deg,{c1},{c2})".format(c1=c1, c2=c2)
 PALETTE = ("#2563EB", "#7C3AED", "#DB2777", "#EA580C", "#0D9488", "#CA8A04", "#0891B2", "#9333EA", "#059669",
            "#E11D48")
 SPIKE_BAR = "#F0A3AE"          # a soft rose: a spike day should catch the eye without shouting
@@ -1980,13 +1999,14 @@ def env_tag(env):
     return pill(env.upper(), "#FFFFFF", c1) if env else ""
 
 
-def box(color, inner):
-    """A light container for one category: a pale tint of its colour, a hairline in a deeper tint, rounded."""
+def box(color, inner, plain=False):
+    """A light container for one category: a pale tint of its colour, a hairline in a deeper tint, rounded.
+    plain = no fill (the hairline stays)."""
     return ('<div style="background:{bg};border:1px solid {bd};border-radius:12px;padding:6px">{inner}</div>'
-            ).format(bg=tint(color, 0.94), bd=tint(color, 0.8), inner=inner)
+            ).format(bg="#FFFFFF" if plain else tint(color, 0.94), bd=tint(color, 0.8), inner=inner)
 
 
-def section(title, body, right="", color=BLUE, env=None):
+def section(title, body, right="", color=BLUE, env=None, plain=False):
     """A category in its own light container: a slim heading band on ONE line (the title in the colour, its small
     note beside it in brackets, the environment tag at the far right), then the body."""
     note = ' <span style="font-size:11px;font-weight:400;color:#475569">({})</span>'.format(right) if right else ""
@@ -1997,7 +2017,7 @@ def section(title, body, right="", color=BLUE, env=None):
                  '</td></tr>'.format(t=tint(color, 0.8), d=shade(color, 0.3), title=esc(title), note=note,
                                      tag=env_tag(env)))
     return '<tr><td style="padding:10px 0 0 0">{}</td></tr>'.format(
-        box(color, head + '<div style="height:6px;font-size:0;line-height:0">&nbsp;</div>' + body))
+        box(color, head + '<div style="height:6px;font-size:0;line-height:0">&nbsp;</div>' + body, plain))
 
 
 GRID_LINE = "#EEF2F6"                     # the very light line between cells, and under each row
@@ -2255,25 +2275,35 @@ BOX_COLORS = ("#2563EB", "#059669", "#D97706", "#9333EA")    # the light boxes i
 def env_banner(ctx, m, a):
     """The coloured bar that opens an environment's part: its name, the status badge, and light boxes, each in its own
     colour. A box with nothing to say is left out."""
-    c1, c2 = ENV_THEME.get(a.env, HERO_THEME)
-    light = tint(c1, 0.75)
+    dark = ctx.cfg["banner_style"] == "dark"
+    c1, c2, light, title_c, _ = banner_theme(ctx.cfg, a.env)
     flagged = env_anomalies(m, a.env)
     crit = sum(1 for x in flagged if x["severity"] == "critical")
     warn = sum(1 for x in flagged if x["severity"] == "warning")
-    badge = (pill("{} critical".format(crit), BAD, "#FFFFFF") if crit else
-             pill("{} to review".format(warn), WARN, "#FFFFFF") if warn else pill("All clear", GOOD, "#FFFFFF"))
+    pbg = "#FFFFFF" if dark else None
+    badge = (pill("{} critical".format(crit), BAD, pbg or BAD_SOFT) if crit else
+             pill("{} to review".format(warn), WARN, pbg or WARN_SOFT) if warn else
+             pill("All clear", GOOD, pbg or GOOD_SOFT))
     if a.env == "dev" and not ctx.cfg["dev_anomalies"]:
         badge = ""          # nothing is checked for dev, so "all clear" would say too much
     start = ctx.today - timedelta(days=13)
     last14 = [a.daily.get(start + timedelta(days=i)) for i in range(14)]
 
     def box(label, value, sub, color, extra=""):
-        return ('<td valign="top" style="padding:4px">{}</td>').format(table(
-            '<tr><td style="background:{bg};border-radius:10px;padding:10px 12px">'
-            '<div style="font-size:10px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:{d}">{l}'
-            '</div><div style="font-size:18px;font-weight:800;color:{d};padding:2px 0">{v}</div>'
-            '<div style="font-size:11px;color:#475569">{s}</div>{x}</td></tr>'.format(
-                bg=tint(color, 0.9), d=shade(color, 0.35), l=esc(label), v=value, s=sub, x=extra)))
+        return ('<div style="font-size:10px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:{d}">{l}'
+                '</div><div style="font-size:18px;font-weight:800;color:{d};padding:2px 0">{v}</div>'
+                '<div style="font-size:11px;color:#475569">{s}</div>{x}').format(
+            d=shade(color, 0.35), l=esc(label), v=value, s=sub, x=extra), color
+
+    def frame(content, color, stretch):
+        """The first and the last box are cells themselves (colour, corners, padding), so they are as tall as the
+        taller of the two. A box in between keeps its own height: a small box inside a plain cell."""
+        bg = tint(color, 0.9) if dark else "#FFFFFF"
+        if stretch:
+            return '<td valign="top" style="background:{};border-radius:10px;padding:10px 12px">{}</td>'.format(
+                bg, content)
+        return '<td valign="top">{}</td>'.format(table(
+            '<tr><td style="background:{};border-radius:10px;padding:10px 12px">{}</td></tr>'.format(bg, content)))
     boxes = []
     if a.tasks_today is not None:
         bits = []
@@ -2301,18 +2331,18 @@ def env_banner(ctx, m, a):
         boxes.append(box("Genie conversations", fmt_int(now_n) + plus, sub, BOX_COLORS[3]))
     elif calls:
         boxes.append(box("Genie skill calls", fmt_int(sum(calls)), "{} genies".format(len(genies)), BOX_COLORS[3]))
+    boxes = [frame(c, col, i in (0, len(boxes) - 1)) for i, (c, col) in enumerate(boxes)]
     width = 100 // len(boxes)
-    boxes = [b.replace('<td valign="top" style="padding:4px">', '<td valign="top" width="{}%" style="padding:4px">'
-                       .format(width), 1) for b in boxes]
+    boxes = [b.replace('<td valign="top" ', '<td valign="top" width="{}%" '.format(width), 1) for b in boxes]
     return ('<tr><td style="padding:20px 0 0 0">{}</td></tr>').format(table(
-        '<tr><td style="padding:12px 18px 2px">{head}</td></tr><tr><td style="padding:2px 12px 10px">{boxes}</td></tr>'
+        '<tr><td style="padding:12px 18px 2px">{head}</td></tr><tr><td style="padding:0 8px 6px">{boxes}</td></tr>'
         .format(head=table('<tr><td><div style="font-size:11px;font-weight:700;letter-spacing:.22em;color:{l}">'
-                           'ENVIRONMENT</div><div style="font-size:22px;font-weight:800;color:#FFFFFF;letter-spacing:'
+                           'ENVIRONMENT</div><div style="font-size:22px;font-weight:800;color:{w};letter-spacing:'
                            '-.5px">{n}</div></td><td align="right" valign="top">{b}</td></tr>'.format(
-                               l=light, n=esc(a.label), b=badge)),
-                boxes=table("<tr>{}</tr>".format("".join(boxes)))),
-        style="background:{c1};background-image:linear-gradient(120deg,{c1},{c2});border-radius:16px".format(
-            c1=c1, c2=c2), attrs=' bgcolor="{}"'.format(c1)))
+                               l=light, w=title_c, n=esc(a.label), b=badge)),
+                boxes='<table role="presentation" width="100%" cellpadding="0" cellspacing="8" style="border-collapse:separate;'
+                      'border-spacing:8px"><tr>{}</tr></table>'.format("".join(boxes))),
+        style=banner_style(c1, c2) + ";border-radius:16px", attrs=' bgcolor="{}"'.format(c1)))
 
 
 # --- sections. Each takes env: None for the account-wide part, else the environment whose part is being drawn.
@@ -2326,26 +2356,27 @@ def sec_hero(ctx, m, lim, env=None):
     cfg = ctx.cfg
     crit = sum(1 for a in m.anomalies if a["severity"] == "critical")
     warn = sum(1 for a in m.anomalies if a["severity"] == "warning")
+    dark = cfg["banner_style"] == "dark"
     if crit:
-        badge = pill("{} critical · {} to review".format(crit, crit + warn), BAD, "#FFFFFF")
+        badge = pill("{} critical · {} to review".format(crit, crit + warn), BAD, "#FFFFFF" if dark else BAD_SOFT)
     elif warn:
-        badge = pill("{} to review".format(warn), WARN, "#FFFFFF")
+        badge = pill("{} to review".format(warn), WARN, "#FFFFFF" if dark else WARN_SOFT)
     else:
-        badge = pill("All clear", GOOD, "#FFFFFF")
+        badge = pill("All clear", GOOD, "#FFFFFF" if dark else GOOD_SOFT)
     logo = ('<img src="{}" alt="logo" height="36" style="display:block;margin:0 auto;border:0">'.format(
         esc(cfg["logo_url"])) if safe_url(cfg["logo_url"]) else
         '<div style="font-size:34px;font-weight:800;color:{};letter-spacing:-1px">coursera</div>'.format(BLUE))
     note = ('<div style="padding-top:12px">{}</div>'.format(note_box(cfg["note"], INFO, INFO_SOFT))
             if cfg["note"] else "")
-    c1, c2 = HERO_THEME
-    sub = '<div style="font-size:12px;color:#E0E7FF">{}</div>'.format(esc(cfg["subtitle"])) if cfg["subtitle"] else ""
+    c1, c2, lab_c, title_c, sub_c = banner_theme(cfg, "hero")
+    sub = '<div style="font-size:12px;color:{}">{}</div>'.format(sub_c, esc(cfg["subtitle"])) if cfg["subtitle"] else ""
     banner = table(
         '<tr><td style="padding:9px 16px"><table role="presentation" width="100%" cellpadding="0" cellspacing="0">'
-        '<tr><td><div style="font-size:10px;font-weight:700;letter-spacing:.22em;color:#C7D2FE">DAILY HEALTH REPORT'
-        '</div><div style="font-size:18px;font-weight:800;color:#FFFFFF;padding-top:1px">{}</div>{}</td>'
-        '<td align="right" valign="middle">{}</td></tr></table></td></tr>'.format(esc(cfg["title"]), sub, badge),
-        style="background:{c1};background-image:linear-gradient(120deg,{c1},{c2});border-radius:14px".format(
-            c1=c1, c2=c2), attrs=' bgcolor="{}"'.format(c1))
+        '<tr><td><div style="font-size:10px;font-weight:700;letter-spacing:.22em;color:{lab}">DAILY HEALTH REPORT'
+        '</div><div style="font-size:18px;font-weight:800;color:{ttl};padding-top:1px">{t}</div>{s}</td>'
+        '<td align="right" valign="middle">{b}</td></tr></table></td></tr>'.format(
+            lab=lab_c, ttl=title_c, t=esc(cfg["title"]), s=sub, b=badge),
+        style=banner_style(c1, c2) + ";border-radius:14px", attrs=' bgcolor="{}"'.format(c1))
     intro = ""
     if cfg["greeting"] or cfg["intro"]:
         intro = '<tr><td style="padding:12px 0 0 0">{}{}</td></tr>'.format(
@@ -2653,7 +2684,7 @@ def sec_genies(ctx, m, lim, env=None):
     ranked = sorted(mine, key=lambda g: (-(g["conv_now"] if g["conv_now"] is not None else -1),
                                          -(g["calls_today"] or 0), g["name"].lower()))
     shown = ranked[: lim or ctx.cfg["genies_n"]]
-    cards = []
+    cards, heights = [], []
     for i, g in enumerate(shown):
         tone = GENIE_TONES[i % len(GENIE_TONES)]
         state = pill("Started", GOOD, "#FFFFFF") if g["state"] == "started" else \
@@ -2675,22 +2706,28 @@ def sec_genies(ctx, m, lim, env=None):
         usual = '<div class="mut" style="padding-top:4px">usual day {} calls{}</div>'.format(
             fmt_int(g["calls_usual"]), " · {} skill tasks".format(fmt_int(g["tasks_today"]))
             if g["tasks_today"] else "") if g["calls_usual"] is not None else ""
-        cards.append('<td valign="top" width="33%" style="padding:4px">{}</td>'.format(table(
-            '<tr><td style="background:{bg};border:1px solid {line};border-radius:10px;padding:10px 12px">'
-            '<div style="font-size:13px;font-weight:600">{name}</div><div style="padding-top:6px">{state} {model}'
-            '</div><table role="presentation" cellpadding="0" cellspacing="0" style="margin-top:8px"><tr>{stats}'
-            '</tr></table>{usual}{top}</td></tr>'.format(
-                bg=tint(tone, 0.93), line=tint(tone, 0.78), name=link(g["name"], ctx.genie_url(g["id"])), state=state,
-                model=model,
-                stats="".join(stats), usual=usual,
-                top='<div class="mut" style="padding-top:4px">{}</div>'.format(esc(top)) if top else ""))))
+        # the cell is the card, so the cards of a row are as tall as the tallest; a common minimum height makes the
+        # rows match too (a name takes about 22 characters a line)
+        lines = max(1, int(math.ceil(len(g["name"]) / 22.0)))
+        heights.append(112 + 19 * (lines - 1) + (18 if usual else 0) + (18 if top else 0))
+        cards.append('<td valign="top" width="33%" style="background:{bg};border:1px solid {line};border-radius:10px;'
+                     'padding:10px 12px;height:{{h}}px"><div style="font-size:13px;font-weight:600">{name}</div>'
+                     '<div style="padding-top:6px">{state} {model}</div><table role="presentation" cellpadding="0" '
+                     'cellspacing="0" style="margin-top:8px"><tr>{stats}</tr></table>{usual}{top}</td>'.format(
+                         bg=tint(tone, 0.93), line=tint(tone, 0.78), name=link(g["name"], ctx.genie_url(g["id"])),
+                         state=state, model=model, stats="".join(stats), usual=usual,
+                         top='<div class="mut" style="padding-top:4px">{}</div>'.format(esc(top)) if top else ""))
+    tall = max(heights or [0])
+    cards = [c.replace("height:{h}px", "height:{}px".format(tall)) for c in cards]
     while len(cards) % 3:
         cards.append('<td width="33%"></td>')
-    body = table("".join("<tr>{}</tr>".format("".join(cards[i:i + 3])) for i in range(0, len(cards), 3)))
+    body = ('<table role="presentation" width="100%" cellpadding="0" cellspacing="8" style="border-collapse:separate;'
+            'border-spacing:8px">{}</table>').format(
+        "".join("<tr>{}</tr>".format("".join(cards[i:i + 3])) for i in range(0, len(cards), 3)))
     started = sum(1 for g in mine if g["state"] == "started")
     right = "{}{} of {} started · busiest first, by conversations in the last 24 h".format(
         "top {} shown · ".format(len(shown)) if len(shown) < len(mine) else "", started, len(mine))
-    return section("Genies", body, right, color, env)
+    return section("Genies", body, right, color, env, plain=True)
 
 
 def sec_lifecycle(ctx, m, lim, env=None):

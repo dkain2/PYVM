@@ -17,19 +17,19 @@
   },
   {
     "control_type": "text",
-    "label": "Extra people who may reprocess (comma separated Slack IDs)",
+    "label": "Extra people who may reprocess (per channel, JSON)",
     "name": "allowed_user_ids",
     "type": "string",
     "optional": true,
-    "hint": "CLICK, optional. EXTRA people who may press Reprocess and Mark resolved on this recipe's messages, on top of the built-in team: Slack user IDs, comma separated, e.g. U0123ABCD,U0456EFGH. They are saved in the buttons when the message is posted."
+    "hint": "CLICK, optional. Text holding a JSON object of EXTRA people per channel, on top of the built-in team (always allowed): {\"C0123ABCD\": \"U111,U222\", \"C0456EFGH\": [\"U333\"]}. The key * = every channel. Plain \"U111,U222\" = those people in every channel. Blank = the team only."
   },
   {
     "control_type": "text",
-    "label": "Extra people who may create Jira tickets (comma separated Slack IDs)",
+    "label": "Extra people who may create Jira tickets (per channel, JSON)",
     "name": "allowed_jira_user_ids",
     "type": "string",
     "optional": true,
-    "hint": "CLICK, optional. EXTRA people who may press Create Jira ticket on this recipe's messages, on top of the built-in team: Slack user IDs, comma separated. Saved in the button when the message is posted (and with the logged error, for the daily summary)."
+    "hint": "CLICK, optional. Same format as the reprocess list: a JSON object of EXTRA people per channel, on top of the built-in team (always allowed): {\"C0123ABCD\": \"U111,U222\"}. The key * = every channel. Plain \"U111,U222\" = those people in every channel. Blank = the team only. Anyone else who clicks Create Jira ticket gets a pop-up saying they do not have privilege."
   },
   {
     "control_type": "text",
@@ -717,5 +717,133 @@
     "name": "slack_trigger_payload",
     "type": "string",
     "optional": true
+  },
+  {
+    "control_type": "text",
+    "label": "Email detail level (brief / standard / full)",
+    "name": "email_detail",
+    "type": "string",
+    "optional": true,
+    "hint": "EMAIL. Blank = full (as today). brief = header, error, failed records, at a glance, buttons. standard = adds what happened, things worth knowing and the failure history. full = everything, including where it broke, number tiles, the Workato job and technical details. Tip: map it from the priority, e.g. Critical = full, Medium = brief. Then fine-tune with Add / Hide email sections. Used by the new look; the calm look always has the same parts (hide them with Hide email sections)."
+  },
+  {
+    "control_type": "text",
+    "label": "Email sections (exact list, in order)",
+    "name": "email_sections",
+    "type": "string",
+    "optional": true,
+    "hint": "EMAIL, optional. Replaces the whole list and ignores the detail level: comma-separated, in the order you want. Names: hero = header: priority, recipe name, one-line headline, pills; error = the error message; records = the failed records table; status = at a glance: the pills (priority, retry, kind of error, repeats, records, time); flow = Source > Workato step > Target, with the failing hop marked; kpis = thin number tiles (records processed, failed, success rate, retries); story = what happened: plain words, likely cause, next steps; signals = things worth knowing (reprocessable?, recipe changed recently, same error elsewhere); history = failure history of this recipe: trend, chart, similar failures; job = the Workato job and recipe: status, duration, slowest step; details = technical details: ids, systems, handling; actions = buttons: view job, open recipe, error file, runbook."
+  },
+  {
+    "control_type": "text",
+    "label": "Add email sections",
+    "name": "email_show_sections",
+    "type": "string",
+    "optional": true,
+    "hint": "EMAIL, optional. Comma-separated sections to ADD to the detail level, e.g. kpis,details. Names: hero = header: priority, recipe name, one-line headline, pills; error = the error message; records = the failed records table; status = at a glance: the pills (priority, retry, kind of error, repeats, records, time); flow = Source > Workato step > Target, with the failing hop marked; kpis = thin number tiles (records processed, failed, success rate, retries); story = what happened: plain words, likely cause, next steps; signals = things worth knowing (reprocessable?, recipe changed recently, same error elsewhere); history = failure history of this recipe: trend, chart, similar failures; job = the Workato job and recipe: status, duration, slowest step; details = technical details: ids, systems, handling; actions = buttons: view job, open recipe, error file, runbook."
+  },
+  {
+    "control_type": "text",
+    "label": "Hide email sections",
+    "name": "email_hide_sections",
+    "type": "string",
+    "optional": true,
+    "hint": "EMAIL, optional. Comma-separated sections to REMOVE, e.g. history,signals. Names: hero = header: priority, recipe name, one-line headline, pills; error = the error message; records = the failed records table; status = at a glance: the pills (priority, retry, kind of error, repeats, records, time); flow = Source > Workato step > Target, with the failing hop marked; kpis = thin number tiles (records processed, failed, success rate, retries); story = what happened: plain words, likely cause, next steps; signals = things worth knowing (reprocessable?, recipe changed recently, same error elsewhere); history = failure history of this recipe: trend, chart, similar failures; job = the Workato job and recipe: status, duration, slowest step; details = technical details: ids, systems, handling; actions = buttons: view job, open recipe, error file, runbook."
+  },
+  {
+    "control_type": "text",
+    "label": "Email look (new / calm / old)",
+    "name": "email_look",
+    "type": "string",
+    "optional": true,
+    "hint": "EMAIL. Blank = new (as today): the main error first, then details, failed records, at a glance, what happened, history and buttons. calm = one quiet column: the failure headline, counts, owner and impact first. old = the previous email."
+  },
+  {
+    "control_type": "text",
+    "label": "Email subject format",
+    "name": "email_subject_format",
+    "type": "string",
+    "optional": true,
+    "hint": "EMAIL, optional. Default {emoji} {env} | {subject} (as today). Also: {recipe} {priority} {category} {recurring} {occurrence} {failed} {total} {signature}. The calm look can also use {headline} {state} {owner}."
+  },
+  {
+    "control_type": "text",
+    "label": "Email: most failed records shown",
+    "name": "email_max_table_rows",
+    "type": "string",
+    "optional": true,
+    "hint": "EMAIL, optional number. Blank = 100 (as today). How many failed records the email table shows."
+  },
+  {
+    "control_type": "text",
+    "label": "Email: show who built the recipe (yes / no)",
+    "name": "email_show_developer",
+    "type": "string",
+    "optional": true,
+    "hint": "EMAIL. Blank = yes (as today). Yes = look up who wrote the recipe and show the name in the technical details. no = leave it out."
+  },
+  {
+    "control_type": "text",
+    "label": "Email: show who changed the recipe (yes / no)",
+    "name": "email_show_editor",
+    "type": "string",
+    "optional": true,
+    "hint": "EMAIL. Blank = yes (as today). Yes = show who last changed the recipe. no = leave it out."
+  },
+  {
+    "control_type": "text",
+    "label": "Email: show failure history (yes / no)",
+    "name": "email_history",
+    "type": "string",
+    "optional": true,
+    "hint": "EMAIL. Blank = yes. Uses the error log: trend, similar failures, most common errors. no = no history is read or shown."
+  },
+  {
+    "control_type": "text",
+    "label": "Escalate after (occurrences in 7 days)",
+    "name": "escalate_after",
+    "type": "string",
+    "optional": true,
+    "hint": "EMAIL, optional number. With Auto-escalate priority = yes: the priority goes up one level once the same error has happened this many times in 7 days. Blank = 5."
+  },
+  {
+    "control_type": "text",
+    "label": "Runbook URL",
+    "name": "runbook_url",
+    "type": "string",
+    "optional": true,
+    "hint": "EMAIL and SLACK, optional. Adds a Runbook button to the email and to the Slack alert."
+  },
+  {
+    "control_type": "text",
+    "label": "Integration name",
+    "name": "integration_name",
+    "type": "string",
+    "optional": true,
+    "hint": "EMAIL (calm look), optional. The short name people know the integration by, e.g. Customer Pulse sync; used in the calm headline."
+  },
+  {
+    "control_type": "text",
+    "label": "Owner (team or person who responds)",
+    "name": "owner",
+    "type": "string",
+    "optional": true,
+    "hint": "EMAIL (calm look), optional. Who responds to this alert; shown next to the counts and available as {owner} in the subject. Left out when blank."
+  },
+  {
+    "control_type": "text",
+    "label": "Respond within",
+    "name": "respond_within",
+    "type": "string",
+    "optional": true,
+    "hint": "EMAIL (calm look), optional. The response expectation shown after the owner, e.g. 1 business day."
+  },
+  {
+    "control_type": "text",
+    "label": "Business impact (one sentence)",
+    "name": "business_impact",
+    "type": "string",
+    "optional": true,
+    "hint": "EMAIL (calm look), optional. What the failure blocks for the business, e.g. Renewal dashboards miss these contracts until fixed."
   }
 ]

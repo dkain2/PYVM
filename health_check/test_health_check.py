@@ -1019,6 +1019,20 @@ class TestRender(Base):
         self.assertEqual(set(out["sections_rendered"]), set(hc.DEFAULT_SECTIONS))
         self.assertFalse([x for x in out["warnings"] if "could not be drawn" in x])
 
+    def test_banner_style_light_and_dark(self):
+        w = base_world()
+        run(w, DAY1)
+        bump(w, "prod", 1, tasks=5000)
+        light = run(w, DAY2)["html_full"]
+        dark = run(w, DAY2, banner_style="dark")["html_full"]
+        self.assertIn("linear-gradient(120deg,#F1F3F8,#DDE2EE)", light)    # light banners keep a gradient
+        self.assertNotIn("#2F6BDB", light)                                  # and none of the dark colours
+        self.assertIn("linear-gradient(120deg,#2F6BDB,#7A5AE0)", dark)
+        self.assertNotIn("#F1F3F8", dark)
+        cfg, warnings = hc.settings({"banner_style": "Purple"})
+        self.assertEqual(cfg["banner_style"], "light")
+        self.assertTrue(warnings)
+
     def test_escaping(self):
         w = base_world()
         w.env_data["prod"]["recipes"][0]["name"] = "<script>alert(1)</script>"

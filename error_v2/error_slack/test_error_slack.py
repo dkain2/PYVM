@@ -37,6 +37,7 @@ import os
 import re
 import sys
 import unittest
+from unittest import mock
 from datetime import datetime, timedelta, timezone
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -51,14 +52,35 @@ ec.JIRA_USER_IDS = frozenset(ec.JIRA_USER_IDS | {"U0ADA0001"})          # and ma
 NOW = "2026-11-20T15:41:00-08:00"
 MASTER, RECIPE = "j-TestJob1-abcdef-CD", "70000001"
 CHANNEL, TS = "C0123ABCD", "1700000000.000100"
+REPLY_TS = "1700000099.000300"                                              # a reply the step posts in the thread
+
+
+class FakeClock(object):
+    """The wait loop's clock: nap() moves it, nothing really sleeps."""
+    t = 1000.0
+
+    @classmethod
+    def now(cls):
+        return cls.t
+
+    @classmethod
+    def nap(cls, seconds):
+        cls.t += seconds
+        cls.naps.append(seconds)
+    naps = []
+
+
+ec.clock, ec.nap = FakeClock.now, FakeClock.nap
 
 
 class World(object):
     """The error log table, the Workato API and Slack, in one fake."""
 
     def __init__(self, stored=None, repeat_error=None, repeat=None, slack_fail=(), no_columns=False, no_user=False, fail_table=False,
-                 refuse=None, post_error=None, job_status=None, job_status_error=None):
+                 refuse=None, post_error=None, job_status=None, job_status_error=None, history=None):
         self.refuse, self.post_error = refuse, post_error
+        self.history = history                      # {ts: the message as Slack stores it}; None = the app has no history scope
+        self.replies = {}                           # {parent ts: [the thread's messages]}; a thread not listed has no replies
         self.stored = dict(stored or {})
         self.repeat_error, self.repeat = repeat_error, repeat
         self.slack_fail, self.no_columns, self.no_user, self.fail_table = set(slack_fail), no_columns, no_user, fail_table
@@ -76,6 +98,18 @@ class World(object):
                 return {"ok": True, "user": {"id": uid, "name": uid.lower(), "profile": {
                     "real_name": "Ada Lovelace" if uid == "U0ADA0001" else "Grace Hopper",
                     "email": ("ada" if uid == "U0ADA0001" else "grace") + "@example.com"}}}, None
+            if name == "conversations.history":
+                self.slack.append((name, None))
+                if self.history is None:
+                    return {"ok": False, "error": "missing_scope"}, None
+                ts = url.split("latest=")[1].split("&")[0]
+                return {"ok": True, "messages": [self.history[ts]] if ts in self.history else []}, None
+            if name == "conversations.replies":
+                self.slack.append((name, None))
+                if self.history is None:
+                    return {"ok": False, "error": "missing_scope"}, None
+                ts = url.split("ts=")[1].split("&")[0]
+                return {"ok": True, "messages": [self.history.get(ts, {"ts": ts})] + self.replies.get(ts, [])}, None
             if name == "chat.getPermalink":
                 return {"ok": True, "permalink": "https://x.slack.com/archives/C0123ABCD/p1700000000000100"}, None
             self.slack.append((name, payload))
@@ -88,6 +122,8 @@ class World(object):
                 return {"ok": True, "ts": TS, "channel": payload["channel"]}, None
             if name in self.slack_fail:
                 return {"ok": False, "error": "invalid_blocks", "response_metadata": {"messages": ["bad [json-pointer:/blocks/2]"]}}, None
+            if name == "chat.postMessage" and (payload or {}).get("thread_ts"):          # a reply in the thread has a ts of its own
+                return {"ok": True, "ts": REPLY_TS}, None
             return {"ok": True, "ts": TS}, None
         if "/jobs/" in url and method == "GET":
             if self.job_status_error:
@@ -172,7 +208,8 @@ def stored_row(**extra):
 class Patched(unittest.TestCase):
     def click(self, pl=None, world=None, **extra):
         world = world or World(stored=stored_row())
-        data = {"payload": json.dumps(pl if pl is not None else payload()), "workato_api_token": "wt", "slack_bot_token": "xoxb-t", "now": NOW}
+        data = {"payload": json.dumps(pl if pl is not None else payload()), "workato_api_token": "wt", "slack_bot_token": "xoxb-t", "now": NOW,
+                "check_wait": "0"}                       # the tests of the old behaviour: one check per click (the loop has its own class)
         data.update(extra)
         original = ec.http_json
         ec.http_json = world
@@ -375,7 +412,10 @@ class TestReprocess(Patched):
     def test_the_check_reply_says_who_reprocessed_and_the_button_carries_them(self):
         out, world = self.click()
         reply = world.slack_calls("chat.postMessage")[0]
-        self.assertIn("Reprocessed by *Ada Lovelace*", reply["blocks"][0]["text"]["text"])
+        self.assertIn("Reprocessed by *Ada Lovelace*", reply["blocks"][1]["elements"][0]["text"])
+        self.assertNotIn("Reprocessed by", reply["blocks"][0]["text"]["text"])          # not in the main block: it is the grey line at the end
+        self.assertEqual(reply["blocks"][1]["elements"][0]["text"], "Reprocessed by *Ada Lovelace*")
+        self.assertEqual(reply["blocks"][1]["block_id"], ec.CHECK_CONTEXT_ID)
         value = json.loads(reply["blocks"][0]["accessory"]["value"])
         self.assertEqual((value["u"], value["un"]), ("U0ADA0001", "Ada Lovelace"))
         self.assertLessEqual(len(reply["blocks"][0]["accessory"]["value"]), 2000)
@@ -425,6 +465,25 @@ class TestReprocess(Patched):
         self.assertEqual((out["refused"], world.repeats), ("max reprocess", []))
         out, world = self.click(world=World(stored=stored_row(**{"Reprocess Count": 3})), max_reprocess=5)
         self.assertTrue(out["reprocess_enqueued"])
+
+    def test_there_are_no_guards_in_development(self):
+        when = (datetime.fromisoformat(NOW) - timedelta(minutes=1)).isoformat()
+        for env, enqueued in (("Development", True), ("development", True), ("Production", False), ("", False)):
+            pl = payload(value=button_value(e=env))
+            out, world = self.click(pl, world=World(stored=stored_row(**{"Reprocess Count": 9})))                  # over the limit
+            self.assertEqual(out["reprocess_enqueued"], enqueued, env)
+            self.assertEqual(out["refused"], "" if enqueued else "max reprocess", env)
+            out, world = self.click(pl, world=World(stored=stored_row(**{"Reprocessed At": when})))                # a minute ago
+            self.assertEqual(out["reprocess_enqueued"], enqueued, env)
+            self.assertEqual(out["refused"], "" if enqueued else "cooldown", env)
+
+    def test_in_development_two_reprocesses_in_a_row_both_go(self):
+        world = World(stored=stored_row())
+        pl = payload(value=button_value(e="Development"))
+        for _ in range(5):
+            out, world = self.click(pl, world=world)
+            self.assertTrue(out["reprocess_enqueued"])
+        self.assertEqual(len(world.repeats), 5)
 
     def test_the_team_may_always_reprocess_and_others_only_when_listed(self):
         out, world = self.click(payload(user=STRANGER))
@@ -584,7 +643,8 @@ class TestCheck(Patched):
         self.assertEqual((out["check_result"], out["result"]), ("completed", "completed"))
         update = world.slack_calls("chat.update")[0]
         block = update["blocks"][0]
-        self.assertIn("Completed", block["text"]["text"])
+        self.assertIn("The job finished", block["text"]["text"])
+        self.assertIn("No error has been reported for it so far", block["text"]["text"])               # not "Completed": a finished job is not a resolved error
         self.assertNotIn("accessory", block)
         self.assertFalse(world.slack_calls("chat.postMessage"))
         row = world.stored["rec-1"]
@@ -609,35 +669,45 @@ class TestCheck(Patched):
     def test_every_check_names_the_person_who_reprocessed_not_the_one_checking(self):
         # Grace clicks Check status on a reprocess Ada started: the thread still says Ada
         for status, expected in (({"status": "running"}, "Still running"),
-                                 ({"status": "succeeded", "completed_at": "2026-11-20T16:00:00Z"}, "Completed")):
+                                 ({"status": "succeeded", "completed_at": "2026-11-20T16:00:00Z"}, "The job finished")):
             pl = check_payload(user="U0GRACE02")
             out, world = self.click(pl, world=World(stored=stored_row(), job_status=status))
-            text = world.slack_calls("chat.update")[0]["blocks"][0]["text"]["text"]
-            self.assertIn(expected, text)
+            blocks = world.slack_calls("chat.update")[0]["blocks"]
+            self.assertIn(expected, blocks[0]["text"]["text"])
+            text = blocks[1]["elements"][0]["text"]                                   # the grey line under the main one
+            self.assertEqual(blocks[1]["type"], "context")
             self.assertIn("Reprocessed by *Ada Lovelace*", text)
-            self.assertNotIn("Grace", text)
+            self.assertNotIn("Grace", text + blocks[0]["text"]["text"])
 
-    def test_a_failed_again_check_names_them_in_the_edit_and_in_the_reply(self):
+    def test_a_failed_again_check_names_them_once_in_the_grey_line_not_in_the_error_message(self):
         fake = World(stored=stored_row(Status="Failed Again", **{"Error Message": "boom"}),
                     job_status={"status": "failed", "completed_at": "2026-11-20T16:06:00Z"})
         out, world = self.check(world=fake)
-        self.assertIn("Reprocessed by *Ada Lovelace*", world.slack_calls("chat.update")[0]["blocks"][0]["text"]["text"])
-        self.assertIn("Reprocessed by *Ada Lovelace*", world.slack_calls("chat.postMessage")[0]["text"])
+        self.assertIn("Reprocessed by *Ada Lovelace*", world.slack_calls("chat.update")[0]["blocks"][1]["elements"][0]["text"])
+        reply = world.slack_calls("chat.postMessage")[0]["text"]
+        self.assertNotIn("Reprocessed by", reply)                                  # said once, in the grey line right above it (user, 2026-12-04)
+        self.assertEqual(reply, "*The reprocessed job failed again*\n```boom```")
 
     def test_an_old_button_without_the_person_falls_back_to_the_error_log_row(self):
         value = json.dumps({"v": 1, "m": MASTER, "r": RECIPE, "j": "j-NewRun-9", "t": NOW}, separators=(",", ":"))
         world = World(stored=stored_row(**{"Reprocessed By": "Ada Lovelace", "Reprocessed By Slack ID": "U0ADA0001"}),
                       job_status={"status": "running"})
         out, world = self.check(world=world, value=value)
-        self.assertIn("Reprocessed by *Ada Lovelace*", world.slack_calls("chat.update")[0]["blocks"][0]["text"]["text"])
+        self.assertIn("Reprocessed by *Ada Lovelace*", world.slack_calls("chat.update")[0]["blocks"][1]["elements"][0]["text"])
 
     def test_with_nobody_recorded_the_line_says_so(self):
         value = json.dumps({"v": 1, "m": MASTER, "r": RECIPE, "j": "j-NewRun-9", "t": NOW}, separators=(",", ":"))
         out, world = self.check(world=World(stored=stored_row(), job_status={"status": "running"}), value=value)
-        self.assertIn("Reprocessed by someone (not recorded)", world.slack_calls("chat.update")[0]["blocks"][0]["text"]["text"])
+        self.assertIn("Reprocessed by someone (not recorded)", world.slack_calls("chat.update")[0]["blocks"][1]["elements"][0]["text"])
         by_id = json.dumps({"v": 1, "m": MASTER, "r": RECIPE, "j": "j-NewRun-9", "t": NOW, "u": "U0ADA0001"}, separators=(",", ":"))
         out, world = self.check(world=World(stored=stored_row(), job_status={"status": "running"}), value=by_id)
-        self.assertIn("Reprocessed by <@U0ADA0001>", world.slack_calls("chat.update")[0]["blocks"][0]["text"]["text"])
+        self.assertIn("Reprocessed by <@U0ADA0001>", world.slack_calls("chat.update")[0]["blocks"][1]["elements"][0]["text"])
+
+    def test_a_reply_posted_before_the_grey_line_existed_gets_one(self):
+        out, world = self.check(world=World(stored=stored_row(), job_status={"status": "running"}))
+        blocks = world.slack_calls("chat.update")[0]["blocks"]
+        self.assertEqual([x["type"] for x in blocks], ["section", "context"])           # the fixture's reply had only the section
+        self.assertEqual(blocks[1]["block_id"], ec.CHECK_CONTEXT_ID)
 
     def test_a_stale_failed_again_from_before_this_reprocess_reads_as_completed(self):
         fake = World(stored=stored_row(Status="Failed Again", **{"Error TimeStamp": "2026-11-19T10:00:00-08:00",
@@ -1076,9 +1146,16 @@ def sent_blocks(sent):
     return sent.get("blocks") or (sent.get("attachments") or [{}])[0].get("blocks") or []
 
 
+def logged_row(**extra):
+    """The error log row as the notifier leaves it, before anything was posted: no Slack message yet."""
+    rows = stored_row(**extra)
+    rows["rec-1"].pop("Slack Message TS", None)
+    return rows
+
+
 class PostCase(unittest.TestCase):
     def post(self, facts=None, world=None, **extra):
-        world = world or World(stored=stored_row())
+        world = world or World(stored=logged_row())
         data = {"slack_channel_id": CHANNEL, "slack_bot_token": "xoxb-t", "workato_api_token": "wt", "now": NOW, "slack_look": "full",
                 "alert_json": json.dumps(notifier_facts() if facts is None else facts)}
         data.update(extra)
@@ -1746,11 +1823,17 @@ class TestShortLook(PostCase):
     -bar) swaps the cards for a 2 x 2 grid of boxes instead. Nobody should have to scroll far."""
 
     def short(self, facts=None, **extra):
+        """The short look WITH its headline line: most of these tests pin the layout around it (the line itself is off by default now,
+        see TestHeadlineLine, which uses short_default)."""
+        extra["slack_features"] = (extra.get("slack_features", "") + " +headline_line").strip()
+        return self.blocks(facts, slack_look="new", **extra)
+
+    def short_default(self, facts=None, **extra):
         return self.blocks(facts, slack_look="new", **extra)
 
     def pro(self, facts=None, features="", **extra):
-        """The summary-first look (+professional, off by default)."""
-        return self.blocks(facts, slack_look="new", slack_features=(features + " +professional").strip(), **extra)
+        """The summary-first look (+professional, off by default), with the headline line."""
+        return self.blocks(facts, slack_look="new", slack_features=(features + " +professional +headline_line").strip(), **extra)
 
     @staticmethod
     def error_of(blocks):
@@ -1793,7 +1876,9 @@ class TestShortLook(PostCase):
         blocks, _, _ = self.short(slack_features="-rich")
         error = self.error_of(blocks)
         self.assertIn("```", error["text"]["text"])
-        self.assertTrue(error["text"]["text"].startswith("🚨 *Error*"))
+        self.assertTrue(error["text"]["text"].startswith("*Error*"))                      # siren (default): no icon before Error
+        old = self.error_of(self.short(slack_features="-rich -siren")[0])
+        self.assertTrue(old["text"]["text"].startswith("🚨 *Error*"))
         plain = self.error_of(self.pro(features="-rich")[0])
         self.assertTrue(plain["text"]["text"].startswith("*Error*"))
         self.assertNotIn("🚨", plain["text"]["text"])
@@ -2262,15 +2347,18 @@ class TestShortLook(PostCase):
         self.assertEqual(found, [], "emoji left in the body: {}".format(found))             # buttons, titles, status, error, records
         marks = [c for c in self.EMOJI.findall(all_text(flow)) if c != "➜"]
         self.assertEqual(sorted(set(marks)), ["✅", "❌"])                                     # the tick and the cross, nothing else
-        self.assertEqual(len(self.EMOJI.findall(all_text(title))), 1)                      # one: the severity
+        self.assertEqual(len(self.EMOJI.findall(all_text(title))), 0)                      # none: the siren is a :name:, the priority a word
+        self.assertIn(":alert:", all_text(title))
         self.assertEqual(self.flow_of(blocks).count("➜"), 2)                               # the arrows are not emoji and stay
 
     def test_the_default_keeps_the_old_wording_and_emojis_and_plus_professional_drops_them(self):
         blocks, _, _ = self.short()
         text = all_text(blocks)
-        for old in ("🆕", "⛔", "✅ *What to do next*", "🙋 Take it", "♻️ Reprocess", "✅ Mark resolved", ":ai-: Diagnosis",
-                    "rotating_light"):
-            self.assertIn(old, text, old)                                                    # (the error label's siren is an emoji element)
+        for old in ("🆕", "⛔", "✅ *What to do next*", "🙋 Take it", "♻️ Reprocess", "✅ Mark resolved", ":ai-: Diagnosis"):
+            self.assertIn(old, text, old)
+        self.assertNotIn("rotating_light", text)                                             # siren (default): no icon before Error, one in the title
+        self.assertIn(":alert: High", text)
+        self.assertIn("rotating_light", all_text(self.short(slack_features="-siren")[0]))     # -siren: the old label
         for gone in ("📣", "📉", "🧭", "⏰", "🧠", notifier_facts()["category"]["icon"]):       # What happened, its category icon, Impact, Where it broke, the clock
             self.assertNotIn(gone, text, gone)
         self.assertIn("professional", ec.SLACK_FEATURES)
@@ -2768,7 +2856,7 @@ class TestDiagnose(PostCase):
             self.assertIn(needle, prompt, needle)
         self.assertLessEqual(len(prompt), 12000)
         context = json.loads(out["genie_context"])
-        self.assertEqual((context["channel"], context["thread_ts"], context["progress_ts"], context["master"]), (CHANNEL, TS, TS, MASTER))
+        self.assertEqual((context["channel"], context["thread_ts"], context["progress_ts"], context["master"]), (CHANNEL, TS, REPLY_TS, MASTER))
         self.assertEqual((context["user_id"], context["user_name"]), ("U0ADA0001", "Ada Lovelace"))
 
     def test_the_prompt_carries_the_alert_text_but_never_the_failed_records(self):
@@ -3393,7 +3481,7 @@ class TestJira(PostCase):
                       "[Slack alert|https://x.slack.com/archives/C0123ABCD/p1700000000000100]._", out["jira_description"])
         context = json.loads(out["jira_context"])
         self.assertEqual((context["channel"], context["thread_ts"], context["progress_ts"], context["master"], context["user_id"]),
-                         (CHANNEL, TS, TS, MASTER, "U0ADA0001"))
+                         (CHANNEL, TS, REPLY_TS, MASTER, "U0ADA0001"))
         self.assertEqual(context["button"]["action_id"], ec.ACT_JIRA)                     # to put back if the ticket fails
         self.assertNotIn(ec.ACT_JIRA, action_ids(context["message"]["attachments"][0]["blocks"]))
 
@@ -3467,7 +3555,7 @@ class TestJira(PostCase):
         self.assertEqual((out["jira_issue_key"], out["jira_issue_url"], out["user_id"]), ("DI-123", self.BROWSE, "U0ADA0001"))
         updates = world.slack_calls("chat.update")
         reply = [u for u in updates if "blocks" in u and "attachments" not in u][0]           # the Creating reply, edited
-        self.assertEqual(reply["ts"], TS)
+        self.assertEqual(reply["ts"], REPLY_TS)
         text = reply["blocks"][0]["text"]["text"]
         self.assertIn(":jira-new: *Jira ticket <{}|DI-123> created*".format(self.BROWSE), text)
         self.assertIn("*Summary:* [PROD] Salesforce - AWS S3 UOL Application files Process - Function", text)
@@ -3789,6 +3877,620 @@ class TestPeopleInTheButtons(PostCase):
         blocks = sent_blocks(world.slack_calls("chat.postMessage")[0])
         self.assertEqual(self.values(blocks)[ec.ACT_JIRA]["aj"], "U0STORED01")
         self.assertEqual(self.press(blocks, ec.ACT_JIRA, "U0STORED01")["refused"], "")
+
+
+class TestSirenAndResolvedTitle(PostCase, Patched):
+    """user, 2026-12-04: a siren in front of the recipe name whatever the priority, none before Error; a green check and 'Resolved' once
+    the error is resolved (Mark resolved, or a reprocess that Check status found completed)."""
+
+    def title_of(self, blocks):
+        return next(b for b in blocks if b["type"] == "header")["text"]["text"]
+
+    def test_the_title_starts_with_the_siren_whatever_the_priority(self):
+        for label, emoji in (("Critical", "🔴"), ("High", "❗"), ("Medium", "⚠️"), ("Low", "ℹ️")):
+            facts = notifier_facts()
+            facts["sev"] = {"label": label, "emoji": emoji, "color": "#DC2626"}
+            blocks, _, _ = self.blocks(facts, slack_look="new")
+            title = self.title_of(blocks)
+            self.assertTrue(title.startswith(":alert: {} · ".format(label)), title)
+            self.assertNotIn(emoji, title)
+
+    def test_minus_siren_is_the_old_title_with_the_priority_emoji(self):
+        blocks, _, _ = self.blocks(slack_look="new", slack_features="-siren")
+        self.assertTrue(self.title_of(blocks).startswith(notifier_facts()["sev"]["emoji"] + " High"))
+
+    def test_resolve_turns_the_title_into_the_green_check(self):
+        out, world = self.click(payload(action_id=ec.ACT_RESOLVE))
+        title = world.slack_calls("chat.update")[0]["blocks"][0]["text"]
+        self.assertEqual(title["text"], ":white_check_mark: Resolved · High · Lead Sync - RealTime")
+        self.assertIs(title["emoji"], True)
+
+    def test_resolve_replaces_whatever_icon_led_the_title(self):
+        for before in (":alert: High · Lead Sync", "❗ High · Lead Sync", ":exclamation: High · Lead Sync", "High · Lead Sync"):
+            blocks = message_blocks()
+            blocks[0]["text"]["text"] = before
+            _, world = self.click(payload(action_id=ec.ACT_RESOLVE, blocks=blocks))
+            self.assertEqual(world.slack_calls("chat.update")[0]["blocks"][0]["text"]["text"],
+                             ":white_check_mark: Resolved · High · Lead Sync", before)
+
+    def test_title_status_no_leaves_the_title_alone(self):
+        _, world = self.click(payload(action_id=ec.ACT_RESOLVE), title_status="no")
+        self.assertEqual(world.slack_calls("chat.update")[0]["blocks"][0]["text"]["text"], "High · Lead Sync - RealTime")
+
+    def test_other_clicks_leave_the_title_alone(self):
+        for action in (ec.ACT_ACK, ec.ACT_REPROCESS):
+            blocks = message_blocks()
+            blocks[0]["text"]["text"] = ":alert: High · Lead Sync"
+            _, world = self.click(payload(action_id=action, blocks=blocks))
+            self.assertEqual(world.slack_calls("chat.update")[0]["blocks"][0]["text"]["text"], ":alert: High · Lead Sync", action)
+
+    def test_retitle_is_idempotent_and_reversible(self):
+        blocks = [{"type": "header", "block_id": "en_title_1", "text": {"type": "plain_text", "text": ":alert: High · A: B"}}]
+        for state, expected in (("resolved", ":white_check_mark: Resolved · High · A: B"), ("resolved", ":white_check_mark: Resolved · High · A: B"),
+                                ("open", ":alert: High · A: B"), ("open", ":alert: High · A: B")):
+            ec.retitle(blocks, state)
+            self.assertEqual(blocks[0]["text"]["text"], expected)
+
+    def thread_check(self, world, **extra):
+        pl = check_payload()
+        pl["message"]["ts"], pl["message"]["thread_ts"] = "1700000050.000200", TS
+        pl["container"]["message_ts"] = "1700000050.000200"
+        return self.click(pl, world=world, **extra)
+
+    def alert_message(self):
+        blocks = message_blocks()
+        blocks[0]["text"]["text"] = ":alert: High · Lead Sync - RealTime"
+        return {"ts": TS, "text": "", "attachments": [{"id": 1, "color": "#DC2626", "fallback": "x", "blocks": blocks}]}
+
+    def test_a_completed_reprocess_resolves_the_alert_itself(self):
+        done = {"status": "succeeded", "completed_at": "2026-11-20T16:00:00Z"}
+        out, world = self.thread_check(World(stored=stored_row(), job_status=done, history={TS: self.alert_message()}), resolve_on_complete="yes")
+        self.assertTrue(out["alert_updated"])
+        edits = {p["ts"]: p for p in world.slack_calls("chat.update")}
+        self.assertIn("Completed", edits["1700000050.000200"]["blocks"][0]["text"]["text"])          # the thread reply, as before
+        alert = edits[TS]
+        blocks = alert["attachments"][0]["blocks"]
+        self.assertEqual(blocks[0]["text"]["text"], ":white_check_mark: Resolved · High · Lead Sync - RealTime")
+        self.assertIn("Resolved", blocks[1]["elements"][0]["text"])
+        self.assertIn("Reprocessed by *Ada Lovelace* and it completed", blocks[1]["elements"][0]["text"])
+        actions = [b for b in blocks if b.get("block_id", "").startswith(ec.ACTIONS_BLOCK_ID)]
+        self.assertFalse(actions)                                                                    # nothing left to press
+        self.assertEqual(alert["text"], "")                                                          # still no text above the card
+
+    def test_without_the_history_scope_the_thread_still_closes_and_the_warning_says_what_is_missing(self):
+        done = {"status": "succeeded", "completed_at": "2026-11-20T16:00:00Z"}
+        out, world = self.thread_check(World(stored=stored_row(), job_status=done), resolve_on_complete="yes")
+        self.assertTrue(out["ok"])
+        self.assertFalse(out["alert_updated"])
+        self.assertTrue(any("channels:history" in w and "not marked resolved" in w for w in out["warnings"]), out["warnings"])
+        self.assertEqual([p["ts"] for p in world.slack_calls("chat.update")], ["1700000050.000200"])
+
+    def test_a_finished_job_is_not_a_resolved_error_by_default(self):
+        # user, 2026-12-04: the recipes catch their errors, so a job Workato calls a success may have failed, and the error recipe's row can
+        # come after any wait. A finished job therefore leaves the alert as it is (no Resolved title, no history read, no edit of the alert)
+        done = {"status": "succeeded", "completed_at": "2026-11-20T16:00:00Z"}
+        out, world = self.thread_check(World(stored=stored_row(), job_status=done, history={TS: self.alert_message()}))
+        self.assertEqual((out["ok"], out["check_result"], out["alert_updated"]), (True, "completed", False))
+        self.assertEqual([p["ts"] for p in world.slack_calls("chat.update")], ["1700000050.000200"])    # only the thread reply was edited
+        self.assertFalse(world.slack_calls("conversations.history"))
+        block = world.slack_calls("chat.update")[0]["blocks"][0]
+        self.assertIn("*The job finished*", block["text"]["text"])
+        self.assertIn("No error has been reported for it so far", block["text"]["text"])
+        self.assertNotIn("Completed", block["text"]["text"])
+        self.assertNotIn("accessory", block)
+
+    def test_still_running_and_failed_again_leave_the_alert_alone(self):
+        for status, row in (({"status": "running"}, stored_row()),
+                            ({"status": "failed", "completed_at": "2026-11-20T16:06:00Z"},
+                             stored_row(Status="Failed Again", **{"Error TimeStamp": "2026-11-20T16:05:00-08:00", "Error Message": "x"}))):
+            _, world = self.thread_check(World(stored=row, job_status=status, history={TS: self.alert_message()}))
+            self.assertNotIn(TS, [p["ts"] for p in world.slack_calls("chat.update")])
+
+    def test_title_status_no_leaves_the_alert_alone_after_a_completed_check(self):
+        done = {"status": "succeeded", "completed_at": "2026-11-20T16:00:00Z"}
+        _, world = self.thread_check(World(stored=stored_row(), job_status=done, history={TS: self.alert_message()}), title_status="no")
+        self.assertNotIn(TS, [p["ts"] for p in world.slack_calls("chat.update")])
+        self.assertFalse(world.slack_calls("conversations.history"))
+
+
+class TestRepeatsUpdateTheSamePost(PostCase):
+    """user, 2026-12-04: when the same job fails again (a reprocess, an automatic retry), the first post is updated with the count of
+    retries; no second post is made."""
+
+    def first_post(self):
+        _, world = self.post(slack_look="new", world=World(stored=logged_row()))
+        return {"ts": TS, "text": "", "attachments": world.slack_calls("chat.postMessage")[0]["attachments"]}
+
+    def again(self, message=None, count=1, facts=None, **extra):
+        message = message or self.first_post()
+        row = stored_row(**{"Reprocess Count": count, "Status": "Failed Again"})
+        world = World(stored=row, history={TS: message})
+        out, world = self.post(facts, world=world, slack_look="new", **extra)
+        return out, world
+
+    def blocks_of(self, world):
+        return world.slack_calls("chat.update")[0]["attachments"][0]["blocks"]
+
+    def test_a_second_failure_edits_the_first_post_and_makes_no_new_alert_but_says_so_in_the_thread(self):
+        out, world = self.again()
+        self.assertEqual((out["ok"], out["posted"], out["alert_updated"], out["retries"], out["message_ts"]), (True, False, True, 1, TS))
+        posts = world.slack_calls("chat.postMessage")
+        self.assertFalse([p for p in posts if not p.get("thread_ts")])                                    # no second alert
+        self.assertEqual(len(posts), 1)                                                                  # a notice, because an edit notifies nobody
+        self.assertEqual((posts[0]["thread_ts"], posts[0]["reply_broadcast"]), (TS, True))
+        self.assertTrue(posts[0]["text"].startswith("*The job failed again* · retry 1\n```"))
+        update = world.slack_calls("chat.update")[0]
+        self.assertEqual((update["channel"], update["ts"], update["text"]), (CHANNEL, TS, ""))
+        retry = next(b for b in self.blocks_of(world) if b.get("block_id") == ec.RETRY_BLOCK_ID)
+        self.assertIn("Retried 1 time · failed again", retry["elements"][0]["text"])
+        self.assertEqual(self.blocks_of(world)[1]["block_id"], ec.RETRY_BLOCK_ID)                    # right under the title
+
+    def test_the_count_follows_the_error_log_and_is_replaced_not_stacked(self):
+        message = self.first_post()
+        out, world = self.again(message, count=2)
+        self.assertIn("Retried 2 times", next(b for b in self.blocks_of(world) if b.get("block_id") == ec.RETRY_BLOCK_ID)["elements"][0]["text"])
+        edited = {"ts": TS, "attachments": world.slack_calls("chat.update")[0]["attachments"]}
+        out, world = self.again(edited, count=3)
+        lines = [b for b in self.blocks_of(world) if b.get("block_id") == ec.RETRY_BLOCK_ID]
+        self.assertEqual(len(lines), 1)
+        self.assertIn("Retried 3 times", lines[0]["elements"][0]["text"])
+        self.assertEqual(out["retries"], 3)
+
+    def test_a_repeat_the_log_did_not_count_still_adds_one_to_the_post(self):
+        # the user's live test: the job was repeated outside the Reprocess button, so Reprocess Count stayed 12 and every alert said 12
+        out, world = self.again(count=12)
+        self.assertEqual(out["retries"], 12)
+        edited = {"ts": TS, "attachments": world.slack_calls("chat.update")[0]["attachments"]}
+        out, world = self.again(edited, count=12)                                                        # the log still says 12, the post says 12
+        self.assertEqual(out["retries"], 13)
+        self.assertIn("Retried 13 times", next(b for b in self.blocks_of(world) if b.get("block_id") == ec.RETRY_BLOCK_ID)["elements"][0]["text"])
+        self.assertIn("retry 13", world.slack_calls("chat.postMessage")[-1]["text"])                     # the thread notice agrees
+        saved = [w for w in world.writes if w[0] == "PUT"]
+        self.assertEqual(saved[-1][2].get("Reprocess Count"), 13)                                        # and the log follows
+
+    def test_a_click_that_counted_is_not_counted_twice(self):
+        out, world = self.again(count=12)
+        edited = {"ts": TS, "attachments": world.slack_calls("chat.update")[0]["attachments"]}
+        out, world = self.again(edited, count=13)                                                        # a Reprocess click made it 13 in the log
+        self.assertEqual(out["retries"], 13)
+
+    def check_reply(self, head="*Job is being processed* :hourglass-timer:", ts=REPLY_TS):
+        """The thread reply a Reprocess left, as Slack stores it."""
+        return {"ts": ts, "text": "Reprocess queued", "blocks": [
+            {"type": "section", "block_id": ec.CHECK_BLOCK_ID, "text": {"type": "mrkdwn", "text": head + "\nJob `j-NewRun-9`"},
+             "accessory": {"type": "button", "action_id": ec.ACT_CHECK, "text": {"type": "plain_text", "text": "Checking in 5 seconds"}, "value": "{}"}},
+            {"type": "context", "block_id": ec.CHECK_CONTEXT_ID, "elements": [{"type": "mrkdwn", "text": "Reprocessed by *Ada Lovelace*"}]}]}
+
+    def again_with_thread(self, replies, **kw):
+        message = self.first_post()
+        world = World(stored=stored_row(**{"Reprocess Count": 1, "Status": "Failed Again"}), history={TS: message})
+        world.replies = {TS: replies}
+        return self.post(world=world, slack_look="new", **kw)
+
+    def test_a_late_failure_updates_the_threads_check_reply_and_posts_the_error_in_the_thread(self):
+        # the error recipe is slower than the wait: the reply said the job finished, then the failure arrived and updated the alert
+        out, world = self.again_with_thread([self.check_reply("*The job finished*")])
+        self.assertTrue(out["alert_updated"])
+        edits = {p["ts"]: p for p in world.slack_calls("chat.update")}
+        reply = edits[REPLY_TS]["blocks"]
+        self.assertTrue(reply[0]["text"]["text"].startswith("{} *Failed again*".format(ec.ERROR_ICON)))
+        self.assertNotIn("accessory", reply[0])
+        self.assertEqual(reply[1]["elements"][0]["text"], "Reprocessed by *Ada Lovelace*")               # the grey line stays
+        post = world.slack_calls("chat.postMessage")
+        self.assertEqual(len(post), 1)
+        self.assertEqual(post[0]["thread_ts"], TS)                                                       # in the alert's own thread
+        self.assertTrue(post[0]["text"].startswith("*The reprocessed job failed again* · retry 1\n```"))
+        self.assertIs(post[0]["reply_broadcast"], True)                                                  # shown in the channel: that is what notifies
+        self.assertNotIn("Reprocessed by", post[0]["text"])                                              # the grey line of the check reply has it
+        self.assertNotIn(ec.ERROR_ICON, post[0]["text"])                                                 # the icon stays on the check reply above it
+        self.assertIn("```", post[0]["text"])
+
+    def test_a_failure_the_wait_loop_already_reported_is_not_reported_twice(self):
+        # the check reply was written a moment ago: the wait loop has just told the thread
+        with mock.patch.object(ec, "clock", lambda: float(REPLY_TS) + 20):
+            out, world = self.again_with_thread([self.check_reply("{} *Failed again*".format(ec.ERROR_ICON))])
+        self.assertTrue(out["alert_updated"])
+        self.assertFalse(world.slack_calls("chat.postMessage"))
+        self.assertNotIn(REPLY_TS, [p["ts"] for p in world.slack_calls("chat.update")])
+
+    def test_an_old_failed_again_reply_does_not_hide_the_next_failure(self):
+        # the user's live test: a reprocess failed once (reply says Failed again), then the same job failed again hours later and the thread
+        # stayed silent because that old reply was taken for this failure
+        with mock.patch.object(ec, "clock", lambda: float(REPLY_TS) + 3600):
+            out, world = self.again_with_thread([self.check_reply("{} *Failed again*".format(ec.ERROR_ICON))])
+        post = world.slack_calls("chat.postMessage")
+        self.assertEqual(len(post), 1)
+        self.assertIs(post[0]["reply_broadcast"], True)
+        self.assertTrue(out["thread_posted"])
+        self.assertNotIn(REPLY_TS, [p["ts"] for p in world.slack_calls("chat.update")])               # the old reply is left as it was
+
+    def test_a_thread_with_no_check_reply_still_gets_the_notice(self):
+        out, world = self.again_with_thread([])                                                          # an automatic retry: no Reprocess click
+        self.assertTrue(out["alert_updated"])
+        post = world.slack_calls("chat.postMessage")
+        self.assertEqual(len(post), 1)
+        self.assertTrue(post[0]["text"].startswith("*The job failed again* · retry 1\n```"))             # not "reprocessed": nobody clicked
+        self.assertIs(post[0]["reply_broadcast"], True)
+        self.assertFalse(world.slack_calls("chat.update")[1:] and [p for p in world.slack_calls("chat.update") if p["ts"] == REPLY_TS])
+
+    def test_repeat_notice_thread_posts_in_the_thread_only(self):
+        out, world = self.again_with_thread([], repeat_notice="thread")
+        post = world.slack_calls("chat.postMessage")
+        self.assertEqual((len(post), post[0]["thread_ts"], "reply_broadcast" in post[0]), (1, TS, False))
+
+    def test_repeat_notice_none_only_edits(self):
+        out, world = self.again_with_thread([self.check_reply("*The job finished*")], repeat_notice="none")
+        self.assertTrue(out["alert_updated"])
+        self.assertFalse(world.slack_calls("chat.postMessage"))
+        self.assertFalse(world.slack_calls("conversations.replies"))                                      # the thread is not even read
+        self.assertNotIn(REPLY_TS, [p["ts"] for p in world.slack_calls("chat.update")])
+
+    def test_an_unknown_repeat_notice_word_means_channel(self):
+        self.assertEqual(ec.settings({"repeat_notice": "loud"})["repeat_notice"], "channel")
+        self.assertEqual([ec.settings({"repeat_notice": w})["repeat_notice"] for w in ("", "Thread", "NONE", "channel")], ["channel", "thread", "none", "channel"])
+
+    def test_an_unreadable_thread_only_warns(self):
+        class NoReplies(World):
+            def __call__(self, method, url, headers, payload=None, timeout=12):
+                if "conversations.replies" in url:
+                    return {"ok": False, "error": "missing_scope"}, None
+                return World.__call__(self, method, url, headers, payload, timeout)
+        message = self.first_post()
+        world = NoReplies(stored=stored_row(**{"Reprocess Count": 1}), history={TS: message})
+        out, world = self.post(world=world, slack_look="new")
+        self.assertTrue(out["alert_updated"])
+        self.assertTrue(any("thread was not updated" in w for w in out["warnings"]), out["warnings"])
+
+    def test_the_grace_covers_the_error_recipes_delay(self):
+        self.assertGreaterEqual(ec.CHECK_GRACE, 40)                       # it took about 25 s to write its row in the live test
+
+    def test_a_failed_repeat_the_log_did_not_count_is_still_one_retry(self):
+        out, world = self.again(count=0)
+        self.assertEqual(out["retries"], 1)
+
+    def test_a_resolved_alert_is_open_again_with_its_buttons_back(self):
+        message = self.first_post()
+        blocks = message["attachments"][0]["blocks"]
+        _, _ = None, None
+        click_world = World(stored=stored_row())
+        pl = payload(action_id=ec.ACT_RESOLVE, attachments=[dict(message["attachments"][0])])
+        pl["message"]["attachments"][0]["blocks"] = blocks
+        pl["actions"][0]["block_id"] = next(b["block_id"] for b in blocks if b.get("block_id", "").startswith(ec.ACTIONS_BLOCK_ID))
+        original = ec.http_json
+        ec.http_json = click_world
+        try:
+            ec.main({"payload": json.dumps(pl), "workato_api_token": "wt", "slack_bot_token": "xoxb-t", "now": NOW})
+        finally:
+            ec.http_json = original
+        resolved = {"ts": TS, "text": "", "attachments": click_world.slack_calls("chat.update")[0]["attachments"]}
+        rblocks = resolved["attachments"][0]["blocks"]
+        self.assertTrue(rblocks[0]["text"]["text"].startswith(":white_check_mark: Resolved"))
+        self.assertFalse([e for b in rblocks if b.get("type") == "actions" for e in b["elements"] if e.get("action_id") == ec.ACT_RESOLVE])
+        out, world = self.again(resolved)
+        after = self.blocks_of(world)
+        title = next(b for b in after if b["type"] == "header")["text"]["text"]
+        self.assertTrue(title.startswith(":alert: High · "), title)
+        self.assertNotIn("Resolved", title)
+        ids = {e["action_id"] for b in after if b.get("type") == "actions" for e in b["elements"]}
+        self.assertIn(ec.ACT_REPROCESS, ids)
+        self.assertIn(ec.ACT_RESOLVE, ids)
+        order = lambda bl: [e["action_id"] for b in bl if b.get("type") == "actions" and b.get("block_id", "").startswith(ec.ACTIONS_BLOCK_ID)   # noqa: E731
+                            for e in b["elements"]]
+        self.assertEqual(order(after), order(blocks))                          # the buttons are back in the order the alert was posted with
+        self.assertLess(order(after).index(ec.ACT_RESOLVE), order(after).index(ec.ACT_GENIE))   # Mark resolved before Diagnosis, as at first
+        status = next(b for b in after if b.get("block_id") == ec.STATUS_BLOCK_ID)
+        self.assertIn("Failed again", status["text"]["text"])
+        self.assertIn("Open", status["text"]["text"])
+        self.assertEqual(status["accessory"]["action_id"], ec.ACT_ACK)                                # Take it is back
+
+    def test_someone_who_took_it_keeps_it_and_the_error_does_not_say_open(self):
+        message = self.first_post()
+        for b in message["attachments"][0]["blocks"]:
+            if b.get("block_id") == ec.STATUS_BLOCK_ID:
+                b["text"] = {"type": "mrkdwn", "text": "🙋 <@U0ADA0001> *is looking into it* · Nov 20 at 3:41 PM"}
+                b.pop("accessory", None)
+        out, world = self.again(message)
+        status = next(b for b in self.blocks_of(world) if b.get("block_id") == ec.STATUS_BLOCK_ID)
+        self.assertIn("looking into it", status["text"]["text"])
+        self.assertIn("Failed again", status["text"]["text"])
+        self.assertNotIn("Open", status["text"]["text"])
+        self.assertNotIn("accessory", status)
+
+    def test_without_the_history_scope_a_new_post_is_made_and_the_warning_says_why(self):
+        world = World(stored=stored_row(**{"Reprocess Count": 1}))
+        out, world = self.post(world=world, slack_look="new")
+        self.assertTrue(out["posted"])
+        self.assertFalse(out["alert_updated"])
+        self.assertEqual(len(world.slack_calls("chat.postMessage")), 1)
+        self.assertTrue(any("channels:history" in w and "a new one was posted" in w for w in out["warnings"]), out["warnings"])
+
+    def test_merge_repeats_no_posts_every_time_as_before(self):
+        out, world = self.again(merge_repeats="no")
+        self.assertTrue(out["posted"])
+        self.assertFalse(world.slack_calls("conversations.history"))
+        self.assertEqual(len(world.slack_calls("chat.postMessage")), 1)
+
+    def test_a_post_in_another_channel_is_not_the_same_post(self):
+        message = self.first_post()
+        row = stored_row(**{"Reprocess Count": 1, "Slack Channel": "C0OTHER999"})
+        out, world = self.post(world=World(stored=row, history={TS: message}), slack_look="new")
+        self.assertTrue(out["posted"])
+        self.assertFalse(world.slack_calls("chat.update"))
+
+    def test_a_thread_post_is_never_merged(self):
+        out, world = self.again(slack_thread_ts="1699999999.000100")
+        self.assertTrue(out["posted"])
+
+    def test_a_first_alert_that_already_has_retries_says_so_under_its_title(self):
+        # an automatic retry failed: this is the first time anyone is told, and it says how many retries there were
+        out, world = self.post(world=World(stored=logged_row(**{"Reprocess Count": 1})), slack_look="new")
+        blocks = sent_blocks(world.slack_calls("chat.postMessage")[0])
+        self.assertEqual(blocks[1]["block_id"], ec.RETRY_BLOCK_ID)
+        self.assertIn("Retried 1 time", blocks[1]["elements"][0]["text"])
+        self.assertEqual(out["retries"], 1)
+
+    def test_a_first_alert_with_no_retries_has_no_retry_line(self):
+        _, world = self.post(slack_look="new")
+        self.assertFalse([b for b in sent_blocks(world.slack_calls("chat.postMessage")[0]) if b.get("block_id") == ec.RETRY_BLOCK_ID])
+
+    def queued(self, message, count, **extra):
+        facts = notifier_facts()
+        facts["send_email"] = False
+        row = stored_row(**{"Reprocess Count": count, "Status": "Reprocessed"})
+        return self.post(facts, world=World(stored=row, history={TS: message} if message else None), slack_look="new", **extra)
+
+    def test_a_retry_the_notifier_queued_adds_to_the_count_of_the_existing_post(self):
+        out, world = self.queued(self.first_post(), 2)
+        self.assertEqual((out["ok"], out["posted"], out["alert_updated"], out["retries"]), (True, False, True, 2))
+        self.assertFalse(world.slack_calls("chat.postMessage"))
+        retry = next(b for b in self.blocks_of(world) if b.get("block_id") == ec.RETRY_BLOCK_ID)
+        self.assertIn("Retried 2 times · retry queued", retry["elements"][0]["text"])
+        title = next(b for b in self.blocks_of(world) if b["type"] == "header")["text"]["text"]
+        self.assertTrue(title.startswith(":alert:"), title)                                            # nothing else about the post changed
+
+    def test_a_retry_with_no_post_yet_posts_nothing_as_before(self):
+        facts = notifier_facts()
+        facts["send_email"] = False
+        out, world = self.post(facts, world=World(stored=logged_row(**{"Reprocess Count": 1})), slack_look="new")
+        self.assertEqual((out["posted"], out["alert_updated"]), (False, False))
+        self.assertIn("being retried", out["skipped"])
+        self.assertFalse(world.slack_calls("chat.postMessage"))
+
+    def test_a_deferred_call_never_touches_a_post(self):
+        facts = {"v": 1, "deferred": True, "send_email": False}
+        out, world = self.post(facts, world=World(stored=stored_row(**{"Reprocess Count": 1}), history={TS: self.first_post()}),
+                               slack_look="new")
+        self.assertIn("deferral", out["skipped"])
+        self.assertFalse(world.slack_calls("chat.update"))
+        self.assertFalse(world.slack_calls("conversations.history"))
+
+    def test_a_refused_edit_falls_back_to_a_new_post(self):
+        message = self.first_post()
+        world = World(stored=stored_row(**{"Reprocess Count": 1}), history={TS: message}, slack_fail={"chat.update"})
+        out, world = self.post(world=world, slack_look="new")
+        self.assertTrue(out["posted"])
+        self.assertFalse(out["alert_updated"])
+        self.assertTrue(any("a new one was posted" in w for w in out["warnings"]), out["warnings"])
+
+
+class WorldJobs(World):
+    """A Workato whose job answers follow a script: each look at the job takes the next answer (the last one repeats). `after` = {n: a
+    function} runs just before the n-th look, e.g. to let the error recipe write its row."""
+
+    def __init__(self, script, after=None, **kw):
+        World.__init__(self, **kw)
+        self.script, self.after, self.looks = list(script), after or {}, 0
+
+    def __call__(self, method, url, headers, payload=None, timeout=12):
+        if "/jobs/" in url and method == "GET" and not url.startswith(ec.SLACK_API):
+            self.looks += 1
+            self.calls.append((method, url, payload))
+            if self.looks in self.after:
+                self.after[self.looks](self)
+            item = self.script[min(self.looks, len(self.script)) - 1]
+            if item is None:
+                return None, "www.workato.com 500: down"
+            return item, None
+        return World.__call__(self, method, url, headers, payload, timeout)
+
+
+RUNNING = {"status": "running"}
+DONE = {"status": "succeeded", "completed_at": "2020-01-01T00:00:00Z"}                 # finished long ago: no grace needed
+DONE_JUST_NOW = {"status": "succeeded"}                                                  # finished, no time given: the grace applies
+
+
+class TestHeadlineLine(PostCase):
+    """user, 2026-12-04: "what is this third line at the top ... please remove it": the one-sentence headline under the title is off by
+    default; +headline_line brings it back. The retry line and the meta line are separate."""
+
+    def ids(self, blocks):
+        return [b.get("block_id", "") for b in blocks]
+
+    def test_the_headline_line_is_gone_by_default(self):
+        blocks, _, _ = self.blocks(slack_look="new")
+        self.assertFalse([i for i in self.ids(blocks) if i.startswith("en_headline")])
+        self.assertNotIn(notifier_facts()["headline"], all_text(blocks[:3]))                 # not under the title
+        self.assertEqual(blocks[0]["type"], "header")
+        self.assertIn("en_error_1", self.ids(blocks))                                          # the Error block is still there
+        self.assertIn("What happened", all_text(blocks))                                       # and so is What happened
+
+    def test_plus_headline_line_brings_it_back(self):
+        blocks, _, _ = self.blocks(slack_look="new", slack_features="+headline_line")
+        ids = self.ids(blocks)
+        self.assertEqual(ids.index("en_headline_1"), 1)                                        # right under the title, as before
+        self.assertIn(notifier_facts()["headline"], all_text(blocks[1]))
+
+    def test_the_retry_line_stays_when_the_headline_goes(self):
+        out, world = self.post(world=World(stored=logged_row(**{"Reprocess Count": 2})), slack_look="new")
+        blocks = sent_blocks(world.slack_calls("chat.postMessage")[0])
+        self.assertEqual(blocks[1]["block_id"], ec.RETRY_BLOCK_ID)
+        self.assertIn("Retried 2 times", blocks[1]["elements"][0]["text"])
+
+    def test_the_meta_line_stays(self):
+        blocks, _, _ = self.blocks(slack_look="new")
+        self.assertTrue([i for i in self.ids(blocks) if i.startswith("en_meta")])
+
+    def test_it_is_a_feature_off_by_default(self):
+        self.assertIn("headline_line", ec.SLACK_FEATURES)
+        self.assertNotIn("headline_line", ec.DEFAULT_FEATURES)
+
+
+class TestWaitLoop(Patched):
+    """user, 2026-12-04: after a Reprocess (and after a click on the button) the step checks the job itself every 5 seconds for check_wait
+    seconds, with :hourglass-timer: on the button; a job still running at the end hands the check back to the button."""
+
+    def setUp(self):
+        FakeClock.t, FakeClock.naps[:] = 1000.0, []
+
+    def alert(self):
+        blocks = message_blocks()
+        blocks[0]["text"]["text"] = ":alert: High · Lead Sync - RealTime"
+        return {"ts": TS, "text": "", "attachments": [{"id": 1, "color": "#DC2626", "fallback": "x", "blocks": blocks}]}
+
+    def reprocess(self, world, **extra):
+        return self.click(payload(attachments=self.alert()["attachments"]), world=world, check_wait="70", **extra)
+
+    def edits(self, world, ts=REPLY_TS):
+        return [p for p in world.slack_calls("chat.update") if p["ts"] == ts]
+
+    def test_the_reply_starts_with_the_hourglass_and_has_no_button_while_the_step_checks(self):
+        out, world = self.reprocess(WorldJobs([RUNNING, DONE], stored=stored_row(), history={TS: self.alert()}))
+        reply = [p for p in world.slack_calls("chat.postMessage") if p.get("thread_ts")][0]
+        block = reply["blocks"][0]
+        self.assertIn("*Job is being processed* :hourglass-timer:", block["text"]["text"])
+        self.assertNotIn("accessory", block)                                                  # nothing to press while the step watches the job
+
+    def test_a_job_that_finishes_while_it_waits_completes_and_resolves_the_alert(self):
+        out, world = self.reprocess(WorldJobs([RUNNING, RUNNING, DONE], stored=stored_row(), history={TS: self.alert()}), resolve_on_complete="yes")
+        self.assertEqual((out["ok"], out["check_result"], out["result"]), (True, "completed", "Reprocess queued as job j-NewRun-9"))
+        self.assertEqual(world.looks, 3)
+        self.assertEqual(FakeClock.naps, [5, 5])                                                    # two waits, three looks
+        edits = self.edits(world)
+        self.assertTrue(all("accessory" not in e["blocks"][0] and ":hourglass-timer:" in e["blocks"][0]["text"]["text"] for e in edits[:-1]))
+        last = edits[-1]["blocks"][0]
+        self.assertIn("Completed", last["text"]["text"])
+        self.assertIn("Reprocessed by *Ada Lovelace*", edits[-1]["blocks"][1]["elements"][0]["text"])
+        self.assertNotIn("accessory", last)
+        alert = [p for p in world.slack_calls("chat.update") if p["ts"] == TS][-1]
+        self.assertTrue(alert["attachments"][0]["blocks"][0]["text"]["text"].startswith(":white_check_mark: Resolved"))
+        self.assertTrue(out["alert_updated"])
+        self.assertEqual(world.stored["rec-1"]["Reprocess Result"], "completed")
+
+    def test_a_finished_job_after_a_reprocess_does_not_resolve_the_alert(self):
+        out, world = self.reprocess(WorldJobs([RUNNING, DONE], stored=stored_row(), history={TS: self.alert()}))
+        self.assertEqual(out["check_result"], "completed")
+        self.assertFalse(out["alert_updated"])
+        self.assertFalse(world.slack_calls("conversations.history"))
+        titles = [p["attachments"][0]["blocks"][0]["text"]["text"] for p in world.slack_calls("chat.update") if "attachments" in p]
+        self.assertFalse([t for t in titles if "Resolved" in t], titles)                                  # the alert keeps its siren
+        last = self.edits(world)[-1]["blocks"][0]["text"]["text"]
+        self.assertIn("No error has been reported for it so far", last)
+
+    def test_the_first_update_is_skipped_right_after_posting_and_the_hourglass_is_on_each_one_after(self):
+        out, world = self.reprocess(WorldJobs([RUNNING, RUNNING, RUNNING, DONE], stored=stored_row(), history={TS: self.alert()}))
+        edits = self.edits(world)
+        self.assertEqual(len(edits), 3 + 1)                                                          # three waits' updates after the first + the end
+        lines = edits[0]["blocks"][0]["text"]["text"].split("\n")
+        self.assertEqual(lines[0], "*Job is being processed* :hourglass-timer:")
+        self.assertIn("Job `j-NewRun-9` · ", lines[1])
+        self.assertIn("s so far", lines[1])
+        self.assertEqual(edits[0]["blocks"][1]["elements"][0]["text"], "Reprocessed by *Ada Lovelace*")
+
+    def test_a_job_that_never_finishes_is_handed_back_to_the_button_after_70_seconds(self):
+        out, world = self.reprocess(WorldJobs([RUNNING], stored=stored_row(), history={TS: self.alert()}))
+        self.assertEqual(sum(FakeClock.naps), 70)
+        self.assertEqual(out["check_result"], "running")
+        last = self.edits(world)[-1]["blocks"][0]
+        self.assertIn("*The job is still in progress*", last["text"]["text"])
+        self.assertIn("Click the button to check again by hand.", last["text"]["text"])
+        self.assertTrue(all("accessory" not in e["blocks"][0] for e in self.edits(world)[:-1]))      # the button only appears at the very end
+        self.assertEqual(last["accessory"]["text"]["text"], "🔄 Click to check status")
+        self.assertEqual(last["accessory"]["action_id"], ec.ACT_CHECK)
+        self.assertEqual(json.loads(last["accessory"]["value"])["j"], "j-NewRun-9")                  # the same job on the next click
+        self.assertNotIn(TS, [p["ts"] for p in world.slack_calls("chat.update") if p["ts"] != REPLY_TS and "attachments" in p
+                              and p["attachments"][0]["blocks"][0]["text"]["text"].startswith(":white_check_mark:")])
+        self.assertFalse(out["alert_updated"])                                                       # still running: nothing is resolved
+
+    def test_the_wait_never_runs_past_what_the_step_may_take(self):
+        self.assertEqual(ec.settings({"check_wait": "500"})["check_wait"], 80)
+        self.assertEqual(ec.settings({})["check_wait"], 70)
+        self.assertEqual(ec.settings({"check_wait": "0"})["check_wait"], 0)
+        self.assertLessEqual(ec.CHECK_HARD, 85)
+
+    def thread_reply_click(self, world, wait="70", **extra):
+        pl = check_payload()
+        pl["message"]["ts"], pl["message"]["thread_ts"] = REPLY_TS, TS
+        pl["container"]["message_ts"] = REPLY_TS
+        return self.click(pl, world=world, check_wait=wait, **extra)
+
+    def test_a_click_on_click_to_check_status_runs_the_same_cycle(self):
+        out, world = self.thread_reply_click(WorldJobs([RUNNING, DONE], stored=stored_row(), history={TS: self.alert()}))
+        self.assertEqual(out["check_result"], "completed")
+        edits = self.edits(world)
+        self.assertNotIn("accessory", edits[0]["blocks"][0])                                              # at once: the clicked button goes while it checks
+        self.assertIn("The job finished", edits[-1]["blocks"][0]["text"]["text"])
+        self.assertFalse(out["alert_updated"])                                                           # a finished job does not resolve the alert
+
+    def test_failed_again_is_found_while_waiting_and_uses_the_error_icon(self):
+        def error_recipe_writes_its_row(world):
+            world.stored["rec-1"].update({"Status": "Failed Again", "Error TimeStamp": "2026-11-20T15:41:30-08:00",
+                                          "Error Message": "INVALID_SESSION_ID: sign-in failed"})
+        world = WorldJobs([RUNNING, DONE_JUST_NOW, DONE_JUST_NOW], stored=stored_row(), history={TS: self.alert()},
+                          after={3: error_recipe_writes_its_row})
+        out, world = self.thread_reply_click(world)
+        self.assertEqual(out["check_result"], "failed_again")
+        self.assertEqual(FakeClock.naps, [5, 5])                                  # the job finished at look 2; its row arrived before look 3
+        last = self.edits(world)[-1]["blocks"][0]
+        self.assertIn("{} *Failed again*".format(ec.ERROR_ICON), last["text"]["text"])
+        self.assertNotIn("accessory", last)
+        reply = [p for p in world.slack_calls("chat.postMessage") if p.get("thread_ts")][0]
+        self.assertIs(reply["reply_broadcast"], True)                              # shown in the channel too (repeat_notice, default channel)
+        self.assertNotIn(ec.ERROR_ICON, reply["text"])                            # the icon is on the status message only (user, 2026-12-04)
+        self.assertTrue(reply["text"].startswith("*The reprocessed job failed again*"))
+        self.assertIn("INVALID_SESSION_ID: sign-in failed", reply["text"])
+        self.assertFalse(out["alert_updated"])                                    # a failure never resolves the alert
+
+    def test_a_finished_job_whose_row_says_nothing_yet_gets_a_grace_before_it_counts_as_completed(self):
+        out, world = self.thread_reply_click(WorldJobs([DONE_JUST_NOW], stored=stored_row(), history={TS: self.alert()}))
+        self.assertEqual(out["check_result"], "completed")
+        self.assertEqual(sum(FakeClock.naps), ec.CHECK_GRACE)
+        mid = self.edits(world)[1]["blocks"]
+        self.assertEqual(mid[0]["text"]["text"].split("\n")[0], "*The job finished* :hourglass-timer:")        # the state on its own line
+        self.assertIn("confirming the result", mid[0]["text"]["text"].split("\n")[1])                       # what is happening under it
+        self.assertIn("Reprocessed by *Ada Lovelace*", mid[1]["elements"][0]["text"])                       # only the person in the grey line
+        self.assertNotIn("confirming", mid[1]["elements"][0]["text"])
+
+    def test_a_job_that_finished_long_ago_needs_no_grace(self):
+        out, world = self.thread_reply_click(WorldJobs([DONE], stored=stored_row(), history={TS: self.alert()}))
+        self.assertEqual(FakeClock.naps, [])
+        self.assertEqual(out["check_result"], "completed")
+
+    def test_an_old_failure_in_the_row_is_not_this_reprocess(self):
+        row = stored_row(Status="Failed Again", **{"Error TimeStamp": "2020-01-01T00:00:00-08:00", "Error Message": "old"})
+        out, _ = self.thread_reply_click(WorldJobs([DONE], stored=row, history={TS: self.alert()}))
+        self.assertEqual(out["check_result"], "completed")
+
+    def test_one_failed_look_is_tried_again_two_in_a_row_until_the_time_is_up(self):
+        out, world = self.thread_reply_click(WorldJobs([None, DONE], stored=stored_row(), history={TS: self.alert()}))
+        self.assertEqual(out["check_result"], "completed")
+        self.assertTrue(any("job status not read" in w for w in out["warnings"]))
+        out, world = self.thread_reply_click(WorldJobs([None], stored=stored_row()))
+        self.assertIn("check failed", out["result"])
+        last = self.edits(world)[-1]["blocks"][0]
+        self.assertIn(ec.ERROR_ICON, last["text"]["text"])
+        self.assertEqual(last["accessory"]["text"]["text"], "🔄 Click to check status")
+
+    def test_check_wait_zero_is_the_old_single_look(self):
+        out, world = self.thread_reply_click(WorldJobs([RUNNING, DONE], stored=stored_row()), wait="0")
+        self.assertEqual((world.looks, FakeClock.naps), (1, []))
+        self.assertEqual(self.edits(world)[0]["blocks"][0]["accessory"]["text"]["text"], "🔄 Check again")
+
+    def test_check_wait_zero_posts_the_old_check_status_button(self):
+        out, world = self.click(payload(), world=WorldJobs([RUNNING], stored=stored_row()), check_wait="0")
+        reply = [p for p in world.slack_calls("chat.postMessage") if p.get("thread_ts")][0]["blocks"][0]
+        self.assertEqual(reply["accessory"]["text"]["text"], "🔄 Check status")
+        self.assertIn("In progress", reply["text"]["text"])
+        self.assertEqual(world.looks, 0)
 
 
 def text_of_value(element):

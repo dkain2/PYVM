@@ -53,6 +53,23 @@ POST   (slack_channel_id, and the notifier's alert_json)
     that only show a fact), the recent-failures table. Emails are shown as written; slack_mask_pii = yes masks them.
     After posting, the step writes where the message is (channel, ts, link, when) to the error log row the notifier wrote.
 
+THE TITLE AND ONE POST PER JOB (user, 2026-12-04)
+    The title always starts with :alert: whatever the priority ("High · recipe"), and nothing sits before the Error label (feature siren;
+    "-siren" is the old title with the priority's emoji and the rotating light before Error). Mark resolved turns the title into
+    ":white_check_mark: Resolved · High · recipe"; so does a reprocess that Check status finds completed (the click comes from the thread
+    reply, so the alert, its parent, is read and edited). A failure of the same job after that turns it back into the siren. title_status = no
+    leaves the title alone.
+    The error log row of a job (keyed on its master job id, the same for every retry) holds the post's channel and ts and the count of
+    retries (Reprocess Count: a Reprocess click and the notifier's automatic retry both add one). When a job that already has a post fails
+    again, that post is EDITED, not repeated: siren back, a grey line under the title ("Retried 2 times · failed again <time>", replaced
+    each time, never stacked), "Failed again" on the status line with the Open line back unless someone has it, and the Reprocess / Mark
+    resolved / Take it buttons a click took away are put back. A retry the notifier queues (send_email false) posts nothing, but bumps that
+    line on an existing post ("retry queued"). With no post yet nothing is posted for a queued retry, as before; a first post that already has
+    retries behind it carries the line from the start. Outputs: alert_updated, retries. merge_repeats = no posts for every failure as before.
+    Both edits read the earlier message with conversations.history, so the Slack app needs channels:history (public channels) and
+    groups:history (private ones). Without it nothing breaks: a repeat failure posts a new message, a completed check closes only the thread
+    reply, and the warnings name the missing scope.
+
 CLICK  (payload, or action_id with value / user_id / channel / message_ts)
     Slack sends a click to the app's Interactivity Request URL as a `block_actions` payload. One recipe sits behind that URL; its
     trigger passes only the clicks whose action id starts with
@@ -196,6 +213,7 @@ LINK_PREFIX = "error_link_"
 STATUS_BLOCK_ID = "error_notification_status"
 ACTIONS_BLOCK_ID = "error_notification_actions"
 CHECK_BLOCK_ID = "error_notification_check"     # the thread reply that holds the "check status" button
+CHECK_CONTEXT_ID = "error_notification_check_who"   # the small grey line under it: "Reprocessed by Name · job ... · time" (user, 2026-12-04)
 SUMMARY_PREFIX = "summary-"                     # the "job" of a summary message (error_notification.py, run_mode = summary)
 # user, 2026-11-23: "take it button is going up when someone asked for a diagnosis ... keep this update in context at the bottom of the
 # message": a Diagnosis click writes its line in a small grey context block (this id) at the end of the message, newest first, and the
@@ -226,10 +244,26 @@ TRACK_DATE_KEYS = {"notified_at", "last_action_at", "reprocessed_at", "acknowled
 ACTION_LOG_LIMIT = 8000
 STATUS_LINES = 5                 # lines kept in the status block, newest first
 SOURCE = "Slack button"
+# user, 2026-12-04: after a Reprocess the step keeps checking the new job ITSELF, every CHECK_EVERY seconds, for check_wait seconds
+# (default 70: a Python step times out at 90), with the workspace's own :hourglass-timer: on the button and the status line. A job that
+# is still running then is handed back to the button ("Click to check status"), and the next click runs the same cycle again.
+# check_wait = 0 is the old behaviour: one check per click.
+WAIT_ICON = ":hourglass-timer:"
+ERROR_ICON = ":error3:"          # user, 2026-12-04: the workspace's own emoji for an error outcome (a check that failed again, a failed reprocess)
+CHECK_EVERY = 5                  # seconds between two looks at the job
+CHECK_GRACE = 40                 # seconds after a job finishes that the error log row is given to say "Failed Again": the error recipe took about 25 s
+                                 # to write it in the user's live test (2026-12-04), so 20 was too short
+FRESH_NOTICE = 180               # a "Failed again" check reply written this recently means the wait loop has just told the thread
+CHECK_HARD = 82                  # the step must be done this many seconds after it started (a Python step is cut at 90)
+clock = time.time                # the two clocks the wait loop uses; the tests replace them so nothing really sleeps
+
+
+def nap(seconds):
+    time.sleep(seconds)
 
 OUTPUT_DEFAULTS = (
     ("ok", False), ("error", ""), ("warnings", []), ("mode", ""),
-    ("posted", False), ("skipped", ""), ("alert_source", ""), ("look_used", ""), ("text", ""), ("blocks", 0),
+    ("posted", False), ("alert_updated", False), ("retries", 0), ("skipped", ""), ("alert_source", ""), ("look_used", ""), ("text", ""), ("blocks", 0),
     ("blocks_json", ""), ("permalink", ""),
     ("channel", ""), ("message_ts", ""),
     ("action", ""), ("handled", False), ("refused", ""), ("result", ""),
@@ -256,6 +290,7 @@ INPUT_NAMES = (
     "jira_context", "jira_issue_key", "jira_issue_id", "jira_issue_self", "jira_issue_url", "jira_error", "jira_host",
     "jira_assignee_id", "jira_attachment", "error_file_url", "error_file_path",
     "allowed_user_ids", "allowed_jira_user_ids", "cooldown_minutes", "max_reprocess", "update_message", "thread_reply", "diagnosis_on_status",
+    "title_status", "merge_repeats", "check_wait", "resolve_on_complete", "repeat_notice",
     "slack_signing_secret", "raw_body", "slack_request_timestamp", "slack_signature",
     "data_table_id", "workato_api_base", "timezone", "http_timeout", "time_budget", "now",
 )
@@ -430,6 +465,11 @@ def settings(inp):
         "update_message": truthy(inp.get("update_message"), True),
         "thread_reply": truthy(inp.get("thread_reply"), True),
         "diagnosis_on_status": truthy(inp.get("diagnosis_on_status"), False),
+        "title_status": truthy(inp.get("title_status"), True),
+        "merge_repeats": truthy(inp.get("merge_repeats"), True),
+        "check_wait": max(0, min(80, to_int(inp.get("check_wait"), 70))),
+        "resolve_on_complete": truthy(inp.get("resolve_on_complete"), False),
+        "repeat_notice": {"thread": "thread", "none": "none"}.get(text_of(inp.get("repeat_notice")).strip().lower(), "channel"),
         "timezone": text_of(pick("timezone", "America/Los_Angeles")).strip(),
         "http_timeout": max(3, min(60, to_int(inp.get("http_timeout"), 12))),
         "time_budget": max(5, min(85, to_int(inp.get("time_budget"), 25))),
@@ -743,6 +783,114 @@ def patch_activity(blocks, line, drop=None):
     blocks.append({"type": "context", "block_id": ACTIVITY_BLOCK_ID, "elements": [mrk(line)]})
 
 
+# ---- the title: a siren while the error is open, a green check and "Resolved" once it is not (user, 2026-12-04)
+#
+# The alert's title always starts with SIREN, whatever the priority (the priority stays in words: "High · recipe"). Mark resolved, and a
+# reprocess that Check status found completed, turn it into ":white_check_mark: Resolved · High · recipe"; a failure of the same job
+# after that turns it back into the siren. Both are text edits of the title block (its id starts with TITLE_PREFIX), so they work on a
+# message of any earlier look too: whatever icon led the title is replaced. title_status = no leaves the title alone.
+SIREN = ":alert:"
+RESOLVED_MARK = ":white_check_mark:"
+TITLE_PREFIX = "en_title_"
+RETRY_BLOCK_ID = "error_notification_retries"       # the grey "Retried 2 times · ..." line right under the title
+HEAD_MARK_RE = re.compile("^\\s*(?:(?::[a-z0-9_+\\-]+:|[←-⯿\U0001F000-\U0001FAFF️‍])+\\s*)?(?:Resolved\\s*[·•-]\\s*)?")
+
+
+def is_title(block):
+    return isinstance(block, dict) and block.get("type") == "header" and text_of(block.get("block_id")).startswith(TITLE_PREFIX)
+
+
+def retitle(blocks, state):
+    """Put the title of the alert into `state` ("resolved" or "open"): the icon in front is replaced, the rest of the title is kept.
+    Returns whether a title was there."""
+    done = False
+    for block in blocks:
+        if is_title(block):
+            old = text_of((block.get("text") or {}).get("text"))
+            base = HEAD_MARK_RE.sub("", old, count=1).strip() or old
+            head = "{} Resolved · {}".format(RESOLVED_MARK, base) if state == "resolved" else "{} {}".format(SIREN, base)
+            block["text"] = dict(block.get("text") or {}, type="plain_text", text=clip(head, 150), emoji=True)
+            done = True
+    return done
+
+
+def put_retry_line(blocks, text):
+    """The grey retry line (its own block) right under the title; replaced when it is there. Only in a list that holds the title."""
+    if not any(is_title(b) for b in blocks):
+        return False
+    for block in blocks:
+        if isinstance(block, dict) and block.get("block_id") == RETRY_BLOCK_ID:
+            block["elements"] = [{"type": "mrkdwn", "text": text}]
+            return True
+    at = next(i for i, b in enumerate(blocks) if is_title(b)) + 1
+    blocks.insert(at, {"type": "context", "block_id": RETRY_BLOCK_ID, "elements": [{"type": "mrkdwn", "text": text}]})
+    return True
+
+
+def posted_retries(blocks):
+    """The number in the post's grey retry line ("Retried 12 times · ..."), 0 when it has none."""
+    for block in blocks:
+        if isinstance(block, dict) and block.get("block_id") == RETRY_BLOCK_ID:
+            found = re.search(r"Retried ([\d,]+) time", " ".join(text_of(e.get("text")) for e in block.get("elements") or [] if isinstance(e, dict)))
+            return int(found.group(1).replace(",", "")) if found else 0
+    return 0
+
+
+def retry_line(count, what, when):
+    return "Retried {} · {} {}".format("{:,} time{}".format(count, "" if count == 1 else "s"), what, when)
+
+
+def reopen_blocks(blocks, line, fresh):
+    """The same job failed again: the title is a siren again, `line` leads the status, the Open line is back unless someone has the
+    error, and the Reprocess / Mark resolved buttons (and Take it) a click may have taken away are put back. `fresh` is every block of
+    the message this failure would have posted (where the buttons come from)."""
+    if not any(is_title(b) for b in blocks):
+        return False
+    retitle(blocks, "open")
+    fresh_status = next((b for b in fresh if b.get("block_id") == STATUS_BLOCK_ID), None)
+    for block in blocks:
+        if block.get("block_id") == STATUS_BLOCK_ID:
+            kept = stacked(status_text(blocks), line).split("\n")
+            owned = any(re.search(r"looking into it", l, re.I) for l in kept)
+            text = "\n".join(kept[: STATUS_LINES - (0 if owned else 1)] + ([] if owned else [status_open()]))
+            if block.get("type") == "section":
+                block["text"] = {"type": "mrkdwn", "text": text}
+                if not owned and not block.get("accessory") and fresh_status and fresh_status.get("accessory"):
+                    block["accessory"] = fresh_status["accessory"]
+            else:
+                block["elements"] = [{"type": "mrkdwn", "text": text}]
+    for action_id in (ACT_REPROCESS, ACT_RESOLVE):
+        element = next((e for b in fresh if b.get("type") == "actions" and text_of(b.get("block_id")).startswith(ACTIONS_BLOCK_ID)
+                        for e in b.get("elements", []) if e.get("action_id") == action_id), None)
+        if element:
+            add_button(blocks, dict(element))
+    # put the row back in the order a fresh alert has (add_button appends: Diagnosis and Jira would come before Reprocess and Mark resolved)
+    order = [e.get("action_id") for b in fresh if b.get("type") == "actions" and text_of(b.get("block_id")).startswith(ACTIONS_BLOCK_ID)
+             for e in b.get("elements", [])]
+    for block in blocks:
+        if block.get("type") == "actions" and text_of(block.get("block_id")).startswith(ACTIONS_BLOCK_ID):
+            block["elements"] = sorted(block.get("elements", []), key=lambda e: order.index(e.get("action_id")) if e.get("action_id") in order else len(order))
+    return True
+
+
+def fetch_message(cfg, channel, ts, deadline):
+    """(message, error): one message of a channel as Slack stores it now. Needs the app's history scope (channels:history for a public
+    channel, groups:history for a private one); without it the error says so and the callers carry on without the edit."""
+    try:
+        timeout = call_timeout(cfg, deadline)
+    except FetchError as exc:
+        return None, str(exc)
+    url = SLACK_API + "conversations.history?" + urllib_parse.urlencode(
+        {"channel": channel, "latest": ts, "oldest": ts, "inclusive": "true", "limit": 1})
+    body, err = http_json("GET", url, {"Authorization": "Bearer " + cfg["slack_bot_token"]}, None, timeout)
+    if err or not isinstance(body, dict) or not body.get("ok"):
+        return None, clip(err or text_of(as_dict(body).get("error")) or "unknown", 160)
+    for message in body.get("messages") or []:
+        if isinstance(message, dict) and text_of(message.get("ts")) == ts:
+            return message, None
+    return None, "the message was not found"
+
+
 def activity_target(lists):
     """Of a message's block lists, the one that holds the alert (its status or its buttons), else the last one: the attachment of
     the red-bar look."""
@@ -805,9 +953,10 @@ def send_edited(cfg, channel, ts, message, top, attachments, deadline):
     return body is not None, err or "", sent
 
 
-def update_message(cfg, click, line, remove, deadline, keep_open=False, bottom=False):
+def update_message(cfg, click, line, remove, deadline, keep_open=False, bottom=False, title=None):
     """chat.update with the status line and without the buttons in `remove`. bottom: the line goes in the grey activity block at the
-    end of the message instead, and the status block is not touched. -> (updated, error)."""
+    end of the message instead, and the status block is not touched. title: "resolved" also turns the title into the green check
+    (unless title_status = no). -> (updated, error)."""
     message = click["message"]
     if not (click["channel"] and click["message_ts"] and blocks_of(message)):
         return False, "the click did not carry the message"
@@ -817,7 +966,11 @@ def update_message(cfg, click, line, remove, deadline, keep_open=False, bottom=F
         top, attachments = edit_message(message, lists.append)
         patch_activity(activity_target(lists), line)
     else:
-        top, attachments = edit_message(message, lambda blocks: seen.append(patch_blocks(blocks, line, remove, keep_open)))
+        def apply(blocks):
+            seen.append(patch_blocks(blocks, line, remove, keep_open))
+            if title and cfg["title_status"]:
+                retitle(blocks, title)
+        top, attachments = edit_message(message, apply)
         if not any(seen):
             return False, "the message has no status block"
     ok, err, _ = send_edited(cfg, click["channel"], click["message_ts"], message, top, attachments, deadline)
@@ -1000,15 +1153,16 @@ class Run(object):
         self.result, self.warnings, self.deadline = result, warnings, deadline
         self.row = None
         self.stored = {}
+        self.check_msg = None            # the thread reply with the check button, once this run has posted it
 
     # -- Slack
-    def tell(self, line, remove=(), thread=None, keep_open=False, bottom=False):
+    def tell(self, line, remove=(), thread=None, keep_open=False, bottom=False, title=None):
         """The status line on the message (best effort), the reply in the thread, both optional. thread=False skips the thread
         reply entirely (do_reprocess posts its own, with a check-status button, instead); any other value (including the default,
         None) posts one, with `thread` as its text, or `line` when `thread` is blank."""
         cfg, click, result = self.cfg, self.click, self.result
         if cfg["slack_bot_token"] and cfg["update_message"]:
-            ok, err = update_message(cfg, click, line, set(remove), self.deadline, keep_open, bottom)
+            ok, err = update_message(cfg, click, line, set(remove), self.deadline, keep_open, bottom, title)
             result["message_updated"] = ok
             if not ok and err:
                 self.warnings.append("message not updated: " + clip(err, 200))
@@ -1051,51 +1205,101 @@ class Run(object):
         if not (cfg["slack_bot_token"] and cfg["thread_reply"] and click["channel"] and click["message_ts"]):
             return
         # who reprocessed rides in the button (u = Slack id, un = name), so every later check can say it without the error log
-        text = "⏳ *In progress* · job `{}` · {}".format(job_id, reprocessed_by({"u": self.user["id"], "un": self.user["name"]}, {}))
+        who = reprocessed_by({"u": self.user["id"], "un": self.user["name"]}, {})
+        waits = cfg["check_wait"] > 0
+        head = "*Job is being processed* {}".format(WAIT_ICON) if waits else "⏳ *In progress*"
+        detail = "Job `{}` · checking every {} seconds".format(job_id, CHECK_EVERY) if waits else "Job `{}`".format(job_id)
         value = json.dumps({"v": 1, "m": master, "r": recipe_id, "j": job_id, "t": self.now.isoformat(),
                             "u": self.user["id"], "un": clip(self.user["name"], 80)},
                            separators=(",", ":"), ensure_ascii=False)[:1900]
-        block = {"type": "section", "block_id": CHECK_BLOCK_ID, "text": mrk(text), "expand": True,
-                "accessory": {"type": "button", "text": pt("🔄 Check status"), "action_id": ACT_CHECK, "value": value}}
+        block = {"type": "section", "block_id": CHECK_BLOCK_ID, "text": mrk(head + "\n" + detail), "expand": True}
+        if not waits:                                  # while the step watches the job itself there is nothing to press (user, 2026-12-04)
+            block["accessory"] = {"type": "button", "text": pt("🔄 Check status"), "action_id": ACT_CHECK, "value": value}
+        who_block = {"type": "context", "block_id": CHECK_CONTEXT_ID, "elements": [mrk(who)]}
         body, err = slack_call(cfg, "chat.postMessage", {"channel": click["channel"], "thread_ts": click["thread_ts"] or click["message_ts"],
-                                                        "text": "♻️ Reprocess queued as job {}".format(job_id), "blocks": [block],
+                                                        "text": "♻️ Reprocess queued as job {}".format(job_id), "blocks": [block, who_block],
                                                         "unfurl_links": False}, self.deadline)
         self.result["thread_posted"] = body is not None
         if err:
             self.warnings.append("thread status button not posted: " + clip(err, 200))
+        elif body and text_of(body.get("ts")):
+            self.check_msg = {"ts": text_of(body.get("ts")), "blocks": [block, who_block], "value": value}
 
-    def update_check(self, text, button_label=None):
-        """Edits the CHECK_BLOCK_ID message this click came from: new text, and either a relabelled button (still running) or
-        none at all (finished)."""
+    def update_check(self, head, detail, who, button_label=None):
+        """Edits the CHECK_BLOCK_ID message this click came from. The main block beside the button has two lines: `head`, the state, and
+        under it `detail` (the job, how long, when it was last looked at), so it is clear what is happening. `who` is the small grey line
+        at the very end (Reprocessed by ...). The button is relabelled (still running) or goes (finished). A reply posted before the grey
+        line existed gets one added."""
         cfg, click, result = self.cfg, self.click, self.result
         if not (cfg["slack_bot_token"] and cfg["update_message"]):
             return
-        blocks = [dict(b) for b in (click["message"].get("blocks") or [])]
-        found = False
-        for block in blocks:
-            if block.get("block_id") == CHECK_BLOCK_ID:
-                block["text"] = mrk(text)
-                if button_label:
-                    block["accessory"] = {"type": "button", "text": pt(button_label), "action_id": ACT_CHECK, "value": click["value"]}
-                else:
-                    block.pop("accessory", None)
-                found = True
-        if not found:
+        msg = self.check_msg                 # a reply this very run posted (after a Reprocess), else the one that was clicked
+        blocks = [dict(b) for b in (msg["blocks"] if msg else (click["message"].get("blocks") or []))]
+        ts, value = (msg["ts"], msg["value"]) if msg else (click["message_ts"], click["value"])
+        at = next((n for n, b in enumerate(blocks) if b.get("block_id") == CHECK_BLOCK_ID), None)
+        if at is None:
             self.warnings.append("check message not updated: the message has no check block")
             return
-        body, err = slack_call(cfg, "chat.update", {"channel": click["channel"], "ts": click["message_ts"],
-                                                    "text": text_of(click["message"].get("text")) or text, "blocks": blocks}, self.deadline)
+        block = blocks[at]
+        block["text"] = mrk(head + "\n" + detail)
+        if button_label:
+            block["accessory"] = {"type": "button", "text": pt(button_label), "action_id": ACT_CHECK, "value": value}
+        else:
+            block.pop("accessory", None)
+        line = {"type": "context", "block_id": CHECK_CONTEXT_ID, "elements": [mrk(who)]}
+        who = next((n for n, b in enumerate(blocks) if b.get("block_id") == CHECK_CONTEXT_ID), None)
+        if who is None:
+            blocks.insert(at + 1, line)
+        else:
+            blocks[who] = line
+        if msg:
+            msg["blocks"] = blocks
+        body, err = slack_call(cfg, "chat.update", {"channel": click["channel"], "ts": ts,
+                                                    "text": (text_of(click["message"].get("text")) if not msg else "") or head,
+                                                    "blocks": blocks}, self.deadline)
         result["message_updated"] = body is not None
         if not body and err:
             self.warnings.append("check message not updated: " + clip(err, 200))
 
-    def post_thread(self, text):
-        """A plain reply in the thread (used to bring a failed-again error back)."""
+    def close_alert(self, line, parent=None):
+        """A reprocess went through (Check status found it completed): the ALERT itself, the thread's parent, becomes Resolved too: its
+        title turns into the green check, its status line says so, and its buttons go. The click came from the thread reply, so the
+        alert is read first (conversations.history: the app needs the channels:history / groups:history scope). Best effort: without
+        it the warnings say what is missing and the thread reply still tells the story."""
+        cfg, click, result = self.cfg, self.click, self.result
+        parent = parent or click["thread_ts"]           # the alert: given (the click was on it), else the thread's parent
+        if not (cfg["slack_bot_token"] and cfg["update_message"] and cfg["title_status"] and click["channel"] and parent
+                and (parent != click["message_ts"] or self.check_msg)):
+            return
+        message, err = fetch_message(cfg, click["channel"], parent, self.deadline)
+        if message is None:
+            self.warnings.append("the alert was not marked resolved: its message could not be read ({}). Slack needs the app's "
+                                 "channels:history / groups:history scope for that".format(err))
+            return
+        touched = []
+
+        def edit(blocks):
+            if any(is_title(b) for b in blocks):
+                patch_blocks(blocks, line, {ACT_REPROCESS, ACT_RESOLVE, ACT_ACK, ACT_ASSIGN})
+                touched.append(retitle(blocks, "resolved"))
+        top, attachments = edit_message(message, edit)
+        if not any(touched):
+            self.warnings.append("the alert was not marked resolved: its message has no title block")
+            return
+        ok, err, _ = send_edited(cfg, click["channel"], parent, message, top, attachments, self.deadline)
+        result["alert_updated"] = ok
+        if not ok:
+            self.warnings.append("the alert was not marked resolved: " + clip(err, 200))
+
+    def post_thread(self, text, broadcast=False):
+        """A plain reply in the thread (used to bring a failed-again error back). broadcast: also shown in the channel, so it notifies."""
         cfg, click = self.cfg, self.click
         if not (cfg["slack_bot_token"] and cfg["thread_reply"] and click["channel"] and click["message_ts"]):
             return
-        body, err = slack_call(cfg, "chat.postMessage", {"channel": click["channel"], "thread_ts": click["thread_ts"] or click["message_ts"],
-                                                        "text": text, "unfurl_links": False}, self.deadline)
+        payload = {"channel": click["channel"], "thread_ts": click["thread_ts"] or click["message_ts"], "text": text, "unfurl_links": False}
+        if broadcast:
+            payload["reply_broadcast"] = True
+        body, err = slack_call(cfg, "chat.postMessage", payload, self.deadline)
         self.result["thread_posted"] = body is not None
         if err:
             self.warnings.append("thread reply not posted: " + clip(err, 200))
@@ -1171,15 +1375,19 @@ def do_reprocess(run):
         run.popup("Reprocess", NO_REPROCESS_RIGHT)
         return
     stored = run.stored
+    # user, 2026-12-04: "remove all these restrictions when I am in dev ... I do a lot of testing": in Development neither the cooldown nor the
+    # count limit applies. The environment rides in the button (e); a button without it is treated as production, so both guards stay.
+    # (Who may click is not one of them: the team list is checked for every environment.)
+    dev = text_of(job.get("environment")).strip().lower().startswith("dev")
     last = parse_when(stored.get(TRACK_COLUMNS["reprocessed_at"]))
-    if last and cfg["cooldown_minutes"] and timedelta(0) <= now - last < timedelta(minutes=cfg["cooldown_minutes"]):
+    if not dev and last and cfg["cooldown_minutes"] and timedelta(0) <= now - last < timedelta(minutes=cfg["cooldown_minutes"]):
         who = text_of(stored.get(TRACK_COLUMNS["reprocessed_by"])) or "someone"
         ago = max(1, int((now - last).total_seconds() // 60))
         again = text_of(stored.get(TRACK_COLUMNS["reprocess_job_id"]))
         return refuse(run, "cooldown", "Already reprocessed {} min ago by {}{}. Give it a moment before trying again.".format(
             ago, who, " (job {})".format(again) if again else ""))
     count = to_int(stored.get(BASE_COLUMNS["reprocess_count"]), 0) or 0
-    if count >= cfg["max_reprocess"]:
+    if count >= cfg["max_reprocess"] and not dev:
         return refuse(run, "max reprocess", "This job has been reprocessed {} times already (the limit is {}). "
                       "Look at the cause instead of running it again.".format(count, cfg["max_reprocess"]))
     out = repeat_job(cfg, job["recipe_id"], job["master"], run.deadline)
@@ -1201,6 +1409,10 @@ def do_reprocess(run):
             # a thread message of its own, with a button to check on it later, instead of a plain line nobody can follow up on
             run.tell(line, remove={ACT_REPROCESS}, thread=False)   # resolving and acknowledging stay possible
             run.post_check_thread(job["master"], job["recipe_id"], out["job_id"])
+            if run.check_msg and cfg["check_wait"] > 0:        # watch the job here, on the button, instead of waiting for a click
+                queued = result["result"]
+                watch_job(run, job["recipe_id"], out["job_id"], now, reprocessed_by({"u": user["id"], "un": user["name"]}, {}), True)
+                result["result"] = queued                          # this click's answer stays "Reprocess queued"; check_result says how it ended
         else:
             run.tell(line, remove={ACT_REPROCESS},
                      thread="♻️ {} reprocessed this job: {}.".format(sx(user["name"]), said))
@@ -1212,8 +1424,8 @@ def do_reprocess(run):
     run.write(fields)                                   # the old columns stay as they were: nothing was reprocessed
     result["result"] = "Reprocess " + said
     result["error"] = "reprocess failed: " + clip(out["error"], 300)
-    line = "❌ *Reprocess failed* ({}) · {} · {}".format(sx(user["name"]), slack_when(now), sx(clip(out["error"], 160)))
-    run.tell(line, remove=(), thread="❌ Reprocess by {} failed: {}".format(sx(user["name"]), sx(clip(out["error"], 200))))
+    line = "{} *Reprocess failed* ({}) · {} · {}".format(ERROR_ICON, sx(user["name"]), slack_when(now), sx(clip(out["error"], 160)))
+    run.tell(line, remove=(), thread="{} Reprocess by {} failed: {}".format(ERROR_ICON, sx(user["name"]), sx(clip(out["error"], 200))))
     run.whisper("The reprocess did not start: {}".format(clip(out["error"], 300)))
 
 
@@ -1237,7 +1449,7 @@ def do_resolve(run):
     run.write(fields)
     run.result.update({"handled": True, "result": "Resolved by " + user["name"]})
     run.tell("✅ *Resolved* by <@{}> · {}".format(user["id"], slack_when(now)), remove={ACT_REPROCESS, ACT_RESOLVE, ACT_ACK, ACT_ASSIGN},
-             thread="✅ {} marked this error as resolved.".format(sx(user["name"])))
+             thread="✅ {} marked this error as resolved.".format(sx(user["name"])), title="resolved")
 
 
 def do_assign(run):
@@ -1284,35 +1496,118 @@ def do_check(run):
     reprocessed_at = parse_when(value.get("t"))
     value = value if isinstance(value, dict) else {}
     by = reprocessed_by(value, run.stored)
-    try:
-        body = workato_get(cfg, "/recipes/{}/jobs/{}".format(urllib_parse.quote(recipe_id), urllib_parse.quote(job_id)), run.deadline)
-    except Exception as exc:  # noqa: BLE001 - a failed check must never raise
-        run.warnings.append("job status not read: " + clip(str(exc), 200))
-        result["result"] = "check failed: " + clip(str(exc), 200)
-        run.whisper("Could not check the job right now: {}".format(clip(str(exc), 200)))
-        return
-    if not job_finished(body):
-        result["check_result"] = "running"
-        result["result"] = "still running"
-        run.update_check("⏳ *Still running* · {} · last checked {}".format(by, slack_when(now)), "🔄 Check again")
-        return
+    run.check_msg = None                       # the reply that was clicked, not one this run posted
+    watch_job(run, recipe_id, job_id, reprocessed_at, by, False)
+
+
+def row_failed_again(run, reprocessed_at):
+    """Does the error log row say the reprocessed job failed again? Its Status is Failed Again and its Error TimeStamp is not older than
+    this reprocess (so an old failure is never shown as the new one)."""
     status = text_of(run.stored.get(BASE_COLUMNS["status"])).strip().lower()
     error_ts = parse_when(run.stored.get("Error TimeStamp"))
-    failed_again = status == "failed again" and (not reprocessed_at or not error_ts or error_ts >= reprocessed_at)
-    log_fields = common_fields(run.user, now, "Check", "failed again" if failed_again else "completed", run.stored)
+    return status == "failed again" and (not reprocessed_at or not error_ts or error_ts >= reprocessed_at)
+
+
+def finish_check(run, failed_again, by, at, job_id=""):
+    """The job is finished. Failed again: the thread reply says so and the error comes back as a new reply. Otherwise it completed:
+    the reply says so and the alert itself becomes Resolved (green check)."""
+    result = run.result
+    log_fields = common_fields(run.user, at, "Check", "failed again" if failed_again else "completed", run.stored)
     if failed_again:
         message = text_of(run.stored.get("Error Message")).strip() or "(the error log row has no error message)"
         result.update({"check_result": "failed_again", "result": "failed again"})
         log_fields[TRACK_COLUMNS["reprocess_result"]] = "failed_again"
         run.write(log_fields)
-        run.update_check("❌ *Failed again* · {} · {}".format(by, slack_when(now)))
+        run.update_check("{} *Failed again*".format(ERROR_ICON), "Job `{}` · {}".format(job_id, slack_when(at)), by)
         shown = clip(message, 2800).replace('''```''', "'''")
-        run.post_thread("🚨 *The reprocessed job failed again* ({})\n```{}```".format(by, shown))
+        # no icon and no name: the status message above has both. repeat_notice = channel also shows it in the channel (a notification)
+        run.post_thread("*The reprocessed job failed again*\n```{}```".format(shown), run.cfg["repeat_notice"] == "channel")
     else:
         result.update({"check_result": "completed", "result": "completed"})
         log_fields[TRACK_COLUMNS["reprocess_result"]] = "completed"
         run.write(log_fields)
-        run.update_check("✅ *Completed* · {} · {}".format(by, slack_when(now)))
+        if run.cfg["resolve_on_complete"]:
+            run.update_check("✅ *Completed*", "Job `{}` · {}".format(job_id, slack_when(at)), by)
+            run.close_alert("✅ *Resolved* · {} and it completed · {}".format(by, slack_when(at)),
+                            run.click["message_ts"] if run.check_msg else None)
+        else:
+            # user, 2026-12-04: a finished job is NOT a resolved error. The recipes catch their errors, so Workato calls the job a success
+            # even when it failed, and the error recipe's row (the only proof of a failure) can arrive after any wait. The alert is left as
+            # it is; if the job failed, that call updates this same post (retry count) and a person marks it resolved.
+            run.update_check("*The job finished*", "Job `{}` · {}\nNo error has been reported for it so far. If the recipe caught one, the alert above "
+                             "will update with it.".format(job_id, slack_when(at)), by)
+
+
+def watch_job(run, recipe_id, job_id, reprocessed_at, by, fresh):
+    """Look at the reprocessed job every CHECK_EVERY seconds for check_wait seconds, with the hourglass on the button; when it
+    finishes, finish_check. Still running at the end: the button says "Click to check status" and the next click runs this again.
+    Workato's job status only says running or finished; a handled error counts as a success there, so once it is finished the error log
+    row says whether it really went through. The error recipe writes that row some seconds after the job ends, so a finished job whose
+    row says nothing yet is given CHECK_GRACE seconds before it counts as completed. check_wait = 0: one look, no loop (the old
+    behaviour). fresh: the button was posted a moment ago, so the first update is skipped."""
+    cfg, result = run.cfg, run.result
+    wait = cfg["check_wait"]
+    path = "/recipes/{}/jobs/{}".format(urllib_parse.quote(recipe_id), urllib_parse.quote(job_id))
+    t0 = clock()
+    end = t0
+    if wait > 0:
+        hard_end = run.deadline - cfg["time_budget"] + CHECK_HARD         # the step is cut at 90 s: the loop ends well before
+        run.deadline = max(run.deadline, hard_end)
+        end = t0 + min(wait, max(0.0, hard_end - time.time()))
+    seen_done, n, state = None, 0, "running"
+    while True:
+        n += 1
+        at = run.now + timedelta(seconds=clock() - t0)
+        if wait > 0 and not (fresh and n == 1):
+            if state == "running":
+                run.update_check("*Job is being processed* {}".format(WAIT_ICON),
+                                 "Job `{}` · {} s so far".format(job_id, int(clock() - t0)), by)
+            else:
+                run.update_check("*The job finished* {}".format(WAIT_ICON), "Job `{}` · confirming the result".format(job_id), by)
+        try:
+            body = workato_get(cfg, path, run.deadline)
+        except Exception as exc:  # noqa: BLE001 - a failed check must never raise
+            run.warnings.append("job status not read: " + clip(str(exc), 200))
+            if wait > 0 and clock() + CHECK_EVERY <= end:
+                nap(CHECK_EVERY)                                           # one failed look is not the end: try again
+                continue
+            result["result"] = "check failed: " + clip(str(exc), 200)
+            if wait > 0:
+                run.update_check("{} *Could not read the job*".format(ERROR_ICON), "Job `{}` · {}".format(job_id, slack_when(at)), by,
+                                 "🔄 Click to check status")
+            run.whisper("Could not check the job right now: {}".format(clip(str(exc), 200)))
+            return
+        if not job_finished(body):
+            state = "running"
+        else:
+            if wait > 0:
+                run.load_row()                                             # the error recipe may have written it since
+            if row_failed_again(run, reprocessed_at):
+                return finish_check(run, True, by, at, job_id)
+            if wait <= 0:
+                return finish_check(run, False, by, at, job_id)
+            if seen_done is None:
+                seen_done = clock()
+            age = clock() - seen_done
+            done_at = parse_when(body.get("completed_at"))
+            if done_at:
+                age = max(age, (datetime.now(timezone.utc) - done_at).total_seconds())
+            if age >= CHECK_GRACE:
+                return finish_check(run, False, by, at, job_id)
+            state = "settling"
+        if wait <= 0:
+            result["check_result"], result["result"] = "running", "still running"
+            run.update_check("⏳ *Still running*", "Job `{}` · last checked {}".format(job_id, slack_when(at)), by, "🔄 Check again")
+            return
+        if clock() + CHECK_EVERY > end:                                    # the time for this click is used up: hand it back
+            result["check_result"], result["result"] = "running", "still running"
+            # the time for this click is used up: only now is there a button, to check by hand (the next click runs the same cycle again)
+            run.update_check("⏳ *The job is still in progress*" if state == "running" else "*The job finished*",
+                             "Job `{}` · last checked {}\n{}".format(
+                                 job_id, slack_when(at), "Click the button to check again by hand." if state == "running" else
+                                 "The result is not confirmed yet. Click the button to check again by hand."), by, "🔄 Click to check status")
+            return
+        nap(CHECK_EVERY)
 
 
 # ------------------------------------------------------------------------------------------------ Diagnose with AI
@@ -2128,7 +2423,7 @@ HANDLERS = {"reprocess": do_reprocess, "acknowledge": do_acknowledge, "resolve":
 
 SLACK_FEATURES = ("headers", "bar", "grid", "cards", "panels", "datatables", "tables", "rich", "feedback",
                   "chips", "tiles", "adaptive", "charts", "markdown", "dividers", "flow", "headline", "professional", "status_last", "footer", "card_icons",
-                  "flow_icons", "clock_icon", "records_after_error", "meta_context", "meta_after_records", "error_log_button")
+                  "flow_icons", "clock_icon", "records_after_error", "meta_context", "meta_after_records", "error_log_button", "siren", "headline_line")
 # error_log_button (user, 2026-12-02: "remove error log button, not at all useful"): off by default on the alert and on the summary;
 # "+error_log_button" brings it back.
 # bar IS back in the default set (user, 2026-11-21: "bring this format back, let the show more button be visible"): one red
@@ -2166,11 +2461,17 @@ SLACK_FEATURES = ("headers", "bar", "grid", "cards", "panels", "datatables", "ta
 # pay attention to error"): the retry / time / environment line moves from under the headline to after the error and the failed
 # records, with a divider on each side, right before Where it broke. Only with headline on, and not in +professional.
 # "-meta_after_records" puts it back under the headline.
+# siren (user, 2026-12-04: "regardless of the severity ... always put the siren at the front of the recipe name, not before the error, too
+# many emoji can be bad"): the title starts with :alert: whatever the priority (the priority stays as a word), and the Error label has no
+# icon. "-siren" is the old look: the priority's own emoji in the title and the rotating light before Error.
+# headline_line (user, 2026-12-04: "what is this third line at the top ... please remove it"): the one-sentence headline under the title
+# ("Recipe 'X' failed due to a stopped called recipe.") is off by default: the Error block and What happened already say it. "+headline_line"
+# brings it back. The retry line ("Retried 3 times · failed again ...") and the meta line are not part of it.
 # professional (user, 2026-11-22, then set aside the same day): summary first and details after, the status with Take it right
 # under the title, no decorative emojis, the time in each reader's own time zone. It is still here and is OFF by default:
 # "+professional" asks for it.
 DEFAULT_FEATURES = ("headers", "bar", "cards", "panels", "datatables", "tables", "rich", "feedback", "dividers", "flow", "headline",
-                    "status_last", "records_after_error", "meta_context", "meta_after_records")
+                    "status_last", "records_after_error", "meta_context", "meta_after_records", "siren")
 BAR_COLOR = "#DC2626"         # the short look sits in one attachment with a red bar: it reads as an error at a glance
 LAST_SENT = {}                # the last message posted (for the command line preview)
 SLACK_BUTTONS = ("reprocess", "acknowledge", "resolve", "assign", "diagnose", "jira")   # jira: only when alert_json asks for it
@@ -2589,8 +2890,8 @@ def b_top(f, look, cfg):
     mention = cfg["slack_mention"] if g(sev, "label") in ("Critical", "High") else ""
     brand.append(mrk(" · ".join(w for w in words if w) + ("   " + mention if mention else "")))
     head = {"type": "header", "block_id": look.bid("title"),
-            "text": {"type": "plain_text", "text": clip("{} {} · {}".format(g(sev, "emoji"), g(sev, "label"), g(f, "recipe_name")),
-                                                         SL_HEADER), "emoji": True}}
+            "text": {"type": "plain_text", "text": clip("{} {} · {}".format(SIREN if look.on("siren") else g(sev, "emoji"), g(sev, "label"),
+                                                                             g(f, "recipe_name")), SL_HEADER), "emoji": True}}
     if look.on("headers"):
         head["level"] = 1
     status = status_block(f, look)
@@ -3223,13 +3524,13 @@ def error_block(f, look, cfg):
         return None
     codes = "  ".join("{}{}".format(c, " ×{}".format(n) if n > 1 else "") for c, n in g(f, "codes", [])[:3])
     if look.on("rich"):
-        label = ([{"type": "text", "text": "Error", "style": {"bold": True}}] if look.on("professional") else
+        label = ([{"type": "text", "text": "Error", "style": {"bold": True}}] if look.on("professional") or look.on("siren") else
                  [{"type": "emoji", "name": "rotating_light"}, {"type": "text", "text": " Error", "style": {"bold": True}}])
         if codes:
             label += [{"type": "text", "text": "   "}, {"type": "text", "text": codes, "style": {"code": True}}]
         return {"type": "rich_text", "block_id": look.bid("error"), "elements": [
             {"type": "rich_text_section", "elements": label}, preformatted(text, 900)]}
-    return sl_section("{}*Error*{}\n```{}```".format("" if look.on("professional") else "🚨 ", "   `" + codes + "`" if codes else "",
+    return sl_section("{}*Error*{}\n```{}```".format("" if look.on("professional") or look.on("siren") else "🚨 ", "   `" + codes + "`" if codes else "",
                                                      text.replace("```", "\'\'\'")))
 
 
@@ -3356,7 +3657,8 @@ def build_slack_short(f, look, cfg):
     said = sx(clip(mask(cfg, headline), 280))
     heading, meta = [], []
     if look.on("headline") and said.strip():
-        heading.append({"type": "context", "block_id": look.bid("headline"), "elements": [mrk(said)]})
+        if look.on("headline_line"):
+            heading.append({"type": "context", "block_id": look.bid("headline"), "elements": [mrk(said)]})
         if line and look.on("meta_context"):                           # small grey text, like the headline above it
             meta.append({"type": "context", "block_id": look.bid("meta"), "elements": [mrk(clip(line, 2900))]})
         elif line:
@@ -3650,6 +3952,153 @@ def post_summary(f, inp, cfg, result, warnings, deadline):
         warnings.append("Slack link not read: " + clip(why, 160))
 
 
+def earlier_post(cfg, stored):
+    """(channel, ts) of the post this job already has, from the error log row, or None. A row without a message ts has none, and one
+    that was posted to another channel than this call's is not the same post."""
+    ts = text_of(stored.get(TRACK_COLUMNS["slack_ts"])).strip()
+    channel = text_of(stored.get(TRACK_COLUMNS["slack_channel"])).strip() or cfg["slack_channel_id"]
+    if not ts or channel.upper() != text_of(cfg["slack_channel_id"]).strip().upper():
+        return None
+    return channel, ts
+
+
+def finish_update(result, cfg, stored_url, channel, ts, retries):
+    result.update({"alert_updated": True, "posted": False, "channel": channel, "message_ts": ts, "retries": retries,
+                   "permalink": text_of(stored_url)})
+
+
+def put_count(cfg, f, earlier, retries, what, fresh, result, warnings, deadline, now):
+    """The post this job already has gets its retry count (and nothing else changes): "Retried 2 times · retry queued Dec 4 at 11:42".
+    True when the post was edited."""
+    channel, ts = earlier
+    message, err = fetch_message(cfg, channel, ts, deadline)
+    if message is None:
+        warnings.append("the earlier post was not updated: its message could not be read ({}). Slack needs the app's "
+                        "channels:history / groups:history scope for that".format(err))
+        return False
+    touched = []
+    top, attachments = edit_message(message, lambda blocks: touched.append(put_retry_line(blocks, retry_line(retries, what, slack_when(now)))))
+    if not any(touched):
+        warnings.append("the earlier post was not updated: its message has no title block")
+        return False
+    ok, err, _ = send_edited(cfg, channel, ts, message, top, attachments, deadline)
+    if not ok:
+        warnings.append("the earlier post was not updated: " + clip(err, 200))
+        return False
+    finish_update(result, cfg, "", channel, ts, retries)
+    result["skipped"] = "not posted again: the earlier post says the retry was queued"
+    return True
+
+
+def to_float(value):
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def fetch_replies(cfg, channel, ts, deadline):
+    """(messages, error): the replies in a thread (the parent first). Same scope as fetch_message."""
+    try:
+        timeout = call_timeout(cfg, deadline)
+    except FetchError as exc:
+        return None, str(exc)
+    url = SLACK_API + "conversations.replies?" + urllib_parse.urlencode({"channel": channel, "ts": ts, "limit": 100})
+    body, err = http_json("GET", url, {"Authorization": "Bearer " + cfg["slack_bot_token"]}, None, timeout)
+    if err or not isinstance(body, dict) or not body.get("ok"):
+        return None, clip(err or text_of(as_dict(body).get("error")) or "unknown", 160)
+    return [m for m in body.get("messages") or [] if isinstance(m, dict)], None
+
+
+def follow_up_in_thread(cfg, f, channel, ts, count, result, warnings, deadline, now):
+    """The same job failed again and the alert was edited, but Slack does not notify anyone about an edit (the user's live test, 2026-12-04:
+    only the email arrived). So the failure is also told in the alert's thread, and with repeat_notice = channel (the default) that reply is
+    shown in the channel too, which is what notifies. If a reprocess left a check reply in the thread that still says the job is being
+    checked or finished (the error recipe is slower than any wait), it now says it failed again. A check reply that already says Failed again
+    (the wait loop saw it and posted its own notice) means the thread was told: nothing more is posted. repeat_notice = thread posts the
+    reply without showing it in the channel; none posts nothing. Best effort."""
+    mode = cfg["repeat_notice"]
+    if mode == "none":
+        return
+    messages, err = fetch_replies(cfg, channel, ts, deadline)
+    if messages is None:
+        warnings.append("the thread was not updated: its replies could not be read ({})".format(err))
+        return
+    check = next((m for m in reversed(messages) if any(isinstance(b, dict) and b.get("block_id") == CHECK_BLOCK_ID for b in m.get("blocks") or [])), None)
+    if check is not None:
+        blocks = [dict(b) for b in check["blocks"]]
+        at = next(n for n, b in enumerate(blocks) if b.get("block_id") == CHECK_BLOCK_ID)
+        if "Failed again" in text_of((blocks[at].get("text") or {}).get("text")):
+            # Failed again from an older reprocess is not this failure (the user's live test: the second failure got no reply because the
+            # first one's check reply still said so). Only a reply written or edited moments ago means the wait loop just told the thread.
+            stamp = to_float(as_dict(check.get("edited")).get("ts")) or to_float(check.get("ts"))
+            if stamp and clock() - stamp < FRESH_NOTICE:
+                return
+        else:
+            job = text_of(f.get("job_handle") or f.get("master"))
+            blocks[at]["text"] = mrk("{} *Failed again*\nJob `{}` · {}".format(ERROR_ICON, job, slack_when(now)))
+            blocks[at].pop("accessory", None)
+            body, err = slack_call(cfg, "chat.update", {"channel": channel, "ts": text_of(check.get("ts")), "text": text_of(check.get("text")) or "Failed again",
+                                                        "blocks": blocks}, deadline)
+            if err:
+                warnings.append("the thread's check reply was not updated: " + clip(err, 200))
+    error = error_text(f, cfg, 2800) or "(no error text)"
+    payload = {"channel": channel, "thread_ts": ts, "unfurl_links": False,
+               "text": "*The {}job failed again* · retry {}\n```{}```".format("reprocessed " if check is not None else "", count, error.replace("```", "'''"))}
+    if mode == "channel":
+        payload["reply_broadcast"] = True
+    body, err = slack_call(cfg, "chat.postMessage", payload, deadline)
+    if err:
+        warnings.append("the failed-again notice was not posted in the thread: " + clip(err, 200))
+    else:
+        result["thread_posted"] = True
+
+
+def update_for_repeat(cfg, f, look, earlier, retries, result, warnings, deadline, now):
+    """The same job failed again and its first post is still there: that post is edited instead of a second one made. Its title is a
+    siren again (it may have said Resolved), it says "Failed again" with the number of retries, and the buttons a click took away
+    (Reprocess, Mark resolved, Take it) are back. True when it was edited; False (the reason in the warnings) sends a new post."""
+    channel, ts = earlier
+    message, err = fetch_message(cfg, channel, ts, deadline)
+    if message is None:
+        warnings.append("the earlier post was not updated, a new one was posted: its message could not be read ({}). Slack needs "
+                        "the app's channels:history / groups:history scope for that".format(err))
+        return False
+    try:
+        fresh, _ = (build_slack if cfg["slack_look"] == "full" else build_slack_short)(f, look, cfg)
+    except Exception as exc:  # noqa: BLE001 - the buttons are a nicety; the edit goes on without them
+        fresh = []
+        warnings.append("buttons not restored on the earlier post: {}: {}".format(type(exc).__name__, clip(str(exc), 120)))
+    every = [b for block in fresh for b in nested(block)]
+    # A failure of a repeat is at least one more retry than the post says. The log's Reprocess Count only counts a Reprocess click and a retry
+    # the notifier queued, so a job repeated some other way (Repeat job in Workato, an outside retry) failed again with the same count
+    # (the user's live test: "Retried 12 times" three failures in a row). So the count on the post leads: its number plus one.
+    held = {"count": retries or 1}
+    touched = []
+
+    def edit(blocks):
+        said = posted_retries(blocks)
+        held["count"] = max(retries, said + 1, 1)
+        count = held["count"]
+        if reopen_blocks(blocks, "*Failed again* · {} · {}".format(plural(count, "retry", "retries"), slack_when(now)), every):
+            touched.append(put_retry_line(blocks, retry_line(count, "failed again", slack_when(now))))
+    top, attachments = edit_message(message, edit)
+    if not any(touched):
+        warnings.append("the earlier post was not updated, a new one was posted: its message has no title block")
+        return False
+    ok, err, _ = send_edited(cfg, channel, ts, message, top, attachments, deadline)
+    if not ok:
+        warnings.append("the earlier post was not updated, a new one was posted: " + clip(err, 200))
+        return False
+    count = held["count"]
+    finish_update(result, cfg, "", channel, ts, count)
+    try:
+        follow_up_in_thread(cfg, f, channel, ts, count, result, warnings, deadline, now)
+    except Exception as exc:  # noqa: BLE001 - the alert is already updated; the thread is a nicety
+        warnings.append("the thread was not updated: {}: {}".format(type(exc).__name__, clip(str(exc), 120)))
+    return True
+
+
 def post_alert(inp, cfg, result, warnings, deadline, now):
     """Post the alert to slack_channel_id. Never raises: a failure is in `error` and the warnings.
 
@@ -3675,9 +4124,26 @@ def post_alert(inp, cfg, result, warnings, deadline, now):
     if key:                                             # the recipe made the ticket already (auto_create_jira_ticket): link to it
         f["jira_issue"] = {"key": key, "url": jira_browse_url(key, inp.get("jira_issue_self"), inp.get("jira_issue_url"), cfg["jira_host"])}
         result.update({"jira_issue_key": key, "jira_issue_url": f["jira_issue"]["url"]})
-    if not f.get("send_email", True) or f.get("deferred"):
-        result["skipped"] = "not notified: " + ("the call asked for deferral (frequency / error_limit)" if f.get("deferred")
-                                                else "the error is being retried")
+    if f.get("deferred"):
+        result["skipped"] = "not notified: the call asked for deferral (frequency / error_limit)"
+        return
+    # The error log row of this job (one per master job, the same for every retry) knows whether it has a post already, and how often
+    # the job was retried (Reprocess Count: the notifier counts an automatic retry, a Reprocess click counts its own).
+    master = text_of(f.get("master"))
+    row = None
+    if cfg["workato_api_token"] and cfg["slack_bot_token"] and master:
+        try:
+            row = find_row(cfg, BASE_COLUMNS["master_job_id"], master, deadline)
+        except Exception as exc:  # noqa: BLE001 - the post goes on without the row
+            warnings.append("error log not read before posting: " + clip(str(exc), 200))
+    stored_fields = row[1] if row else {}
+    retries = max(0, to_int(stored_fields.get(BASE_COLUMNS["reprocess_count"]), 0) or 0)
+    earlier = earlier_post(cfg, stored_fields) if cfg["merge_repeats"] and not cfg["slack_thread_ts"] else None
+    if not f.get("send_email", True):
+        # A retry the notifier queued: nothing new is posted. If the job already has a post, its count of retries goes up instead.
+        if earlier and retries and put_count(cfg, f, earlier, retries, "retry queued", None, result, warnings, deadline, now):
+            return
+        result["skipped"] = "not notified: the error is being retried"
         return
     if not cfg["slack_bot_token"]:
         result["error"] = "no slack_bot_token"
@@ -3694,6 +4160,14 @@ def post_alert(inp, cfg, result, warnings, deadline, now):
     stage = "old" if asked.old else "new"
     look, notes, blocks, body, error = asked, [], [], None, ""
     text = slack_text(f, cfg)
+    result["retries"] = retries
+    if earlier and not asked.old and update_for_repeat(cfg, f, asked, earlier, retries, result, warnings, deadline, now):
+        if result["retries"] > retries and row:          # the post counted a retry the log did not: the log agrees from now on
+            try:
+                save_row(cfg, row, master, {}, {BASE_COLUMNS["reprocess_count"]: result["retries"]}, deadline)
+            except Exception as exc:  # noqa: BLE001 - the post is right; the log is a nicety
+                warnings.append("Reprocess Count not saved to the error log: " + clip(str(exc), 160))
+        return                                           # the same job failed again: its post was updated, no new one
     payload = {"channel": cfg["slack_channel_id"], "unfurl_links": False, "unfurl_media": False}
     if cfg["slack_thread_ts"]:
         payload["thread_ts"] = cfg["slack_thread_ts"]
@@ -3707,6 +4181,8 @@ def post_alert(inp, cfg, result, warnings, deadline, now):
                 blocks, sent = attachments[0]["blocks"], dict(payload, attachments=attachments)
             else:
                 blocks, text = (build_slack if cfg["slack_look"] == "full" else build_slack_short)(f, look, cfg)
+                if retries:                              # an error that comes with retries behind it says so under its title
+                    put_retry_line(blocks, retry_line(retries, "failed again", slack_when(now)))
                 if cfg["slack_look"] != "full" and look.on("bar"):
                     # no top-level text with an attachment: Slack would show it above the card (the genie responder's lesson)
                     sent = dict(payload, attachments=[{"color": BAR_COLOR, "fallback": clip(text, 300), "blocks": blocks}])
@@ -3752,10 +4228,9 @@ def post_alert(inp, cfg, result, warnings, deadline, now):
     elif why:
         warnings.append("Slack link not read: " + clip(why, 160))
     # what only the post knows goes to the error log row the notifier wrote: where the message is, and when
-    master = text_of(f.get("master"))
     if cfg["workato_api_token"] and master:
         try:
-            found = find_row(cfg, BASE_COLUMNS["master_job_id"], master, deadline)
+            found = row or find_row(cfg, BASE_COLUMNS["master_job_id"], master, deadline)
             if not found:
                 warnings.append("Slack message not saved to the error log: there is no row for this job yet")
             else:

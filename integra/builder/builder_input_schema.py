@@ -177,7 +177,7 @@
     "details": {
       "real_name": "analyst_skill_handle"
     },
-    "hint": "Handle (skl-...) of the shared 'Workato · Ask integration analyst' skill. Integra attaches it to every genie it builds, so the genie can hand recipe, job and table questions to the master genie. Same value in every Python step of the function recipe."
+    "hint": "Handle (skl-...) of the shared 'Workato \u00b7 Ask integration analyst' skill. Integra attaches it to every genie it builds, so the genie can hand recipe, job and table questions to the master genie. Same value in every Python step of the function recipe."
   },
   {
     "control_type": "text",
@@ -421,6 +421,54 @@
   },
   {
     "control_type": "text",
+    "label": "integra_retry",
+    "type": "string",
+    "name": "integra_retry",
+    "optional": true,
+    "extends_schema": false,
+    "details": {
+      "real_name": "integra_retry"
+    },
+    "hint": "Optional. old (the default; blank = old) or smart. old: every failure is retried 10 times, as before. smart: a failure that asking again cannot fix stops at once with what to do next: Integra's runtime has no recipe-editing tools (no retries; when it is a skill, the whole build stops, since every other skill would fail the same way, unless skill_builder is python: then that skill is marked failed and the build goes on, because Python may build the next ones), a genie with that name already exists, or a tool call refused as malformed (one retry each). Everything else is still retried up to 10 times. Needed on the forge_result call."
+  },
+  {
+    "control_type": "text",
+    "label": "skill_builder",
+    "type": "string",
+    "name": "skill_builder",
+    "optional": true,
+    "extends_schema": false,
+    "details": {
+      "real_name": "skill_builder"
+    },
+    "hint": "Optional. integra (the default) or python. python: a skill is built here, in code, by calling Workato's own MCP endpoint with the API token (the operations, input fields and datapills come from the connector itself, and the tool's own validation must come back clean before the push), instead of by Integra's genie. Any skill the code cannot build for sure, or that fails, goes to Integra exactly as before. Needed on the forge_next and forge_result calls. The skill plan can carry `action`, `lookup` and per-input `field` to help it. For the cleanest run the console recipe should skip 'Assign task to genie' when forge_task_instructions is empty; until it does, Integra gets an empty task and its answer is ignored."
+  },
+  {
+    "control_type": "text",
+    "label": "genie_creator",
+    "type": "string",
+    "name": "genie_creator",
+    "optional": true,
+    "extends_schema": false,
+    "details": {
+      "real_name": "genie_creator"
+    },
+    "hint": "Optional. integra (the default; blank = integra) or python. python: the genie is created here through the Workato API instead of by Integra: found by the ID kept from an earlier try or by its build marker (a genie that only shares the name is left alone and reported, never overwritten), created or updated, skills attached, read back. A retry never makes a second genie. integra: the old hand-off. Needed on the forge_next and forge_result calls. For the cleanest run the console recipe should skip 'Assign task to genie' when forge_task_instructions is empty; until it does, Integra gets an empty task and its answer is ignored."
+  },
+  {
+    "control_type": "text",
+    "label": "unique_names",
+    "type": "string",
+    "name": "unique_names",
+    "optional": true,
+    "extends_schema": false,
+    "details": {
+      "real_name": "unique_names"
+    },
+    "hint": "Optional. off (the default; blank = off), on, or old. A skill or genie whose name is already taken (a recipe of that name in the skill's folder; a genie this setup did not make): on = the NEW one gets a number (Get quote from Salesforce 2, snap support 2) and the old one is untouched; old = an OLD one that is not in use (a recipe that is not running and is on no genie; a genie that is not started) is renamed 'name (old)' and the new one keeps the clean name, falling back to on when the old one is in use. Either way the final message says what was renamed and why, and asks the person to tidy up. Needed on the forge_next and forge_result calls."
+  },
+  {
+    "control_type": "text",
     "label": "connections",
     "type": "string",
     "name": "connections",
@@ -454,5 +502,17 @@
       "real_name": "kb_instructions"
     },
     "hint": "Optional. on (the default) or off. on: when a knowledge base is added from Manage, a 'check your knowledge base first' section is added to the genie's instructions in Workato (replaced, not repeated, if it is added again). Needs the API client to be allowed to edit genies. off: the instructions are left alone."
+  },
+  {
+    "control_type": "text",
+    "label": "plan_digest",
+    "type": "string",
+    "name": "plan_digest",
+    "optional": true,
+    "extends_schema": false,
+    "details": {
+      "real_name": "plan_digest"
+    },
+    "hint": "Optional. on or off (the default: blank = off, as before). on: the console reads the project's recipes by API and gives Integra a short digest of them (the fields they select, set and use, each step, each condition) in the plan task, so Integra does not have to read them with recipe_get, whose answer is often too big for it to open. Needs the API client to be allowed to read recipes. off: Integra reads the recipes itself, as before."
   }
 ]

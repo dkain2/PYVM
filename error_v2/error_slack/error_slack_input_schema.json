@@ -89,7 +89,7 @@
     "name": "slack_features",
     "type": "string",
     "optional": true,
-    "hint": "POST, optional. Blank = headers, bar (the red sidebar), cards, panels, datatables, tables, rich, feedback, dividers (a line between the sections of the short look), flow (source > Workato > target with a cross on the failed system), headline (the one-sentence headline as a small grey line under the title), status_last (the status with Take it after What to do next and the buttons), records_after_error (the failed-records table right under the Error section instead of at the bottom), meta_context (the retry / time / environment line under the headline as small grey text instead of a section). Off by default: footer (a last line pointing to the email, with the error's reference), card_icons (the icons on What happened and Impact), flow_icons (the compass and the icons on the line under the systems in Where it broke; the tick and cross on the systems stay either way), clock_icon (the alarm clock before the time), professional (summary first, the status right under the title, no decorative emojis, the time in each reader's own time zone). Names listed = exactly those. 'all' = every one. '+charts' adds one, '-dividers' takes one away, 'none' = just sections. Off by default: grid (the 2 x 2 boxes: Slack refuses them inside the red-sidebar attachment, so it needs -bar), charts, tiles, adaptive, chips, markdown (used by the full look). The Error log button is off; +error_log_button shows it."
+    "hint": "POST, optional. Blank = headers, bar (the red sidebar), cards, panels, datatables, tables, rich, feedback, dividers (a line between the sections of the short look), flow (source > Workato > target with a cross on the failed system), headline (the layout of the headline and of the retry / time / environment line), status_last (the status with Take it after What to do next and the buttons), records_after_error (the failed-records table right under the Error section instead of at the bottom), meta_context (the retry / time / environment line under the headline as small grey text instead of a section). Off by default: headline_line (the one-sentence headline as a small grey line under the title, which the Error block and What happened already say), footer (a last line pointing to the email, with the error's reference), card_icons (the icons on What happened and Impact), flow_icons (the compass and the icons on the line under the systems in Where it broke; the tick and cross on the systems stay either way), clock_icon (the alarm clock before the time), professional (summary first, the status right under the title, no decorative emojis, the time in each reader's own time zone). Names listed = exactly those. 'all' = every one. '+charts' adds one, '-dividers' takes one away, 'none' = just sections. Off by default: grid (the 2 x 2 boxes: Slack refuses them inside the red-sidebar attachment, so it needs -bar), charts, tiles, adaptive, chips, markdown (used by the full look). The Error log button is off; +error_log_button shows it."
   },
   {
     "control_type": "text",
@@ -492,6 +492,46 @@
       "optional": true,
       "toggle_hint": "Use custom value"
     }
+  },
+  {
+    "control_type": "text",
+    "label": "Title shows the status",
+    "name": "title_status",
+    "type": "string",
+    "optional": true,
+    "hint": "CLICK. yes or no. Blank = yes. Mark resolved, and a reprocess that Check status finds completed, turn the alert's title into a green check with 'Resolved' (and back into the siren if the same job fails again). no = the title is never changed. Marking the alert from Check status needs the Slack app's channels:history / groups:history scope."
+  },
+  {
+    "control_type": "text",
+    "label": "One post per failing job",
+    "name": "merge_repeats",
+    "type": "string",
+    "optional": true,
+    "hint": "POST. yes or no. Blank = yes. When the same job fails again (a reprocess, an automatic retry) its first Slack post is updated (the siren is back, the count of retries goes up, the buttons are restored) instead of a second post being made. Needs the Slack app's channels:history / groups:history scope; without it a new post is made and the warnings say why. no = a post for every failure, as before."
+  },
+  {
+    "control_type": "text",
+    "label": "Check the job for (seconds)",
+    "name": "check_wait",
+    "type": "string",
+    "optional": true,
+    "hint": "CLICK. Seconds the step keeps checking a reprocessed job itself, every 5 seconds, showing the hourglass on the 'Checking' button; done in time = Completed (the alert turns Resolved) or Failed again, not done = the button says 'Click to check status' and the next click runs the same cycle. Blank = 70. 0 = one check per click, as before. A Python step is cut at 90 seconds, so use 80 or less; the step raises its own time budget for the check."
+  },
+  {
+    "control_type": "text",
+    "label": "Resolve when the job finishes",
+    "name": "resolve_on_complete",
+    "type": "string",
+    "optional": true,
+    "hint": "CLICK. yes or no. Blank = no: a reprocessed job that finishes does NOT resolve the alert (the recipes catch their errors, so Workato calls a failed job a success and the error recipe's row can arrive late); the reply says 'The job finished · no new error reported yet', and a failure updates the same post. yes = the old way: a finished job with no new error marks the alert Resolved."
+  },
+  {
+    "control_type": "text",
+    "label": "Failed-again notice (channel / thread / none)",
+    "name": "repeat_notice",
+    "type": "string",
+    "optional": true,
+    "hint": "POST. Blank = channel. When the same job fails again its first post is edited, but Slack does not notify anyone about an edit, so a short 'failed again' reply with the error is also posted in the alert's thread. channel = that reply is also shown in the channel (this is what notifies); thread = only in the thread; none = nothing extra, just the edit. The wait loop's own failed-again reply after a Reprocess follows the same setting."
   },
   {
     "control_type": "password",

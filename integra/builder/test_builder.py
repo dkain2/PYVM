@@ -1709,6 +1709,1588 @@ out = builder.expanded(mixed)
 check("expanded: sections get expand, others and explicit settings stay",
       out[0].get("expand") is True and "expand" not in out[1] and out[2]["expand"] is False and "expand" not in mixed[0])
 
+# ---------------------------------------------------------------------------
+# Smart retries: a failure that asking again cannot fix stops early
+# ---------------------------------------------------------------------------
+REAL_TOOLS = ("I could not build the skill because the required recipe-builder edit tools are not "
+              "available in this runtime: `recipe_builder_add_step`, `recipe_builder_set_input_field`")
+REAL_TOOLS_2 = ("Step 1 could not be completed: the available builder tools in this runtime do not "
+                "include the required recipe editing calls")
+REAL_NAME = "Create genie failed at step 1: Name has already been taken."
+REAL_PARAM = "Invalid parameter 'includes' value [\"folder_id\"]: Must be an array of [\"tags\"]."
+kinds = lambda e, m="smart": builder.classify_failure(e, m)[0]
+for transient in ("Recipe builder returned HTTP 503 Service Unavailable",
+                  "Could not edit recipe 84197661: the Salesforce connection is not available right now",
+                  "The recipe was saved but the connection field is missing",
+                  "Workato returned HTTP 503", "timed out while editing the recipe"):
+    check("classify: an ordinary outage is not 'no tools' and keeps every retry: " + transient[:48],
+          builder.classify_failure(transient, "smart") == ("", builder.INTEGRA_MAX_RETRIES, ""), builder.classify_failure(transient, "smart"))
+check("classify: both real 'no builder tools' messages", kinds(REAL_TOOLS) == kinds(REAL_TOOLS_2) == "tools_missing")
+check("classify: name taken and bad parameter", kinds(REAL_NAME) == "name_taken" and kinds(REAL_PARAM) == "bad_parameter")
+check("classify: passing problems keep every retry",
+      builder.classify_failure("Workato returned HTTP 503", "smart") == ("", builder.INTEGRA_MAX_RETRIES, "")
+      and builder.classify_failure("", "smart") == ("", builder.INTEGRA_MAX_RETRIES, "")
+      and builder.classify_failure(None, "smart")[1] == builder.INTEGRA_MAX_RETRIES)
+check("classify: retries allowed", builder.classify_failure(REAL_TOOLS, "smart")[1] == 0
+      and builder.classify_failure(REAL_NAME, "smart")[1] == 1 and builder.classify_failure(REAL_PARAM, "smart")[1] == 1)
+check("integra_retry: nothing changes unless it is set (blank = old, ten retries for everything)",
+      all(builder.classify_failure(e) == ("", builder.INTEGRA_MAX_RETRIES, "")
+          for e in (REAL_TOOLS, REAL_NAME, REAL_PARAM)))
+check("integra_retry=old: everything gets ten retries, no hint",
+      all(builder.classify_failure(e, "old") == ("", builder.INTEGRA_MAX_RETRIES, "")
+          for e in (REAL_TOOLS, REAL_NAME, REAL_PARAM)))
+check("integra_retry: blank and junk mean old, smart must be asked for",
+      builder.retry_mode("") == builder.retry_mode("x") == "old" and builder.retry_mode(" SMART ") == "smart")
+check("failure_text: old wording kept when retries were made, plain when none",
+      builder.failure_text("boom", 10) == "After 10 automatic retries. Last error: boom"
+      and builder.failure_text("boom", 1).startswith("After 1 automatic retry.")
+      and builder.failure_text("boom", 0, "Do x.") == "Last error: boom Do x.")
+
+
+class RetryStub(Stub):
+    """handle_integra_result for a build_skill job; records what the console would do."""
+    def __init__(self, state, inputs):
+        Stub.__init__(self, dict(ROW, status=builder.STATUS_BUILDING, forge_state=json.dumps(state)),
+                      {"key": "draft:1.2", "message_ts": "9.9", "channel": "C1", "thread_ts": "1.2"})
+        self.input, self.result, self.parts, self.slack = inputs, {}, {}, FakeSlack()
+        self.retried, self.stopped = [], []
+    def part(self, name): return self.parts.get(name, {})
+    def save_part(self, name, meta, fields): self.parts[name] = fields
+    def retry_integra(self, row, state, error): self.retried.append(error); return "build"
+    def integra_failed(self, row, state, error): self.stopped.append(error); return "build"
+    def next_integra_job(self, row, state, card_ts): pass
+
+
+skill_state = {"job": builder.JOB_SKILL, "next": 0, "plan": [{"name": "Get quote"}, {"name": "Get invoice"}]}
+failed_in = lambda err, **extra: dict({"forge_status": "failed", "forge_error": err}, **extra)
+stub = RetryStub(skill_state, failed_in(REAL_TOOLS, integra_retry="smart"))
+builder.handle_integra_result(stub)
+check("no tools: no retry, the whole build stops with the next step",
+      not stub.retried and len(stub.stopped) == 1 and "Try again" in stub.stopped[0]
+      and "Last error:" in stub.stopped[0] and "After 0" not in stub.stopped[0], stub.stopped)
+stub = RetryStub(skill_state, failed_in(REAL_TOOLS))
+builder.handle_integra_result(stub)
+check("integra_retry blank: no tools is retried like before", len(stub.retried) == 1 and not stub.stopped)
+stub = RetryStub(skill_state, failed_in("Workato returned HTTP 503", integra_retry="smart"))
+builder.handle_integra_result(stub)
+check("passing error: retried, build goes on", len(stub.retried) == 1 and not stub.stopped)
+stub = RetryStub(dict(skill_state, retry_count=1), failed_in(REAL_NAME, integra_retry="smart"))
+builder.handle_integra_result(stub)
+check("name taken: one retry is used up, so the skill is marked failed, not retried",
+      not stub.retried and not stub.stopped and stub.saved["forge_state"]["plan"][0]["state"] == "failed"
+      and stub.saved["forge_state"]["plan"][0]["reason"].startswith("After 1 automatic retry: "),
+      stub.saved.get("forge_state"))
+stub = RetryStub(dict(skill_state, retry_count=10), failed_in("Workato returned HTTP 503", integra_retry="smart"))
+builder.handle_integra_result(stub)
+check("after ten retries the old wording is unchanged",
+      stub.saved["forge_state"]["plan"][0]["reason"].startswith("After 10 automatic retries: "))
+
+
+class RealRetry(object):
+    """The real retry_integra / integra_failed, with the Slack and table parts stubbed."""
+    retry_integra = builder.Context.retry_integra
+    integra_failed = builder.Context.integra_failed
+    def __init__(self, state, inputs):
+        self.input, self.result = inputs, {}
+        self.click = {"channel": "C1", "message_ts": "9.9", "thread_ts": "1.2"}
+        self.key, self.saved, self.failed_blocks, self.next_jobs = "draft:1.2", [], [], 0
+        self.slack = type("S", (), {"update": lambda *a, **k: True, "post": lambda *a, **k: "1"})()
+    def save(self, row, fields): self.saved.append(fields)
+    def next_integra_job(self, row, state, ts): self.next_jobs += 1
+    def notify_creator(self, row, text): pass
+
+
+rr = RealRetry({}, {"integra_retry": "smart"})
+builder.Context.retry_integra(rr, dict(ROW), {"job": builder.JOB_GENIE}, REAL_NAME)
+check("real retry_integra: name taken gets exactly one more try", rr.next_jobs == 1 and not rr.failed_blocks
+      and rr.saved[-1]["forge_state"]["retry_count"] == 1)
+builder.Context.retry_integra(rr, dict(ROW), {"job": builder.JOB_GENIE, "retry_count": 1}, REAL_NAME)
+check("real retry_integra: then it stops and says what to do",
+      rr.result["call_forge"] is False and "already exists" in rr.result["field_error"]
+      and rr.saved[-1]["status"] == builder.STATUS_BUILD_FAILED, rr.result)
+rr = RealRetry({}, {})
+builder.Context.retry_integra(rr, dict(ROW), {"job": builder.JOB_GENIE, "retry_count": 1}, REAL_NAME)
+check("real retry_integra: blank (old) keeps retrying", rr.next_jobs == 1 and "call_forge" not in rr.result)
+
+# ---------------------------------------------------------------------------
+# Creating the genie in Python
+# ---------------------------------------------------------------------------
+check("genie_creator: blank and junk mean integra (the old hand-off), python must be asked for",
+      builder.genie_creator_mode("") == builder.genie_creator_mode("x") == "integra"
+      and builder.genie_creator_mode(" PYTHON ") == "python")
+check("skill_builder: blank and junk mean integra, python must be asked for",
+      builder.skill_builder_mode("") == builder.skill_builder_mode("x") == "integra"
+      and builder.skill_builder_mode(" Python ") == "python")
+check("short name: unchanged under 36, cut at a word over it",
+      builder.genie_short_name("snap support") == "snap support"
+      and len(builder.genie_short_name("Salesforce NetSuite alignment support genie for finance")) <= 35
+      and not builder.genie_short_name("Salesforce NetSuite alignment support genie for finance").endswith(" "))
+GROW = dict(ROW, genie_name="snap support", genie_purpose="Help support find why a record did not sync.",
+            workato_projects=json.dumps([{"id": 1, "name": "Salesforce - NetSuite Alignment Project"}]),
+            setup_thread_ts="1.2", channel="C1", id="")
+ATT = [{"handle": "skl-A", "name": "Get quote from Salesforce", "description": "Fetch a quote by number."}]
+SHARED = [{"handle": "skl-S", "name": builder.ANALYST_SKILL_NAME}]
+KB = {"id": "7", "name": "Runbook", "about": "sync rules", "use_when": "a sync fails"}
+text = builder.genie_instructions(GROW, "draft:1.2", ATT, "- Quotes sync to Sales Orders.", SHARED, KB)
+heads = ["# What's my job?", "# Who will need my help?", "# How do I get things done?", "# What should I avoid?",
+         "# What results do you want me to track?", "# How should I talk to people?", "# Any extra tips?"]
+pos = [text.find(h) for h in heads]
+check("instructions: the seven sections in order", all(p >= 0 for p in pos) and pos == sorted(pos), pos)
+check("instructions: skills, knowledge, purpose, persona",
+      "Get quote from Salesforce" in text and "Fetch a quote by number." in text and builder.ANALYST_SKILL_NAME in text
+      and "Quotes sync to Sales Orders." in text and "did not sync" in text and "support engineer" in text.lower())
+check("instructions: knowledge base block after the sections, marker last",
+      text.find("genie-console:knowledge-base") > pos[-1] and text.rstrip().endswith("<!-- genie-console:build draft:1.2 -->"))
+check("instructions: same input, same text; no knowledge base, no block",
+      text == builder.genie_instructions(GROW, "draft:1.2", ATT, "- Quotes sync to Sales Orders.", SHARED, KB)
+      and "knowledge-base" not in builder.genie_instructions(GROW, "draft:1.2", ATT, "", SHARED, None))
+check("instructions: no skills says so, still all sections",
+      "no lookup skills" in builder.genie_instructions(GROW, "draft:1.2", (), "", (), None)
+      and all(h in builder.genie_instructions(GROW, "draft:1.2", (), "", (), None) for h in heads))
+
+
+class FakeWorkato(object):
+    """A stand-in for the genie endpoints of the Workato API: 50 genies a page like the real list, a name
+    that must be unique, and it remembers every payload it was sent."""
+    def __init__(self, genies=(), fail=None, lie_name=False, hide_instructions=False, unlisted=()):
+        self.genies = [dict(g) for g in genies]
+        self.calls, self.fail, self.skills, self.payloads, self.lie_name = [], fail or {}, {}, [], lie_name
+        self.hide, self.unlisted = hide_instructions, set(unlisted)       # the list can omit instructions, or a genie
+    def __call__(self, url, headers, payload=None, method="GET"):
+        path = url.split("/api", 1)[1].split("?")[0]
+        query = dict(q.split("=") for q in url.split("?", 1)[1].split("&")) if "?" in url else {}
+        self.calls.append((method, path + ("?page=" + query["page"] if "page" in query else "")))
+        if payload is not None:
+            self.payloads.append((method, path, payload))
+        for needle, error in self.fail.items():
+            if needle == "{} {}".format(method, path.rsplit("/", 1)[-1]) or needle == "{} {}".format(method, path):
+                return None, error
+        if path == "/agentic/genies" and method == "GET":
+            page, per = int(query.get("page", 1)), int(query.get("per_page", 50))
+            shown = [{k: v for k, v in g.items() if not (self.hide and k == "instructions")}
+                     for g in self.genies if g["id"] not in self.unlisted]
+            return {"data": shown[(page - 1) * per:page * per], "total": len(shown), "page": page, "per_page": per}, None
+        if path == "/agentic/genies" and method == "POST":
+            if any(g["name"].lower() == payload["name"].lower() for g in self.genies):
+                return None, "HTTP 422 POST www.workato.com: Name has already been taken"
+            genie = dict(payload, id="gin-NEW", state="inactive", skills_count=0)
+            self.genies.append(genie)
+            return {"data": {"id": "gin-NEW"}}, None
+        gid = path.split("/")[3]
+        genie = next((g for g in self.genies if g["id"] == gid), None)
+        if path.endswith("/assign_skills"):
+            self.skills.setdefault(gid, set()).update(payload["skill_ids"])
+            genie["skills_count"] = len(self.skills[gid])
+            return {"data": None}, None
+        if method == "PUT":
+            genie.update(payload)
+            return {"data": None}, None
+        shown = dict(genie)
+        if self.lie_name:
+            shown["name"] = "something else"
+        return {"data": shown}, None
+
+
+def make(genies=(), fail=None, state=None, add_to=False, row=None, attach=None, shared=None, lie_name=False, **fake):
+    api = FakeWorkato(genies, fail, lie_name, **fake)
+    with patch.object(builder, "_request", api):
+        out = builder.create_genie_python("tok", row or GROW, "draft:1.2", state or {"folder_id": "36484741"},
+                                          ATT if attach is None else attach, "- note",
+                                          SHARED if shared is None else shared, add_to=add_to)
+    return out, api
+
+
+out, api = make()
+post = [p for m, path, p in api.payloads if m == "POST"][0]
+check("create: new genie, skills attached, read back",
+      out["genie_id"] == "gin-NEW" and not out["error"] and ("POST", "/agentic/genies") in api.calls
+      and api.skills["gin-NEW"] == {"skl-A", "skl-S"} and "2 skills" in out["summary"], out)
+check("create: the payload has the name, the folder as a number, one-line description and marked instructions",
+      post["name"] == "snap support" and post["folder_id"] == 36484741 and "\n" not in post["description"]
+      and post["instructions"].rstrip().endswith("<!-- genie-console:build draft:1.2 -->"), post)
+marked = {"id": "gin-OLD", "name": "snap support", "folder_id": 36484741, "instructions": "x\n<!-- genie-console:build draft:1.2 -->",
+          "skills_count": 0}
+out, api = make([marked])
+check("retry: the genie with our marker is updated, never created twice",
+      out["genie_id"] == "gin-OLD" and not out["error"] and ("POST", "/agentic/genies") not in api.calls
+      and ("PUT", "/agentic/genies/gin-OLD") in api.calls, (out, api.calls))
+out, api = make([dict(marked, folder_id=999)])
+check("our marker wins wherever the genie is (it was moved or made elsewhere)",
+      out["genie_id"] == "gin-OLD" and not out["error"] and ("POST", "/agentic/genies") not in api.calls)
+stranger = {"id": "gin-SAME", "name": "Snap Support", "folder_id": 36484741, "instructions": "someone else's", "skills_count": 3}
+out, api = make([stranger])
+check("same name, no marker, same folder: it is NOT ours, so it is never overwritten; a clear error names it",
+      not out["genie_id"] and "gin-SAME" in out["error"] and "did not make it" in out["error"]
+      and not [c for c in api.calls if c[0] in ("POST", "PUT")] and api.genies[0]["instructions"] == "someone else's", out)
+out, api = make([dict(stranger, id="gin-FAR", folder_id=999)])
+check("same name in another folder: the same, nothing created",
+      "gin-FAR" in out["error"] and ("POST", "/agentic/genies") not in api.calls, out)
+out, api = make([{"id": "gin-KEPT", "name": "other", "folder_id": 1, "instructions": "", "skills_count": 0}],
+                state={"folder_id": "36484741", "resume_genie_id": "gin-KEPT"})
+check("resume_genie_id from an earlier try wins", out["genie_id"] == "gin-KEPT" and not out["error"])
+many = [{"id": "gin-{}".format(i), "name": "genie {}".format(i), "folder_id": 1, "instructions": "", "skills_count": 0}
+        for i in range(120)] + [marked]
+out, api = make(many)
+check("the genie list is read page by page: our genie on page 3 of 3 is found, not created again",
+      out["genie_id"] == "gin-OLD" and ("POST", "/agentic/genies") not in api.calls
+      and [c for c in api.calls if c[1].startswith("/agentic/genies?page")] == [
+          ("GET", "/agentic/genies?page=1"), ("GET", "/agentic/genies?page=2"), ("GET", "/agentic/genies?page=3")], api.calls)
+out, api = make(fail={"POST assign_skills": "HTTP 500 boom"})
+check("skills that cannot be attached: error, but the genie ID is still reported",
+      out["genie_id"] == "gin-NEW" and "could not be attached" in out["error"], out)
+out, api = make(fail={"POST genies": "HTTP 500 boom"})
+check("create failure: error, no genie ID", not out["genie_id"] and "Could not create" in out["error"])
+out, api = make(fail={"GET genies": "HTTP 500 boom"})
+check("list failure: error, nothing created", "Could not list genies" in out["error"] and ("POST", "/agentic/genies") not in api.calls)
+out, api = make(lie_name=True)
+check("a genie that does not read back as sent is an error, not a success",
+      "do not read back" in out["error"] and out["genie_id"] == "gin-NEW", out)
+out, api = make([marked], hide_instructions=True)
+check("a list that shows genies without instructions: our genie is still recognised by reading it, and updated, not 'a stranger'",
+      out["genie_id"] == "gin-OLD" and not out["error"] and ("POST", "/agentic/genies") not in api.calls, (out, api.calls))
+out, api = make([stranger], hide_instructions=True)
+check("...and a genie that only shares the name is still left alone", "did not make it" in out["error"] and not [c for c in api.calls if c[0] == "PUT"])
+out, api = make([marked], unlisted=["gin-OLD"], state={"folder_id": "36484741", "resume_genie_id": "gin-OLD"})
+check("the genie kept from an earlier try is fetched by its id even when the list does not show it",
+      out["genie_id"] == "gin-OLD" and not out["error"] and ("POST", "/agentic/genies") not in api.calls, (out, api.calls))
+for bad_folder in ("abc", None, ""):
+    out, api = make(state={"folder_id": bad_folder})
+    check("no valid folder ({!r}): a clear error, nothing created, no crash".format(bad_folder),
+          "no valid folder" in out["error"] and ("POST", "/agentic/genies") not in api.calls, out)
+long_name = dict(GROW, genie_name="Salesforce NetSuite alignment support genie for finance")
+out, api = make(row=long_name)
+check("long name is shortened before it is sent", len(api.genies[0]["name"]) <= 35 and not out["error"])
+live = {"id": "gin-LIVE", "name": "snap support", "folder_id": 1, "instructions": "keep me", "skills_count": 1}
+out, api = make([live], add_to=True, row=dict(GROW, id="gin-LIVE"))
+check("add skills: only attaches, instructions untouched, nothing listed or created",
+      out["genie_id"] == "gin-LIVE" and not out["error"] and api.genies[0]["instructions"] == "keep me"
+      and [c for c in api.calls if c[0] in ("POST", "PUT") and not c[1].endswith("assign_skills")] == []
+      and ("GET", "/agentic/genies") not in api.calls, (out, api.calls))
+out, api = make(attach=[], shared=[])
+check("a genie with no skills at all is still made (nothing to attach, nothing asked of the API)",
+      out["genie_id"] == "gin-NEW" and not out["error"] and not [c for c in api.calls if c[1].endswith("assign_skills")])
+
+
+def build_through_main(creator, genies=(), fail=None, answer=None):
+    """One round of the console's loop on a build whose skills are done: forge_next, then (with whatever
+    Integra answered, nothing by default) forge_result. Workato and Slack are faked."""
+    key = "draft:1.2"
+    state = {"job": builder.JOB_GENIE, "plan": [{"name": "Get quote from Salesforce", "state": "built",
+                                                 "handle": "skl-A", "recipe_id": 5, "save_status": "PLATFORM"}],
+             "folder_id": "36484741", "card_ts": "1.9", "card_channel": "C1", "card_thread_ts": "1.2"}
+    rows = {key: dict(GROW, status=builder.STATUS_BUILDING, forge_state=json.dumps(state))}
+    api, slack = FakeWorkato(genies, fail), []
+    def request(url, headers, payload=None, method="GET"):
+        if "slack.com" in url:
+            slack.append(url.rsplit("/", 1)[-1])
+            return {"ok": True, "ts": "1.99"}, None
+        return api(url, headers, payload, method)
+    def find(table, record_key):
+        row = rows.get(record_key)
+        return (dict(row) if row else None), None
+    def save(table, row, fields):
+        rows[fields["record_key"]] = json.loads(json.dumps(fields))
+        return True
+    common = {"action_value": key, "user_id": "U1", "channel": "C1", "thread_ts": "1.2", "message_ts": "1.6",
+              "workato_api_token": "tok", "analyst_skill_handle": "skl-S", "genie_creator": creator,
+              "integra_retry": "smart"}
+    with patch.object(builder.Table, "find", find), patch.object(builder.Table, "save", save), \
+            patch.object(builder, "_request", request):
+        first = builder.main(dict(common, action=builder.ACTION_INTEGRA_NEXT))
+        mid = json.loads(json.dumps(rows[key]))
+        second = builder.main(dict(common, action=builder.ACTION_INTEGRA_RESULT, **(answer or {})))
+    return first, second, mid, rows[key], api, slack
+
+
+first, out, mid, row, api, slack = build_through_main("python")
+check("python genie, forge_next: made here, Integra gets an empty task, the outcome is kept for forge_result",
+      first["call_forge"] is True and first["forge_task_instructions"] == "" and "py_pending" in builder.integra_state(mid)
+      and api.skills["gin-NEW"] == {"skl-A", "skl-S"} and mid["status"] == builder.STATUS_BUILDING, (first, mid.get("status")))
+check("python genie, forge_result: recorded, confirm card posted, loop ends, Integra's (empty) answer not needed",
+      out["call_forge"] is False and row["id"] == "gin-NEW" and row["status"] == builder.STATUS_BUILT
+      and "py_pending" not in builder.integra_state(row) and "chat.postMessage" in slack, (out, row.get("status")))
+first, out, mid, row, api, slack = build_through_main("python", answer={"forge_status": "failed", "forge_error": "Integra timed out"})
+check("python genie: whatever Integra says in forge_result is ignored",
+      row["status"] == builder.STATUS_BUILT and row["id"] == "gin-NEW")
+first, out, mid, row, api, slack = build_through_main("python", genies=[{"id": "gin-SAME", "name": "snap support",
+                                                                          "folder_id": 36484741, "instructions": "not ours", "skills_count": 0}])
+pend = builder.integra_state(mid)["py_pending"]["fields"]
+check("python genie: a genie that only has the same name is left alone and the build says so, once, plainly",
+      pend["forge_status"] == "failed" and "did not make it" in pend["forge_error"] and "gin-SAME" in pend["forge_error"]
+      and ("POST", "/agentic/genies") not in api.calls and not [c for c in api.calls if c[0] == "PUT"]
+      and api.genies[0]["instructions"] == "not ours" and "resume_genie_id" not in builder.integra_state(mid))
+first, out, mid, row, api, slack = build_through_main("")
+check("blank genie_creator = the old hand-off: Integra gets the task, nothing is made, nothing is kept",
+      first["call_forge"] is True and "<forge_job>" in first["forge_task_instructions"] and not api.calls
+      and "py_pending" not in builder.integra_state(mid))
+first, out, mid, row, api, slack = build_through_main("python", fail={"POST assign_skills": "HTTP 500 boom"})
+state_after = builder.integra_state(row)
+check("python genie failure: retried like any Integra failure, keeps the genie to update next time, no stale outcome",
+      row["status"] == builder.STATUS_BUILDING and state_after.get("resume_genie_id") == "gin-NEW"
+      and state_after.get("retry_count") == 1 and "py_pending" not in state_after and out["call_forge"] is True,
+      (row["status"], state_after))
+
+# ---------------------------------------------------------------------------
+# Building a skill in Python through the MCP (generic: any connector the MCP knows)
+# ---------------------------------------------------------------------------
+SAMPLES = json.load(open(os.path.join(HERE, "testdata", "mcp_samples.json")))
+check("fixture holds no real names or logins", "@" not in json.dumps(SAMPLES) and "coursera" not in json.dumps(SAMPLES).lower())
+ops = builder.parse_operations(SAMPLES["ops_salesforce"])
+check("parse_operations: real listing, actions and triggers apart",
+      ("search_sobjects", "Search records") in ops["actions"] and len(ops["actions"]) == 21
+      and any(n == "change_data_capture" for n, _ in ops["triggers"]), (len(ops["actions"]), len(ops["triggers"])))
+check("parse_pills: real listing, paths, labels, types and the page",
+      builder.parse_pills(SAMPLES["pills_salesforce"])[0][0] == ("search_sobjects_2['Account'][0]['Name']", "Account Name", "string")
+      and builder.parse_pills(SAMPLES["pills_salesforce"])[1] == (1, 2))
+dt_pills = builder.parse_pills(SAMPLES["pills_datatable"])[0]
+check("match_pill: a data table keys columns by id, the label is the column name",
+      builder.match_pill("Key", dt_pills) == ("get_records_2['records'][0]['183e3608_84f5_4d84_a467_422d4addb3d0']", "string"))
+check("match_pill: nothing matches = no pill", builder.match_pill("Nope", dt_pills) == (None, ""))
+check("find_record_id: a data table's own id is the 'Record ID' column, not the first column",
+      builder.find_record_id(dt_pills) == "get_records_2['records'][0]['11fbe9a6_a16d_4d7e_86ea_afe42ec03005']")
+check("find_record_id: Id wins over ParentId and AccountId; the plan can name another; none = None",
+      builder.find_record_id([("s_3['Account'][0]['ParentId']", "Parent", "string"), ("s_3['Account'][0]['Id']", "Id", "string")])
+      == "s_3['Account'][0]['Id']"
+      and builder.find_record_id([("s_3['Account'][0]['Number']", "Number", "string")], "Number") == "s_3['Account'][0]['Number']"
+      and builder.find_record_id([("s_3['Account'][0]['Name']", "Name", "string"), ("s_3['Account'].size", "List size", "integer")]) is None)
+check("parse_schema: real YAML, top-level fields with label and control",
+      builder.parse_schema(SAMPLES["schema_salesforce_base"])["sobject_name"] == {"label": "Search for", "control": "select", "type": "string"})
+check("inconsistencies: step, kind, path from the real text",
+      builder.inconsistencies(SAMPLES["add_step_missing_required"]) == [
+          (2, "MissingRequiredField", "Missed required field at path sobject_name", "sobject_name")])
+check("inconsistencies: none in a clean answer", builder.inconsistencies("Field set\n\nStep:\n") == [])
+F = lambda *names: {n: {"label": "", "control": ""} for n in names}
+check("match_field: exact name, label, and an id input only for its own record",
+      builder.match_field("name", F("Name")) == "Name"
+      and builder.match_field("customer", {"Account": {"label": "Customer", "control": ""}}) == "Account"
+      and builder.match_field("id", F("Id"), "Contact") == "Id"
+      and builder.match_field("account_id", F("Id"), "Account") == "Id"
+      and builder.match_field("account_id", F("Id"), "Contact") == ""        # not the Contact's own id
+      and builder.match_field("quote_id", F("Id"), "SBQQ__Quote__c") == "Id"
+      and builder.match_field("zzz", F("Name")) == "")
+check("choose_operation: the plan's action wins",
+      builder.choose_operation(ops["actions"], {"action": "search_sobjects"}) == "search_sobjects")
+try:
+    builder.choose_operation(ops["actions"], {"inputs": [{"name": "name"}]})
+    tie = False
+except builder.SkillUnsupported as exc:
+    tie = "equally well" in str(exc)
+try:
+    builder.choose_operation([("create_record", "Create record"), ("delete_record", "Delete record")], {})
+    none_found = False
+except builder.SkillUnsupported as exc:
+    none_found = "no read-only" in str(exc)
+try:
+    builder.choose_operation(ops["actions"], {"action": "nope"})
+    missing = False
+except builder.SkillUnsupported:
+    missing = True
+check("choose_operation: tie, no read-only action, unknown action are all SkillUnsupported", tie and none_found and missing)
+check("choose_operation: picks the one read-only get for an id-only skill",
+      builder.choose_operation([("get_record", "Get record details by ID"), ("create_record", "Create record"),
+                                ("update_record", "Update record")], {"inputs": [{"name": "record_id"}]}) == "get_record")
+
+names = {"key", "account_id"}
+check("payload_value: input reference, fixed text, numbers, booleans, nested list of objects",
+      builder.payload_value("{input:key}", names) == ("start_workflow_1['parameters']['key']", "datapill")
+      and builder.payload_value("Account", names) == ("Account", "plaintext")
+      and builder.payload_value(5, names) == (5, "integer") and builder.payload_value(True, names) == (True, "boolean")
+      and builder.payload_value([{"field_id": "x", "value": "{input:key}"}], names) == (
+          [{"field_id": "x", "value": "start_workflow_1['parameters']['key']"}], [{"field_id": "plaintext", "value": "datapill"}]))
+
+
+def refused(value):
+    try:
+        builder.payload_value(value, names)
+        return ""
+    except builder.SkillUnsupported as exc:
+        return str(exc)
+
+
+check("payload_value: an input the skill lacks, an input inside a longer text, a list mixing fixed and input are refused",
+      "does not have" in refused("{input:nope}") and "longer text" in refused("prefix {input:key}")
+      and "mixes" in refused([{"value": "fixed"}, {"value": "{input:key}"}]) and "empty list" in refused([]))
+check("payload_value: a list of items that all have the same shape is fine",
+      builder.payload_value([{"v": "{input:key}"}, {"v": "{input:account_id}"}], names)[1] == [{"v": "datapill"}])
+
+
+class FakeMcp(object):
+    """Replies in the formats the real MCP uses (testdata/mcp_samples.json) and enforces what the real one
+    enforces: steps are numbered in order, a branch needs an `if` parent, datapills are listed only for a step
+    that exists, and a new step's fields must be read before they can be set."""
+    FIELDS = ("Name", "ParentId", "Type", "Industry", "Id", "Password__c", "API_Key__c")
+
+    def __init__(self, actions=None, connections=None, show_problem="", push=None, refuse=None, required=(),
+                 fields=None, pills_per_page=3, no_pills=False):
+        self.calls, self.count, self.steps, self.read, self.object = [], 0, {1: {"type": "trigger"}}, set(), None
+        self.actions, self.show_problem, self.required, self.refuse = actions, show_problem, required, refuse or {}
+        self.connections = [{"application": "salesforce", "id": 11, "status": "active"}] if connections is None else connections
+        self.push, self.fields, self.per_page, self.no_pills = push or SAMPLES["push"], fields or self.FIELDS, pills_per_page, no_pills
+        self.set_fields = []
+
+    def names(self, tool):
+        return [a for t, a in self.calls if t == tool]
+
+    def lookup_step(self):
+        return next(n for n, s in self.steps.items() if s.get("connector") not in (None, "workato_skill"))
+
+    def call(self, tool, **args):
+        self.calls.append((tool, args)); self.count += 1
+        if tool == "recipe_builder_list_connector_operations":
+            return "No triggers or actions found." if args.get("page", 1) > 1 else (SAMPLES["ops_salesforce"] if self.actions is None else self.actions)
+        if tool == "recipe_builder_init_skill":
+            return SAMPLES["init_skill"]
+        if tool == "recipe_builder_list_connections":
+            return "Found {} connections\n\n```json\n{}\n```".format(len(self.connections), json.dumps(self.connections))
+        if tool == "recipe_builder_add_step":
+            n, parent = args["position"], args["parent"]
+            if n != len(self.steps) + 1:
+                raise builder.SkillFailed("add_step: position {} but the next step is {}".format(n, len(self.steps) + 1))
+            if parent not in self.steps or (args["type"] in ("else", "elsif") and self.steps[parent]["type"] != "if"):
+                raise builder.SkillFailed("add_step: parent {} cannot hold a {}".format(parent, args["type"]))
+            self.steps[n] = {"type": args["type"], "parent": parent, "connector": args.get("connector"), "action": args.get("action")}
+            return "Step added at position {}".format(n)
+        if tool == "recipe_builder_get_input_schema":
+            self.read.add(args["step"])
+            if args["step"] not in self.steps or self.steps[args["step"]].get("connector") == "workato_skill":
+                return "```yaml\nresult:\n  optional: true\n  label: Response\n  type: object\n  control_type: text\n```\n(page 1/1, 1 total)"
+            names_ = ["sobject_name", "limit"] + (list(self.fields) if self.object else [])
+            return "Schema\n\n```yaml\n" + "".join("{}:\n  optional: true\n  label: {}\n  type: string\n  control_type: {}\n".format(
+                f, f, "select" if f == "sobject_name" else "text") for f in names_) + "```\n(page 1/1, {} total)".format(len(names_))
+        if tool == "recipe_builder_set_input_field":
+            step = args["step"]
+            if self.steps.get(step, {}).get("connector") == "workato_skill" and step not in self.read:
+                raise builder.SkillFailed("set_input_field: Input field 'result' not available in the current input schema for step {}".format(step))
+            for f in args["fields"]:
+                self.set_fields.append((step, f["path"], f["value"], f["mode"]))
+                if f["path"] in self.refuse:
+                    return "Field set\n\n**Inconsistencies detected:**\n- [Step {}] [input_field:Bad] {}".format(step, self.refuse[f["path"]])
+                if f["path"] == "sobject_name":
+                    self.object = f["value"]
+            return "Field set on step"
+        if tool == "recipe_builder_get_picklist":
+            return "Found 2 options\n\n- id: Account\n  label: Accounts\n- id: Contact\n  label: Contacts\n"
+        if tool == "recipe_builder_set_condition":
+            if self.steps.get(args["step"], {}).get("type") != "if":
+                raise builder.SkillFailed("set_condition: step {} is not an if".format(args["step"]))
+            return "ok"
+        if tool == "recipe_builder_show":
+            given = {path for step, path, v, m in self.set_fields if step == self.lookup_step()}
+            missing = "".join("\n**Inconsistencies detected:**\n- [Step {}] [block:MissingRequiredField] Missed required "
+                              "field at path {}".format(self.lookup_step(), p) for p in self.required if p not in given)
+            return "Recipe\n" + missing + (("\n**Inconsistencies detected:**\n- [Step 4] [x:Broken] " + self.show_problem) if self.show_problem else "")
+        if tool == "recipe_builder_get_datapills":
+            if args["for_step"] not in self.steps or any(s not in self.steps for s in args.get("source_steps") or []):
+                raise builder.SkillFailed("get_datapills: Step {} not found".format(args["for_step"]))
+            var = "search_sobjects_{}".format(self.lookup_step())
+            lines = [] if self.no_pills else ["- {0}['Account'][0]['{1}'] — {1} (type: \"string\")".format(var, f) for f in self.fields]
+            pages = max(1, -(-len(lines) // self.per_page))
+            page = args.get("page", 1)
+            chunk = lines[(page - 1) * self.per_page:page * self.per_page]
+            return "Datapills available for step {}\n\n".format(args["for_step"]) + "\n".join(
+                chunk + (["- {}['Account'] — Accounts (type: \"array\")".format(var)] if page == 1 else [])) + \
+                "\n\n(page {}/{}, {} total)".format(page, pages, len(lines))
+        if tool == "recipe_builder_push":
+            return self.push
+        return "ok"
+
+
+SF = {"name": "Get account from Salesforce", "description": "Fetches an account.", "connector": "salesforce",
+      "action": "search_sobjects", "object": "Account", "object_field": "sobject_name",
+      "inputs": [{"name": "account_id", "description": "The Salesforce ID"}, {"name": "account_name", "field": "Name"}],
+      "returns": [{"name": "Id"}, {"name": "Name"}, {"name": "ParentId"}, {"name": "Type"}, {"name": "Missing__c"},
+                  {"name": "Password__c"}, {"name": "API_Key__c"}, {"name": "found"}, {"name": "bad name!"}]}
+CONNS = {"salesforce": {"id": 99}}
+
+
+def run_build(spec=SF, conns=CONNS, clock=None, **kw):
+    mcp = FakeMcp(**kw)
+    out = builder.build_skill(mcp, spec, "snap", 123, connections=conns, clock=clock)
+    return out, mcp
+
+
+out, mcp = run_build()
+check("build: handle, recipe id and PLATFORM from the real replies",
+      out["handle"] == "skl-AcYkas4R-PcpADz-CD" and out["recipe_id"] == 84197661 and out["save_status"] == "PLATFORM", out)
+check("build: secrets, the status names, a name that is not a name and a field the lookup lacks are left out, and named",
+      set(out["left_out"]) == {"Password__c", "API_Key__c", "found", "bad name!", "Missing__c"}
+      and "Missing__c" in out["summary"], out)
+init = mcp.names("recipe_builder_init_skill")[0]
+check("build: the skill is made in the folder it was given, named after the genie and the plan",
+      init["folder_id"] == "123" and init["name"] == "snap · Get account from Salesforce", init)
+check("build: the console's connection id is used as given",
+      [a["connections"] for a in mcp.names("recipe_builder_select_connections")] == [{"salesforce": 99}])
+check("build: the operations are asked for the plan's connector", mcp.names("recipe_builder_list_connector_operations")[0]["connectors"] == ["salesforce"])
+check("build: a skill is never given a trigger step", not any(a.get("type") == "trigger" for a in mcp.names("recipe_builder_add_step")))
+steps = [(a["type"], a["position"], a["parent"], a.get("connector"), a.get("action")) for a in mcp.names("recipe_builder_add_step")]
+check("build: the shape is guard-if / lookup / found-if / return / else / none-return / guard-else / ask-return",
+      steps == [("if", 2, 1, None, None), ("action", 3, 2, "salesforce", "search_sobjects"), ("if", 4, 2, None, None),
+                ("action", 5, 4, "workato_skill", "workflow_return_result"), ("else", 6, 4, None, None),
+                ("action", 7, 6, "workato_skill", "workflow_return_result"), ("else", 8, 2, None, None),
+                ("action", 9, 8, "workato_skill", "workflow_return_result")], steps)
+conds = {a["step"]: a for a in mcp.names("recipe_builder_set_condition")}
+check("build: an empty call never reaches the search: the guard is 'any input present'",
+      conds[2]["operand"] == "or" and conds[2]["conditions"] == [
+          {"lhs": "start_workflow_1['parameters']['account_id']", "operand": "present"},
+          {"lhs": "start_workflow_1['parameters']['account_name']", "operand": "present"}], conds.get(2))
+check("build: 'found' tests the record's own Id (on page 2 of the datapills), not ParentId or the first field",
+      conds[4]["conditions"] == [{"lhs": "search_sobjects_3['Account'][0]['Id']", "operand": "present"}], conds.get(4))
+sets = {(s, p): (v, m) for s, p, v, m in mcp.set_fields}
+found_v, found_m = sets[(5, "result")]
+check("build: the found result maps every datapill that exists as a datapill, found as a boolean",
+      found_v["found"] is True and found_m["found"] == "boolean" and found_v["Id"] == "search_sobjects_3['Account'][0]['Id']"
+      and found_m["Id"] == "datapill" and found_v["Type"] == "search_sobjects_3['Account'][0]['Type']"
+      and not {"Password__c", "API_Key__c", "Missing__c", "bad name!"} & set(found_v), found_v)
+check("build: the other two results say nothing matched / ask for an input, and nothing else",
+      sets[(7, "result")][0] == {"found": False, "message": "No record matched."}
+      and sets[(9, "result")][0] == {"found": False, "message": "Give one of: account_id, account_name."}
+      and sets[(9, "result")][1] == {"found": "boolean", "message": "plaintext"})
+look = [(p, v, m) for s, p, v, m in mcp.set_fields if s == 3]
+check("build: the object is set first (it reveals the other fields), then each input is wired as a datapill",
+      look[0] == ("sobject_name", "Account", "plaintext")
+      and set(look[1:]) == {("Id", "start_workflow_1['parameters']['account_id']", "datapill"),
+                            ("Name", "start_workflow_1['parameters']['account_name']", "datapill")}, look)
+trig = [(p, v) for s, p, v, m in mcp.set_fields if s == 1]
+check("build: the trigger knows its inputs before they are used and its results are only what is returned",
+      trig[0][0] == "parameters_schema_json" and json.loads(trig[0][1])[0]["name"] == "account_id"
+      and [f["name"] for f in json.loads(dict(trig)["result_schema_json"])] == ["found", "message", "Id", "Name", "ParentId", "Type"], trig)
+order = [t for t, a in mcp.calls]
+check("build: the inputs are declared before the guard uses them, pushed once and last",
+      order.index("recipe_builder_set_input_field") < order.index("recipe_builder_set_condition")
+      and order[-1] == "recipe_builder_push" and order.count("recipe_builder_push") == 1)
+check("build: the datapills are read page by page (the Id is on page 2)",
+      sorted(a["page"] for a in mcp.names("recipe_builder_get_datapills")) == [1, 2, 3])
+
+out, mcp = run_build(dict(SF, returns=[{"name": "Id"}, {"name": "Name"}, {"name": "Notes__c", "description": "The user's login password for the portal"}]),
+                     fields=FakeMcp.FIELDS + ("Notes__c",))
+check("a field whose description says it holds a password is left out even when its name does not",
+      "Notes__c" in out["left_out"]
+      and all("Notes__c" not in v for s_, p_, v, m in mcp.set_fields if p_ == "result" and isinstance(v, dict)))
+out, mcp = run_build(dict(SF, inputs=[{"name": "account_id", "required": True}]))
+sch = json.loads([v for s, p, v, m in mcp.set_fields if s == 1 and p == "parameters_schema_json"][0])
+check("a lone required input is declared required (the plan's word is kept)", sch[0]["optional"] is False)
+out, mcp = run_build(dict(SF, inputs=[{"name": "account_id"}, {"name": "account_name", "field": "Name"}]))
+sch = json.loads([v for s, p, v, m in mcp.set_fields if s == 1 and p == "parameters_schema_json"][0])
+check("with several inputs all stay optional", all(i["optional"] for i in sch))
+
+
+def unsupported(spec=SF, **kw):
+    try:
+        run_build(spec, **kw)
+        return None
+    except builder.SkillUnsupported as exc:
+        return str(exc)
+    except builder.SkillFailed as exc:
+        return "FAILED " + str(exc)
+
+
+check("unsupported: no connector", "no connector" in (unsupported(dict(SF, connector="", connection_provider="")) or ""))
+check("unsupported: no inputs, an input with no usable name (a spaced name like 'bad name' is made plain), nothing returnable",
+      "no inputs" in (unsupported(dict(SF, inputs=[])) or "") and "plain word" in (unsupported(dict(SF, inputs=[{"name": "??"}])) or "")
+      and "no fields to return" in (unsupported(dict(SF, returns=[{"name": "Password__c"}])) or ""))
+check("unsupported: an input that matches no field is not guessed",
+      "matches no field" in (unsupported(dict(SF, inputs=[{"name": "zzz_unknown"}])) or ""))
+check("unsupported: an account_id on a Contact is not the Contact's Id",
+      "matches no field" in (unsupported(dict(SF, object="Contact", inputs=[{"name": "account_id"}])) or ""))
+check("unsupported: a field the plan names that the connector does not have is not swapped for a guess",
+      "which search_sobjects does not have" in (unsupported(dict(SF, inputs=[{"name": "account_name", "field": "Nope__c"}])) or ""))
+check("unsupported: two inputs that filter on the same field would silently drop one",
+      "same field" in (unsupported(dict(SF, inputs=[{"name": "account_id"}, {"name": "id"}])) or ""))
+check("unsupported: an input that duplicates one the plan already wired into a setting",
+      "same field" in (unsupported(dict(SF, lookup={"fields": {"Name": "x"}}, inputs=[{"name": "account_name", "field": "Name"}])) or ""))
+check("payload_value: a null in a plan setting is refused, not written as the text None",
+      "empty value" in refused(None) and "empty value" in refused({"a": None}) and "empty value" in refused([{"a": None}]))
+check("unsupported: no action named and several fit", "equally well" in (unsupported(dict(SF, action=None)) or ""))
+check("unsupported: two active connections and the console did not say which",
+      "console did not say" in (unsupported(conns=None, connections=[{"id": 1, "status": "active"}, {"id": 2, "status": "active"}]) or ""))
+check("unsupported: connections exist but none is active",
+      "none is active" in (unsupported(conns=None, connections=[{"id": 1, "status": "inactive"}, {"id": 2, "status": "lost"}]) or ""))
+out, mcp = run_build(conns=None, connections=[{"id": 1, "status": "inactive"}, {"id": 2, "status": "active"}])
+check("one active connection among inactive ones is the one used",
+      [a["connections"] for a in mcp.names("recipe_builder_select_connections")] == [{"salesforce": 2}])
+check("unsupported: the plan's value was refused by the connector",
+      "was refused" in (unsupported(dict(SF, lookup={"fields": {"limit": "abc"}}), refuse={"limit": "not a number"}) or ""))
+check("unsupported: a required field the plan does not give is not invented",
+      "requires 'zzz_required'" in (unsupported(required=("zzz_required",)) or ""))
+check("unsupported: the lookup returns no record id to test with",
+      "no record ID" in (unsupported(dict(SF, inputs=[{"name": "account_name", "field": "Name"}]), fields=("Name", "Type")) or ""))
+out, mcp = run_build(dict(SF, found_field="Name", inputs=[{"name": "account_name", "field": "Name"}]), fields=("Name", "Type"))
+check("the plan can name the field that proves a record was found",
+      mcp.names("recipe_builder_set_condition")[1]["conditions"][0]["lhs"] == "search_sobjects_3['Account'][0]['Name']")
+out, mcp = run_build(required=("limit",))
+check("a required limit is filled with 1 (the one record a lookup needs)",
+      any(p == "limit" and v == "1" for s, p, v, m in mcp.set_fields))
+out, mcp = run_build(dict(SF, lookup={"fields": {"limit": "5"}}), required=("limit",))
+check("the plan's own settings are applied (and win over the default)",
+      [v for s, p, v, m in mcp.set_fields if p == "limit"] == ["5"])
+out, mcp = run_build(connections=[], conns=None)
+check("no connection listed (a connector that needs none): builds without selecting one",
+      not mcp.names("recipe_builder_select_connections") and out["handle"])
+check("failed: the tool's own validation blocks the push",
+      (unsupported(show_problem="datapill is invalid") or "").startswith("FAILED the recipe has 1 problem"))
+check("failed: no field to return exists in the lookup", "none of the fields" in (unsupported(dict(SF, returns=[{"name": "Nope"}])) or ""))
+check("failed: a push that does not say where it saved is not trusted",
+      "did not say where" in (unsupported(push="Recipe updated") or ""))
+check("failed: a refused result is an error, not a silent gap",
+      "was refused" in (unsupported(refuse={"result": "bad mapping"}) or ""))
+out, mcp = run_build(push="Recipe updated\nTarget system: draft")
+check("a push that lands as a draft is reported as DRAFT", out["save_status"] == "DRAFT")
+ticks = iter(range(0, 1000, 40))
+check("failed: out of time is a failure, not a hang", "out of time" in (unsupported(clock=lambda: next(ticks)) or ""))
+
+
+class OneActionMcp(FakeMcp):
+    def call(self, tool, **args):
+        if tool == "recipe_builder_get_input_schema" and args["step"] == 3:
+            self.read.add(3)
+            return "```yaml\ntable_id:\n  optional: false\n  label: Table\n  type: string\n  control_type: select\nfilters:\n  optional: true\n  label: Filters\n  type: array\n  control_type: text\n```\n(page 1/1, 2 total)"
+        return FakeMcp.call(self, tool, **args)
+
+
+DT = {"name": "Search common properties", "description": "Looks up a property.", "connector": "workato_db_table",
+      "action": "get_records", "object": "Common Properties",
+      "lookup": {"fields": {"table_id": "Accounts", "filters": [{"field_id": "uuid-1", "op_string": "eq", "value": "{input:key}"}]}},
+      "inputs": [{"name": "key"}], "returns": [{"name": "Name"}, {"name": "Type"}]}
+mcp = OneActionMcp(actions="**Actions:**\n- `get_records`: Search records\n", connections=[], fields=("Name", "Type", "Id"))
+out = builder.build_skill(mcp, DT, "snap", 1, connections=None)
+fset = {(p): (v, m) for s, p, v, m in mcp.set_fields if s == 3}
+check("data-table style: the table is picked from the picklist, the filter list keeps its shape with the input as a datapill",
+      fset["table_id"] == ("Account", "plaintext")
+      and fset["filters"] == ([{"field_id": "uuid-1", "op_string": "eq", "value": "start_workflow_1['parameters']['key']"}],
+                              [{"field_id": "plaintext", "op_string": "plaintext", "value": "datapill"}]), fset)
+check("data-table style: only the plan's own settings are set on the lookup (the input it wired is not wired again), no connection chosen",
+      [p for s, p, v, m in mcp.set_fields if s == 3] == ["table_id", "filters"] and not mcp.names("recipe_builder_select_connections"))
+check("resolve_option: the id, or the one label that matches, is used; two or none are refused",
+      builder.resolve_option(FakeMcp(), 3, "sobject_name", "Contact") == "Contact"
+      and builder.resolve_option(FakeMcp(), 3, "sobject_name", "accounts") == "Account")
+try:
+    builder.resolve_option(FakeMcp(), 3, "sobject_name", "Nothing")
+    none_ok = False
+except builder.SkillUnsupported:
+    none_ok = True
+check("resolve_option: no match is SkillUnsupported", none_ok)
+
+# A connector that is not Salesforce: Rocketlane-style. A required dropdown ("Search By") decides which fields exist,
+# field names have spaces and capitals, the record id is "Project ID", two actions both mention Project.
+class GateMcp(FakeMcp):
+    ACTIONS = ("**Actions:**\n- `search_company`: Search Account\n- `search_project`: Search Project\n"
+               "- `search_project_financials_budget`: Search Project Financials Budget\n- `create_project`: Create Project\n"
+               "- `update_project`: Update Project\n")
+    OPTIONS = {"id": ("Id", ["project_id"]), "field_value": ("Field Value", ["status_label"]), "external_id": ("External Id", ["external_id"])}
+    PILLS = (("Project Id", "Project  ID", "integer"), ("Company Name", "Company  name", "string"), ("Status Label", "Status  label", "string"),
+             ("Team Members", "Team  members", "array"), ("Account Id", "Account  ID", "integer"))
+
+    def __init__(self, options=None, **kw):
+        FakeMcp.__init__(self, actions=self.ACTIONS, connections=[{"id": 7, "status": "active"}, {"id": 8, "status": "inactive"}], **kw)
+        self.gate, self.tried, self.options = None, [], options or self.OPTIONS
+
+    def call(self, tool, **a):
+        if tool == "recipe_builder_get_input_schema" and a["step"] == 3:
+            self.read.add(3)
+            fields = ["search_by"] + (self.options[self.gate][1] if self.gate in self.options else [])
+            out = "".join("{}:\n  optional: {}\n  label: {}\n  type: {}\n  control_type: {}\n".format(
+                f, "false" if f == "search_by" else "true", f.replace("_", " ").title(),
+                "string" if f != "project_id" else "integer", "select" if f == "search_by" else ("number" if f == "project_id" else "text"))
+                for f in fields)
+            return "```yaml\n" + out + "```\n(page 1/1, {} total)".format(len(fields))
+        if tool == "recipe_builder_set_input_field" and a["step"] == 3 and a["fields"][0]["path"] == "search_by":
+            self.gate = a["fields"][0]["value"]
+            self.tried.append(self.gate)
+            self.set_fields.append((3, "search_by", self.gate, a["fields"][0]["mode"]))
+            return "Field set"
+        if tool == "recipe_builder_get_picklist":
+            return "Found {} options\n\n".format(len(self.options)) + "".join("- id: {}\n  label: {}\n".format(k, v[0]) for k, v in self.options.items())
+        if tool == "recipe_builder_show":
+            text = FakeMcp.call(self, tool, **a)
+            return text + ("" if self.gate else "\n**Inconsistencies detected:**\n- [Step 3] [block:MissingRequiredField] Missed required field at path search_by")
+        if tool == "recipe_builder_get_datapills":
+            if a["for_step"] not in self.steps:
+                raise builder.SkillFailed("get_datapills: Step {} not found".format(a["for_step"]))
+            lines = ["- search_project_3['projects'] — Projects (type: \"array\")"] + [
+                "- search_project_3['projects'][0]['{}'] — {} (type: \"{}\")".format(k, lab, kind) for k, lab, kind in self.PILLS]
+            return "Datapills available for step {}\n\n".format(a["for_step"]) + "\n".join(lines) + "\n\n(page 1/1, {} total)".format(len(lines))
+        return FakeMcp.call(self, tool, **a)
+
+
+RL = {"name": "Get project from Rocketlane", "description": "Fetches a project.", "connector": "rocketlane_connector_1", "object": "Project",
+      "inputs": [{"name": "project_id", "description": "The project id"}],
+      "returns": [{"name": "Project Id"}, {"name": "Company Name"}, {"name": "Status Label"}, {"name": "Team Members"}]}
+mcp = GateMcp()
+out = builder.build_skill(mcp, RL, "snap", 123, connections=None)
+sets = [(p, v, m) for s, p, v, m in mcp.set_fields if s == 3]
+check("another connector: the action named exactly after the object wins over a longer one with the same word",
+      mcp.names("recipe_builder_add_step")[1]["action"] == "search_project", mcp.names("recipe_builder_add_step"))
+check("another connector: the one active connection is chosen from a mixed list",
+      [a["connections"] for a in mcp.names("recipe_builder_select_connections")] == [{"rocketlane_connector_1": 7}])
+check("another connector: the required dropdown is solved by trying the option that fits the input (id), once, not by guessing",
+      mcp.tried == ["id"] and ("search_by", "id", "plaintext") in sets
+      and ("project_id", "start_workflow_1['parameters']['project_id']", "datapill") in sets, (mcp.tried, sets))
+check("another connector: the record's own id ('Project ID') proves 'found', not 'Account ID'",
+      [c for c in mcp.names("recipe_builder_set_condition") if c["step"] == 4][0]["conditions"][0]["lhs"]
+      == "search_project_3['projects'][0]['Project Id']")
+res = {p: v for s, p, v, m in mcp.set_fields if s == 5}["result"]
+check("another connector: fields with spaces and capitals are returned under plain names; a list field is left out and named",
+      set(res) == {"found", "message", "project_id", "company_name", "status_label"}
+      and res["company_name"] == "search_project_3['projects'][0]['Company Name']" and out["left_out"] == ["Team Members"], (res, out))
+declared = [json.loads(v) for s, p, v, m in mcp.set_fields if s == 1 and p == "parameters_schema_json"]
+check("another connector: a number field is given a number input (declared again once the lookup's field type is known)",
+      len(declared) == 2 and declared[0][0]["type"] == "string" and declared[1][0]["type"] == "integer"
+      and declared[1][0]["control_type"] == "integer", declared)
+mcp = GateMcp()
+builder.build_skill(mcp, dict(RL, inputs=[{"name": "external_id"}], returns=[{"name": "Project Id"}]), "snap", 123)
+check("the dropdown option that matches the input name wins over a shorter one that is merely contained in it ('external_id', not 'id')",
+      mcp.tried == ["external_id"], mcp.tried)
+mcp = GateMcp(options={"field_value": ("Field Value", ["status_label"]), "id": ("Id", ["project_id"])})
+builder.build_skill(mcp, dict(RL, returns=[{"name": "Project Id"}]), "snap", 123)
+check("options are tried until one gives every input a field", mcp.tried == ["id"] or mcp.tried[-1] == "id", mcp.tried)
+mcp = GateMcp(options={"field_value": ("Field Value", ["status_label"]), "name": ("Name", ["project_name"])})
+try:
+    builder.build_skill(mcp, dict(RL, inputs=[{"name": "project_id"}], returns=[{"name": "Project Id"}]), "snap", 123)
+    nogate = ""
+except builder.SkillUnsupported as exc:
+    nogate = str(exc)
+check("no option gives the input a field: SkillUnsupported that says what to do", "no option of 'search_by'" in nogate and "lookup.fields" in nogate, nogate)
+mcp = GateMcp()
+builder.build_skill(mcp, dict(RL, lookup={"fields": {"search_by": "id"}}), "snap", 123)
+check("when the plan names the dropdown option nothing is tried: it is set once, from the picklist, as the plan said",
+      mcp.tried == ["id"] and len([1 for s, p, v, m in mcp.set_fields if p == "search_by"]) == 1)
+
+# McpClient: JSON-RPC over HTTP
+class Resp(object):
+    def __init__(self, body, status=200): self.body, self.status = body, status
+    def read(self): return self.body.encode()
+    def __enter__(self): return self
+    def __exit__(self, *a): return False
+
+def client(body, **kw):
+    seen = []
+    def opener(request, timeout=0):
+        seen.append((request, timeout))
+        return Resp(body)
+    return builder.McpClient("tok", "sess-1", opener=opener, **kw), seen
+
+c, seen = client(json.dumps({"jsonrpc": "2.0", "id": 1, "result": {"content": [{"type": "text", "text": "hi"}]}}))
+check("McpClient: text out", c.call("recipe_builder_show") == "hi")
+req = seen[0][0]
+body = json.loads(req.data)
+check("McpClient: the request is a JSON-RPC tools/call to the MCP URL with a bearer token and both Accept types",
+      req.full_url == builder.MCP_URL == "https://app.workato.com/airo_mcp" and req.get_method() == "POST"
+      and req.get_header("Authorization") == "Bearer tok" and "text/event-stream" in req.get_header("Accept")
+      and req.get_header("Content-type") == "application/json"
+      and body["jsonrpc"] == "2.0" and body["method"] == "tools/call" and body["params"]["name"] == "recipe_builder_show"
+      and body["params"]["arguments"] == {"session_id": "sess-1"}, body)
+c.call("recipe_builder_list_connector_operations", connectors=["x"])
+check("McpClient: the two tools that have no session do not get one",
+      "session_id" not in json.loads(seen[1][0].data)["params"]["arguments"])
+c.call("docs_get", id="x")
+check("McpClient: a tool outside the builder keeps its own arguments", json.loads(seen[2][0].data)["params"]["arguments"] == {"id": "x"})
+c, seen = client("event: message\ndata: " + json.dumps({"jsonrpc": "2.0", "id": 1, "result": {"content": [{"text": "sse"}]}}) + "\n")
+check("McpClient: reads an event-stream answer", c.call("docs_get", id="x") == "sse")
+for body, word in ((json.dumps({"jsonrpc": "2.0", "id": 1, "result": {"isError": True, "content": [{"text": "bad thing"}]}}), "bad thing"),
+                   (json.dumps({"jsonrpc": "2.0", "id": 1, "error": {"message": "rpc down"}}), "rpc down"), ("not json", "not JSON")):
+    c, seen = client(body)
+    try:
+        c.call("recipe_builder_show")
+        raised = ""
+    except builder.SkillFailed as exc:
+        raised = str(exc)
+    check("McpClient: {!r} is a SkillFailed that says why".format(word), word in raised and "tok" not in raised, raised)
+c, seen = client(json.dumps({"jsonrpc": "2.0", "id": 1, "result": {"content": [{"text": "x"}]}}), timeout=20)
+c.deadline = __import__("time").time() + 1
+try:
+    c.call("recipe_builder_show")
+    late = ""
+except builder.SkillFailed as exc:
+    late = str(exc)
+check("McpClient: no call starts when the deadline is near, so the Python step is never cut at 90 s", "out of time" in late and not seen, late)
+c.deadline = __import__("time").time() + 12
+c.call("recipe_builder_show")
+check("McpClient: a call's timeout is never longer than the time left", 0 < seen[0][1] <= 12, seen[0][1])
+
+# Wiring: forge_next hands a skill to Python only when asked; anything it cannot do goes to Integra as before
+class PyStub(Stub):
+    def __init__(self, inputs, state=None, specs=None):
+        outline = dict(state or {"job": builder.JOB_SKILL, "next": 0, "plan": [{"name": "Get account from Salesforce"}],
+                                 "folder_id": "36484741", "connections": {"salesforce": {"id": 11, "name": "x"}}})
+        Stub.__init__(self, dict(ROW, status=builder.STATUS_BUILDING, forge_state=json.dumps(outline)),
+                      {"key": "draft:1.2", "message_ts": "9.9", "channel": "C1", "thread_ts": "1.2"})
+        self.input, self.result, self.workato_token, self.dry_run = inputs, {}, "tok", False
+        self.specs = specs or {"s0": SF, "s1": dict(SF, name="Get contact from Salesforce"), "notes": None}
+    def part(self, name):
+        spec = self.specs.get(name)
+        return {"spec": spec} if spec else {}
+    def attach_list(self, state): return [{"handle": "skl-A", "name": "A", "description": "d"}]
+
+
+BUILT = []
+def ok_build(mcp, spec, genie_name, folder_id, connections=None, **k):
+    BUILT.append((spec["name"], genie_name, folder_id, connections, mcp.session, mcp.deadline))
+    return {"recipe_id": 7, "handle": "skl-X", "save_status": "PLATFORM", "summary": "Built.", "left_out": []}
+
+def no_build(mcp, *a, **k): raise builder.SkillUnsupported("nothing fits")
+def bad_build(mcp, *a, **k): raise builder.SkillFailed("boom")
+def crash_build(mcp, *a, **k): raise KeyError("x")
+
+def run_py(inputs, build, **kw):
+    stub = PyStub(inputs, **kw)
+    with patch.object(builder, "build_skill", build):
+        done = builder.python_job_done(stub, stub.row, builder.integra_state(stub.row))
+    return stub, done
+
+stub, done = run_py({}, ok_build)
+check("skill_builder blank: Python does nothing, the job is Integra's", done is False and not stub.saved and not stub.warnings)
+BUILT.clear()
+stub, done = run_py({"skill_builder": "python"}, ok_build)
+pending = stub.saved["forge_state"][builder.PY_PENDING]
+check("skill_builder=python: built here, the outcome is kept for forge_result, Integra's task is empty",
+      done is True and pending["job"] == builder.JOB_SKILL and pending["index"] == 0
+      and json.loads(pending["fields"]["forge_skills_json"])[0]["handle"] == "skl-X"
+      and pending["fields"]["forge_status"] == "success" and stub.result["forge_task_instructions"] == ""
+      and stub.saved["forge_state"]["py_tried"] == [0])
+check("python skill: it is given THIS skill's plan, the genie's name, the folder, the connections, its own MCP session and a deadline",
+      BUILT[0][:4] == ("Get account from Salesforce", "Support genie", "36484741", {"salesforce": {"id": 11, "name": "x"}})
+      and BUILT[0][4] == "forge-draft-1-2-s0" and 40 < BUILT[0][5] - __import__("time").time() < 70, BUILT)
+check("the stored outcome stays small (no description copied into the table)",
+      "description" not in json.loads(pending["fields"]["forge_skills_json"])[0] and len(json.dumps(pending)) < 700)
+for label, fail in (("unsupported", no_build), ("failed", bad_build), ("crashed", crash_build)):
+    stub, done = run_py({"skill_builder": "python"}, fail)
+    check("python {}: handed to Integra, tried once, the reason is a warning, nothing pending".format(label),
+          done is False and builder.PY_PENDING not in stub.saved["forge_state"] and stub.saved["forge_state"]["py_tried"] == [0]
+          and stub.warnings and "Integra will" in stub.warnings[0])
+BUILT.clear()
+stub, done = run_py({"skill_builder": "python"}, ok_build, state={
+    "job": builder.JOB_SKILL, "next": 1, "py_tried": [0], "plan": [{"name": "a", "state": "built"}, {"name": "b"}],
+    "folder_id": "1"})
+check("the second skill is built from its own plan row", done is True and BUILT[0][0] == "Get contact from Salesforce"
+      and stub.saved["forge_state"]["py_tried"] == [0, 1] and stub.saved["forge_state"][builder.PY_PENDING]["index"] == 1)
+stub, done = run_py({"skill_builder": "python"}, ok_build, state={"job": builder.JOB_SKILL, "next": 0, "py_tried": [0],
+                                                                    "plan": [{"name": "x"}], "folder_id": "1"})
+check("a skill Python already tried is never tried again", done is False and not stub.saved)
+# forge_next twice: the second time the outcome is still waiting; it is announced again, never rebuilt
+BUILT.clear()
+stub, done = run_py({"skill_builder": "python"}, ok_build)
+again = PyStub({"skill_builder": "python"}, state=stub.saved["forge_state"])
+with patch.object(builder, "build_skill", ok_build):
+    done_again = builder.python_job_done(again, again.row, builder.integra_state(again.row))
+check("forge_next called twice (or Try again before forge_result): the outcome is announced again, not rebuilt, Integra stays idle",
+      done_again is True and len(BUILT) == 1 and again.result["forge_task_instructions"] == "" and not again.saved, BUILT)
+stub = PyStub({"skill_builder": "python"}); stub.workato_token = ""
+with patch.object(builder, "build_skill", ok_build):
+    check("no API token: not attempted", builder.python_job_done(stub, stub.row, builder.integra_state(stub.row)) is False)
+stub = PyStub({"skill_builder": "python"}); stub.dry_run = True
+with patch.object(builder, "build_skill", ok_build):
+    check("dry run: not attempted", builder.python_job_done(stub, stub.row, builder.integra_state(stub.row)) is False)
+
+# the genie job in python_job_done: which skills it is given, and that its id is kept
+GENIES = []
+def fake_genie(token, row, key, state, attach, notes, shared, add_to=False, **kw):
+    GENIES.append({"attach": [a["handle"] for a in attach], "shared": [s["handle"] for s in shared], "add_to": add_to,
+                   "notes": notes, "state_resume": state.get("resume_genie_id")})
+    return {"genie_id": "gin-X", "summary": "saved", "error": ""}
+
+def run_genie(inputs, state):
+    stub = PyStub(inputs, state=dict({"job": builder.JOB_GENIE, "plan": [], "folder_id": "1"}, **state))
+    with patch.object(builder, "create_genie_python", fake_genie):
+        return stub, builder.python_job_done(stub, stub.row, builder.integra_state(stub.row))
+
+GENIES.clear()
+stub, done = run_genie({"genie_creator": "python", "analyst_skill_handle": "skl-S"}, {})
+check("python genie: the built skills and the shared analyst skill are attached, the new genie's id is kept for a retry",
+      done and GENIES[0]["attach"] == ["skl-A"] and GENIES[0]["shared"] == ["skl-S"] and not GENIES[0]["add_to"]
+      and stub.saved["forge_state"]["resume_genie_id"] == "gin-X"
+      and stub.saved["forge_state"][builder.PY_PENDING]["fields"]["forge_genie_id"] == "gin-X")
+GENIES.clear()
+stub, done = run_genie({"genie_creator": "python", "analyst_skill_handle": "skl-S", "analyst_skill_always": "off"}, {"skill_mode": "none"})
+check("python genie, 'no skills' with analyst_skill_always=off: the analyst skill is not attached", GENIES[0]["shared"] == [])
+GENIES.clear()
+stub, done = run_genie({"genie_creator": "python", "analyst_skill_handle": "skl-S"}, {"skill_mode": "none"})
+check("python genie, 'no skills', analyst_skill_always blank: attached, exactly as Integra's task does (blank = on)",
+      GENIES[0]["shared"] == ["skl-S"] and builder.ANALYST_SKILL_ALWAYS_DEFAULT == "on")
+GENIES.clear()
+stub, done = run_genie({"genie_creator": "python"}, {"add_to": "kw:C1", "existing": ["A"]})
+check("python genie, add skills: only attaches, and the live genie's id is not replaced by a resume id",
+      GENIES[0]["add_to"] is True and "resume_genie_id" not in stub.saved["forge_state"])
+GENIES.clear()
+stub, done = run_genie({"genie_creator": "python"}, {"resume_genie_id": "gin-GONE"})
+check("a stale resume id (the genie was deleted) is replaced by the one just made, so forge_result does not reject it",
+      stub.saved["forge_state"]["resume_genie_id"] == "gin-X")
+def boom_genie(*a, **k): raise ValueError("invalid literal for int() with base 10: 'abc'")
+stub = PyStub({"genie_creator": "python"}, state={"job": builder.JOB_GENIE, "plan": [], "folder_id": "abc"})
+with patch.object(builder, "create_genie_python", boom_genie):
+    done = builder.python_job_done(stub, stub.row, builder.integra_state(stub.row))
+fields_boom = stub.saved["forge_state"][builder.PY_PENDING]["fields"]
+check("python genie: an exception becomes a clean failure the card shows and retries, never a crash and no Integra hand-off",
+      done is True and fields_boom["forge_status"] == "failed" and "Python could not create the genie: ValueError" in fields_boom["forge_error"]
+      and stub.result["forge_task_instructions"] == "")
+stub, done = run_genie({}, {})
+check("genie_creator blank: not Python's", done is False and not GENIES[1:] and not stub.saved)
+
+# forge_result takes the stored outcome, and only for the job and skill it belongs to
+class ResultStub(Stub):
+    def __init__(self, state, inputs):
+        Stub.__init__(self, dict(ROW, status=builder.STATUS_BUILDING, setup_thread_ts="1.2", forge_state=json.dumps(state)),
+                      {"key": "draft:1.2", "message_ts": "9.9", "channel": "C1", "thread_ts": "1.2"})
+        self.input, self.result, self.slack, self.parts, self.next = inputs, {}, FakeSlack(), {}, []
+    def part(self, name): return self.parts.get(name, {"spec": {"name": "Get account from Salesforce"}})
+    def save_part(self, name, meta, fields): self.parts[name] = fields
+    def next_integra_job(self, row, state, ts): self.next.append(dict(state))
+    def retry_integra(self, row, state, error): self.failed = error; return "build"
+
+skill_state = {"job": builder.JOB_SKILL, "next": 0, "plan": [{"name": "Get account from Salesforce"}, {"name": "B"}]}
+stub, done = run_py({"skill_builder": "python"}, ok_build, state=dict(skill_state, folder_id="1"))
+real_state = stub.saved["forge_state"]
+res = ResultStub(real_state, {"forge_status": "failed", "forge_error": "Integra says no builder tools"})
+builder.handle_integra_result(res)
+saved = res.saved["forge_state"]
+check("hand-off, for real: what python_job_done stored is what forge_result records; Integra's own (failed) answer is ignored",
+      not hasattr(res, "failed") and saved["plan"][0]["state"] == "built" and saved["plan"][0]["handle"] == "skl-X"
+      and saved["next"] == 1 and builder.PY_PENDING not in saved, (getattr(res, "failed", ""), saved))
+res = ResultStub(dict(skill_state, **{builder.PY_PENDING: {"job": builder.JOB_SKILL, "index": 1, "fields": real_state[builder.PY_PENDING]["fields"]}}),
+                 {"forge_status": "failed", "forge_error": "Integra says no builder tools"})
+builder.handle_integra_result(res)
+check("forge_result: an outcome meant for another skill is dropped, Integra's own answer is read",
+      "no builder tools" in getattr(res, "failed", ""))
+
+# Resumable builds: a big connector needs more than one 90-second Python step
+def chain(spec, make_mcp, **kw):
+    """Build with yield_after=0 (stop after every stage), carrying the checkpoint through JSON like the table does."""
+    mcp, ckpt, rounds = make_mcp(), None, 0
+    while True:
+        rounds += 1
+        out = builder.build_skill(mcp, spec, "snap", 123, connections=CONNS, yield_after=0, checkpoint=ckpt, **kw)
+        if not out.get("continue"):
+            return out, mcp, rounds
+        ckpt = json.loads(json.dumps(out["checkpoint"]))
+        assert rounds < 10, "never finishes"
+
+def shape(mcp):
+    calls = [(t_, json.dumps(a_, sort_keys=True)) for t_, a_ in mcp.calls if t_ != "recipe_builder_get_datapills"]
+    return calls, sorted(a_["page"] for t_, a_ in mcp.calls if t_ == "recipe_builder_get_datapills")
+
+whole, whole_mcp = run_build()
+parts, parts_mcp, rounds = chain(SF, FakeMcp)
+check("resumable: five rounds, and the result is the same as building in one go",
+      rounds == 5 and {k: v for k, v in parts.items()} == {k: v for k, v in whole.items()}, (rounds, parts, whole))
+check("resumable: exactly the same MCP calls, in the same order, as the one-go build (nothing repeated, nothing skipped)",
+      shape(parts_mcp) == shape(whole_mcp))
+check("resumable: yield_after=None never stops early", not whole.get("continue"))
+out = builder.build_skill(FakeMcp(), SF, "snap", 123, connections=CONNS, yield_after=0)
+check("resumable: the first stage's checkpoint is tiny and holds only what later stages need",
+      out["continue"] and out["checkpoint"] == {"stage": 1, "action": "search_sobjects", "recipe_id": 84197661,
+                                                "handle": "skl-AcYkas4R-PcpADz-CD"}, out)
+mcp4 = FakeMcp()
+ck = None
+for _ in range(4):
+    r_ = builder.build_skill(mcp4, SF, "snap", 123, connections=CONNS, yield_after=0, checkpoint=ck)
+    ck = r_["checkpoint"]
+check("resumable: the checkpoint after the last stage stays small (it lives in the table's 10,000-character column)",
+      len(json.dumps(ck)) < 400 and ck["stage"] == 4 and ck["fields"] == 4 and "Password__c" in ck["left_out"], ck)
+mcp5 = FakeMcp()
+builder.build_skill(mcp5, SF, "snap", 123, connections=CONNS, yield_after=0, checkpoint={"stage": 1, "action": "search_sobjects", "recipe_id": 7, "handle": "skl-Z"})
+check("resumable: resuming at stage 2 does not list operations or make a second skill",
+      not mcp5.names("recipe_builder_init_skill") and not mcp5.names("recipe_builder_list_connector_operations"))
+parts, parts_mcp, rounds = chain(RL, GateMcp)
+whole_rl = builder.build_skill(GateMcp(), RL, "snap", 123, connections=None)
+check("resumable: a connector with a gated dropdown builds the same in pieces as in one go",
+      rounds == 5 and parts == whole_rl, (parts, whole_rl))
+
+# python_job_done / forge_result with a build that takes several rounds
+STEPS = []
+def staged_build(mcp, spec, genie_name, folder_id, connections=None, checkpoint=None, **k):
+    STEPS.append({"checkpoint": dict(checkpoint or {}), "session": mcp.session, "yield_after": k.get("yield_after")})
+    if len(STEPS) == 1:
+        return {"continue": True, "checkpoint": {"stage": 2, "action": "a", "recipe_id": 5, "handle": "skl-Q"}}
+    return {"recipe_id": 5, "handle": "skl-Q", "save_status": "PLATFORM", "summary": "Built.", "left_out": []}
+
+STEPS.clear()
+stub1, done1 = run_py({"skill_builder": "python"}, staged_build)
+st1 = stub1.saved["forge_state"]
+check("a build that is not finished: the checkpoint is kept, a 'continue' marker is stored, the loop is told to come back, Integra gets nothing",
+      done1 is True and st1["py_ckpt"] == {"stage": 2, "action": "a", "recipe_id": 5, "handle": "skl-Q", "index": 0}
+      and st1[builder.PY_PENDING]["continue"] is True and stub1.result["forge_task_instructions"] == "" and st1["py_tried"] == [0])
+check("...it was asked to stop after a while, and the first call has no checkpoint", STEPS[0]["checkpoint"] == {}
+      and STEPS[0]["yield_after"] == builder.SKILL_YIELD_AFTER)
+res1 = ResultStub(st1, {"forge_status": "failed", "forge_error": "Integra says no builder tools"})
+builder.handle_integra_result(res1)
+st1b = res1.saved["forge_state"]
+check("forge_result for an unfinished build records nothing (no skill, no failure), keeps the checkpoint, keeps the loop going",
+      not hasattr(res1, "failed") and st1b["plan"][0].get("state") is None and builder.PY_PENDING not in st1b
+      and st1b["py_ckpt"]["stage"] == 2 and st1b["next"] == 0 and len(res1.next) == 1)
+stub2 = PyStub({"skill_builder": "python"}, state=st1b)
+with patch.object(builder, "build_skill", staged_build):
+    done2 = builder.python_job_done(stub2, stub2.row, builder.integra_state(stub2.row))
+st2 = stub2.saved["forge_state"]
+check("the next round carries on: the same MCP session, the saved checkpoint (without the bookkeeping), and it finishes",
+      done2 and STEPS[1]["session"] == STEPS[0]["session"] and STEPS[1]["checkpoint"] == {"stage": 2, "action": "a", "recipe_id": 5, "handle": "skl-Q"}
+      and "py_ckpt" not in st2 and st2[builder.PY_PENDING]["fields"]["forge_status"] == "success"
+      and json.loads(st2[builder.PY_PENDING]["fields"]["forge_skills_json"])[0]["handle"] == "skl-Q", st2)
+res2 = ResultStub(st2, {})
+builder.handle_integra_result(res2)
+check("forge_result then records the finished skill, once", res2.saved["forge_state"]["plan"][0]["state"] == "built"
+      and res2.saved["forge_state"]["next"] == 1)
+dead = dict(st1b, py_ckpt=dict(st1b["py_ckpt"], running=True))
+stub3 = PyStub({"skill_builder": "python"}, state=dead)
+with patch.object(builder, "build_skill", staged_build):
+    done3 = builder.python_job_done(stub3, stub3.row, builder.integra_state(stub3.row))
+check("a call that died mid-stage (checkpoint still marked running): Python does not carry on, Integra takes over, the marker is cleared",
+      done3 is False and "py_ckpt" not in stub3.saved["forge_state"] and stub3.warnings and "did not finish" in stub3.warnings[0])
+STEPS.clear(); STEPS.append("first")
+stub4 = PyStub({"skill_builder": "python"}, state=st1b)
+with patch.object(builder, "build_skill", bad_build):
+    done4 = builder.python_job_done(stub4, stub4.row, builder.integra_state(stub4.row))
+check("a resumed build that fails goes to Integra like a first attempt, and the checkpoint is dropped",
+      done4 is False and "py_ckpt" not in stub4.saved["forge_state"] and "Integra will" in stub4.warnings[0])
+
+# A number on a clash: skills and genies, once, with the reason in the final message
+check("unique_name: free names stay, taken ones get 2, 3 ..., case is ignored, a long name is cut to leave room",
+      builder.unique_name("Get quote", []) == "Get quote" and builder.unique_name("Get quote", ["get QUOTE"]) == "Get quote 2"
+      and builder.unique_name("Get quote", ["get quote", "get quote 2"]) == "Get quote 3"
+      and len(builder.unique_name("x" * 35, ["x" * 35], 35)) <= 35 and builder.unique_name("x" * 35, ["x" * 35], 35).endswith(" 2"))
+
+
+class NameStub(PyStub):
+    def __init__(self, inputs=None, state=None, specs=None):
+        PyStub.__init__(self, inputs or {"unique_names": "on"}, state=state or {
+            "job": builder.JOB_SKILL, "next": 0, "folder_id": "36484741", "plan": [{"name": "Get quote"}, {"name": "Get invoice"}]},
+            specs=specs or {"s0": dict(SF, name="Get quote"), "s1": dict(SF, name="Get invoice")})
+        self.parts, self.key = {}, "draft:1.2"
+    def save_part(self, name, meta, fields): self.parts[name] = (meta, fields); self.specs[name] = fields["spec"]
+
+
+def names_run(existing, inputs=None, state=None, error=None):
+    stub = NameStub(inputs, state)
+    st = builder.integra_state(stub.row)
+    recipes = [{"id": 100 + i, "name": n, "running": False} for i, n in enumerate(existing)]
+    with patch.object(builder, "folder_recipes", lambda token, folder: (recipes, error)):
+        builder.ensure_unique_skill_name(stub, stub.row, st)
+    return stub, st
+
+stub, st = names_run([])
+check("no clash: nothing is renamed, the check is remembered", not stub.parts and st["names_checked"] == [0] and not st.get("renamed"))
+stub, st = names_run(["support genie · get quote"], state={"job": builder.JOB_SKILL, "next": 0, "folder_id": "36484741",
+                                                              "plan": [{"name": "Get quote"}]})
+check("the same skill name is in the folder: the new one is 'Get quote 2' in the plan row, in the outline, and the reason is kept",
+      stub.parts["s0"][1]["spec"]["name"] == "Get quote 2" and st["plan"][0]["name"] == "Get quote 2"
+      and st["renamed"] == [{"kind": "skill", "from": "Get quote", "to": "Get quote 2"}], (stub.parts, st))
+stub, st = names_run(["support genie · get quote", "support genie · get quote 2"], state={"job": builder.JOB_SKILL, "next": 0, "folder_id": "1", "plan": [{"name": "Get quote"}]})
+check("numbers already taken are skipped (3)", st["plan"][0]["name"] == "Get quote 3")
+stub, st = names_run(["other genie · get quote"], state={"job": builder.JOB_SKILL, "next": 0, "folder_id": "1", "plan": [{"name": "Get quote"}]})
+check("a skill of another genie with the same name is not a clash (names carry the genie's name)", not st.get("renamed"))
+check("unique_names is opt-in: blank, off and junk are off, only on is on",
+      not any(builder.python_names_on(PyStub(v)) for v in ({}, {"unique_names": ""}, {"unique_names": "off"}, {"unique_names": "yes"}))
+      and builder.python_names_on(PyStub({"unique_names": " ON "})))
+LOOKS = []
+def flaky(failures):
+    def folder_recipes(token, folder):
+        LOOKS.append(1)
+        return ([], "HTTP 500 boom") if len(LOOKS) <= failures else ([{"id": 1, "name": "support genie · get quote", "running": False}], None)
+    return folder_recipes
+for n_fail, label in ((1, "once"), (2, "twice")):
+    LOOKS.clear()
+    stub = NameStub(); st = builder.integra_state(stub.row)
+    with patch.object(builder, "folder_recipes", flaky(n_fail)):
+        builder.ensure_unique_skill_name(stub, stub.row, st)
+    if n_fail == 1:
+        check("the folder cannot be read once: it is read again at once, and the clash is found (nothing is built before the check is done)",
+              len(LOOKS) == 2 and st["plan"][0]["name"] == "Get quote 2" and not st.get("names_unchecked"), (LOOKS, st))
+    else:
+        check("the folder cannot be read twice: the check is over (not retried while the build runs), a warning, and the final message says nothing was checked",
+              len(LOOKS) == 2 and st["names_checked"] == [0] and st["names_unchecked"] and stub.warnings and "could not check" in builder.renamed_note(st))
+stub = NameStub(); st = builder.integra_state(stub.row); st["names_checked"] = [0]
+with patch.object(builder, "folder_recipes", lambda token, folder: (_ for _ in ()).throw(AssertionError("looked again"))):
+    builder.ensure_unique_skill_name(stub, stub.row, st)
+check("a skill is checked once: a retry meets its own recipe under the new name (no second look, nothing changes)",
+      st == builder.integra_state(stub.row) or st["names_checked"] == [0])
+
+
+class GenieNameStub(NameStub):
+    def __init__(self, state=None, inputs=None):
+        NameStub.__init__(self, inputs, state or {"job": builder.JOB_GENIE, "plan": [], "folder_id": "36484741"})
+        self.row = dict(self.row, genie_name="snap support")
+
+
+def genie_name_run(genies, state=None):
+    stub = GenieNameStub(state)
+    st = builder.integra_state(stub.row)
+    with patch.object(builder, "list_genies", lambda headers: (genies, None)):
+        builder.ensure_unique_genie_name(stub, stub.row, st)
+    return stub, st
+
+stub, st = genie_name_run([{"id": "gin-1", "name": "Snap Support", "instructions": "someone else's"}])
+check("a genie that this setup did not make has the name: the new one is 'snap support 2' and the reason is kept",
+      st["genie_name"] == "snap support 2" and st["renamed"] == [{"kind": "genie", "from": "snap support", "to": "snap support 2"}], st)
+stub, st = genie_name_run([{"id": "gin-1", "name": "snap support", "instructions": "x <!-- genie-console:build draft:1.2 -->"}])
+check("the genie this setup already made is not a clash (a retry reuses it)", "genie_name" not in st and not st.get("renamed"))
+stub, st = genie_name_run([{"id": "gin-1", "name": "snap support", "instructions": "x"}], {"job": builder.JOB_GENIE, "plan": [], "folder_id": "1", "resume_genie_id": "gin-1"})
+check("the genie kept from an earlier try is not a clash either", "genie_name" not in st)
+stub, st = genie_name_run([], {"job": builder.JOB_GENIE, "plan": [], "folder_id": "1", "add_to": "kw:C1"})
+check("adding skills to a live genie never renames it", "genie_name" not in st and "genie_name_checked" not in st)
+stub, st = genie_name_run([{"id": "g", "name": "snap support"}, {"id": "g2", "name": "snap support 2"}])
+check("taken numbers are skipped for genies too", st["genie_name"] == "snap support 3")
+check("integra_task and the Python creator use the renamed genie",
+      "genie_name: snap support 2" in builder.integra_task(ROW, "draft:1.2", dict(STATE, job=builder.JOB_PLAN, genie_name="snap support 2"))
+      and builder.integra_task(ROW, "draft:1.2", dict(STATE, job=builder.JOB_PLAN)).count("genie_name: Support genie") == 1)
+out, api = make(state={"folder_id": "36484741", "genie_name": "snap support 2"})
+check("create_genie_python creates it under the renamed name", api.genies[0]["name"] == "snap support 2" and not out["error"])
+note = builder.renamed_note({"renamed": [{"kind": "skill", "from": "Get quote", "to": "Get quote 2"}, {"kind": "genie", "from": "snap support", "to": "snap support 2"}]})
+check("the note says what was renamed, why, and to remove the number later",
+      "*Get quote* \u2192 *Get quote 2*" in note and "*snap support* \u2192 *snap support 2*" in note
+      and "Remove the number" in note and "a number was added to the new one" in note and builder.renamed_note({}) == "")
+
+# the whole loop: forge_next renames, the card at the end says so
+def run_names(unique, genies):
+    key = "draft:1.2"
+    state = {"job": builder.JOB_GENIE, "plan": [{"name": "Get quote from Salesforce", "state": "built", "handle": "skl-A", "recipe_id": 5, "save_status": "PLATFORM"}],
+             "folder_id": "36484741", "card_ts": "1.9", "card_channel": "C1", "card_thread_ts": "1.2"}
+    rows = {key: dict(GROW, status=builder.STATUS_BUILDING, forge_state=json.dumps(state))}
+    api, slack_text = FakeWorkato(genies), []
+    def request(url, headers, payload=None, method="GET"):
+        if "slack.com" in url:
+            if payload and "text" in payload: slack_text.append(payload["text"] + json.dumps(payload.get("blocks") or ""))
+            return {"ok": True, "ts": "1.99"}, None
+        return api(url, headers, payload, method)
+    find = lambda table, rk: ((dict(rows[rk]) if rk in rows else None), None)
+    def save(table, row, fields): rows[fields["record_key"]] = json.loads(json.dumps(fields)); return True
+    common = {"action_value": key, "user_id": "U1", "channel": "C1", "thread_ts": "1.2", "message_ts": "1.6", "workato_api_token": "tok",
+              "analyst_skill_handle": "skl-S", "genie_creator": "python", "unique_names": unique}
+    with patch.object(builder.Table, "find", find), patch.object(builder.Table, "save", save), patch.object(builder, "_request", request):
+        builder.main(dict(common, action=builder.ACTION_INTEGRA_NEXT))
+        builder.main(dict(common, action=builder.ACTION_INTEGRA_RESULT))
+    return rows[key], api, slack_text
+
+stranger_g = [{"id": "gin-SAME", "name": "snap support", "folder_id": 36484741, "instructions": "not ours", "skills_count": 0}]
+row_on, api_on, texts_on = run_names("on", stranger_g)
+check("end to end, unique_names on: the genie is made as 'snap support 2', the old one untouched, and the card says so",
+      row_on["status"] == builder.STATUS_BUILT and row_on["id"] == "gin-NEW" and api_on.genies[1]["name"] == "snap support 2"
+      and api_on.genies[0]["instructions"] == "not ours" and any("Remove the number" in x and "snap support 2" in x for x in texts_on), texts_on[-1:] )
+row_off, api_off, texts_off = run_names("", stranger_g)
+check("end to end, unique_names blank: as before (the same-name genie is left alone, the build stops with the reason)",
+      row_off["status"] != builder.STATUS_BUILT and not [g for g in api_off.genies if g["name"] == "snap support 2"])
+
+# fallback to Integra: the reasons, and the build goes on
+why_state = {"job": builder.JOB_SKILL, "next": 0, "plan": [{"name": "Get quote"}, {"name": "Get invoice"}], "retry_count": 10,
+             "py_why": {"0": "input matches no field of search_sobjects"}}
+res = ResultStub(why_state, {"forge_status": "failed", "forge_error": "Integra's runtime has no builder tools"})
+builder.handle_integra_result(res)
+reason = res.saved["forge_state"]["plan"][0]["reason"]
+check("Integra fails after Python gave the skill up: the card gives both reasons",
+      "Integra:" in reason and "Python tried first and said: input matches no field" in reason, reason)
+tools_state = {"job": builder.JOB_SKILL, "next": 0, "plan": [{"name": "A"}, {"name": "B"}]}
+res = ResultStub(tools_state, {"forge_status": "failed", "forge_error": "the required recipe-builder edit tools are not available in this runtime",
+                               "integra_retry": "smart", "skill_builder": "python"})
+builder.handle_integra_result(res)
+check("with the Python builder on, 'Integra has no editing tools' fails that skill and the build goes on to the next (Python may build it)",
+      res.saved["forge_state"]["plan"][0]["state"] == "failed" and res.saved["forge_state"]["next"] == 1 and len(res.next) == 1, res.saved["forge_state"])
+res = ResultStub(tools_state, {"forge_status": "failed", "forge_error": "the required recipe-builder edit tools are not available in this runtime", "integra_retry": "smart"})
+res.integra_failed = lambda row, state, error: setattr(res, "stopped", error) or "build"
+builder.handle_integra_result(res)
+check("...but without it the whole build still stops at once, as before", hasattr(res, "stopped"))
+stub, done = run_py({"skill_builder": "python"}, no_build)
+check("python gave the skill up: the reason is kept for the card", "nothing fits" in stub.saved["forge_state"]["py_why"]["0"])
+
+class NoThreads(object):
+    def __init__(self, *a, **k): raise RuntimeError("can't start new thread")
+with patch.object(builder.concurrent.futures, "ThreadPoolExecutor", NoThreads):
+    out_nt, mcp_nt = run_build()
+check("where threads are not allowed the datapill pages are read one by one, and the skill is the same",
+      out_nt == whole and sorted(a["page"] for a in mcp_nt.names("recipe_builder_get_datapills")) == [1, 2, 3], out_nt)
+
+# ---- the third review: strict where a guess would build the wrong skill, small state, honest messages ----
+F2 = lambda **kw: {k: {"label": v, "control": "text", "type": "string"} for k, v in kw.items()}
+check("match_field: an input is never mapped to a field that only CONTAINS its words",
+      builder.match_field("id", F2(account_id="Account ID", name="Name", limit="Limit"), "Contact") == ""
+      and builder.match_field("quote_id", F2(parent_quote_id="Parent Quote ID"), "Quote") == ""
+      and builder.match_field("name", F2(sort_by_name="Sort by name")) == ""
+      and builder.match_field("number", F2(phone_number="Phone number")) == "")
+check("match_field: ...but 'Issue ID or key' is still the field for issue_key, and Id for an object's own id",
+      builder.match_field("issue_key", F2(id="Issue ID or key", fields="Output fields")) == "id"
+      and builder.match_field("contact_id", {"Id": {"label": "Record ID", "control": "text", "type": "string"}}, "Contact") == "Id")
+check("looks_secret: however it is spelled", all(builder.looks_secret(n) for n in
+      ("Private-Key", "Auth-Key", "Api.Key", "Social-Security-Number", "Pass word", "Password__c", "Client Secret", "access_token"))
+      and not any(builder.looks_secret(n) for n in ("Company Name", "Status Label", "Project Id", "Industry")))
+out, mcp = run_build(dict(SF, returns=[{"name": "Id"}, {"name": "Name"}, {"name": "Private-Key"}, {"name": "Pass word"}]),
+                     fields=FakeMcp.FIELDS + ("Private-Key", "Pass word"))
+check("a secret with dashes or spaces is left out of the skill", {"Private-Key", "Pass word"} <= set(out["left_out"])
+      and not any(k in ("private_key", "pass_word") for s_, p_, v, m in mcp.set_fields if isinstance(v, dict) for k in v))
+
+# a dropdown that only narrows the search is never chosen for the person
+class NarrowMcp(GateMcp):
+    """'Search By' is required but project_id exists without it: the dropdown does not decide the fields."""
+    def call(self, tool, **a):
+        if tool == "recipe_builder_get_input_schema" and a["step"] == 3:
+            self.read.add(3)
+            return ("```yaml\nsearch_by:\n  optional: false\n  label: Match type\n  type: string\n  control_type: select\n"
+                    "project_id:\n  optional: true\n  label: Project Id\n  type: integer\n  control_type: number\n```\n(page 1/1, 2 total)")
+        return GateMcp.call(self, tool, **a)
+mcp = NarrowMcp(options={"contains": ("Contains", []), "exact": ("Exact", [])})
+try:
+    builder.build_skill(mcp, RL, "snap", 123)
+    narrow = ""
+except builder.SkillUnsupported as exc:
+    narrow = str(exc)
+check("a required dropdown that does not decide the fields (a match type) is not guessed: SkillUnsupported, nothing set",
+      "requires 'search_by'" in narrow and "not a choice Python can make" in narrow and not [1 for s, p, v, m in mcp.set_fields if p == "search_by"], narrow)
+
+# an object dropdown takes exactly the plan's object, never a nearby one
+def obj_run(spec, **kw):
+    mcp = FakeMcp(required=("sobject_name",), **kw)
+    try:
+        return builder.build_skill(mcp, spec, "snap", 123, connections=CONNS), mcp, ""
+    except builder.SkillUnsupported as exc:
+        return None, mcp, str(exc)
+base = dict(SF, object_field=None, inputs=[{"name": "account_name", "field": "Name"}], returns=[{"name": "Id"}, {"name": "Name"}])
+out, mcp, err = obj_run(base)
+check("the object dropdown: the plan's object, and that only", out and ("sobject_name", "Account") == [(p, v) for s, p, v, m in mcp.set_fields if p == "sobject_name"][0])
+out, mcp, err = obj_run(dict(base, object="Quote"))
+check("...an object that is not an option is refused, not replaced by another", not out and "options of 'sobject_name'" in err
+      and not [1 for s, p, v, m in mcp.set_fields if p == "sobject_name"], err)
+out, mcp, err = obj_run(dict(base, inputs=[{"name": "email"}]))
+check("...an input the object has no field for is refused: it does not move on to Contact",
+      not out and "matches no field" in err and [v for s, p, v, m in mcp.set_fields if p == "sobject_name"] == ["Account"], err)
+
+class EmptyDropdown(FakeMcp):
+    def call(self, tool, **a):
+        if tool == "recipe_builder_get_picklist":
+            return "Found 0 of 0 options for 'sobject_name'"
+        return FakeMcp.call(self, tool, **a)
+try:
+    builder.build_skill(EmptyDropdown(required=("sobject_name",)), base, "snap", 123, connections=CONNS)
+    empty = ""
+except builder.SkillUnsupported as exc:
+    empty = str(exc)
+check("a dropdown that lists no options at all says so (a connection problem), not 'no option is called X'", "lists no options at all" in empty, empty)
+
+# the clock: a finished stage yields, it is not failed
+class SlowMcp(FakeMcp):
+    now = 0.0
+    def call(self, tool, **a):
+        self.now += 25.0
+        return FakeMcp.call(self, tool, **a)
+slow = SlowMcp()
+res = builder.build_skill(slow, SF, "snap", 123, connections=CONNS, clock=lambda: slow.now, yield_after=28)
+check("a stage that ran past the budget but finished hands over (yield) instead of failing", res.get("continue") and res["checkpoint"]["stage"] == 1, res)
+slow = SlowMcp()
+try:
+    builder.build_skill(slow, SF, "snap", 123, connections=CONNS, clock=lambda: slow.now)
+    late = ""
+except builder.SkillFailed as exc:
+    late = str(exc)
+check("...without yielding (one go) the clock still fails it", "out of time" in late, late)
+
+slow2 = SlowMcp()
+res2 = builder.build_skill(slow2, SF, "snap", 123, connections=CONNS, clock=lambda: slow2.now, yield_after=28,
+                           checkpoint={"stage": 1, "action": "search_sobjects", "recipe_id": 7, "handle": "skl-Z"})
+check("stage 2 on a slow connector (four calls, 100 s on this clock) finished: it yields, the clock does not fail it",
+      res2.get("continue") and res2["checkpoint"]["stage"] == 2, res2)
+slow3 = SlowMcp()
+try:
+    builder.build_skill(slow3, SF, "snap", 123, connections=CONNS, clock=lambda: slow3.now,
+                        checkpoint={"stage": 1, "action": "search_sobjects", "recipe_id": 7, "handle": "skl-Z"})
+    late2 = ""
+except builder.SkillFailed as exc:
+    late2 = str(exc)
+check("...in one go (no yielding) the same stage is failed by the clock", "out of time" in late2, late2)
+
+# the state stays small
+state_big = {"job": builder.JOB_SKILL, "next": 0, "plan": [{"name": "x"}], "py_tried": [0], "names_checked": [0], "py_why": {"0": "why"}, "py_ckpt": {"index": 0, "stage": 4}}
+builder.forget_skill(state_big, 0)
+check("a recorded skill leaves no building notes behind", all(k not in state_big for k in ("py_tried", "names_checked", "py_why", "py_ckpt")), state_big)
+state_big = {"renamed": [{"kind": "skill", "from": "a", "to": "b"}], "py_why": {"1": "x"}, "genie_name_checked": True, PY_PENDING if False else "py_pending": {}}
+builder.forget_build(state_big)
+check("a finished build leaves nothing but the outline", state_big == {}, state_big)
+many = {}
+for i in range(15):
+    builder.add_renamed(many, "skill", "A very long skill name number %d that goes on and on and on" % i, "A very long skill name number %d that goes on and on and on 2" % i)
+check("renames are kept few and short: six entries, the rest counted", len(many["renamed"]) == 6 and many["renamed_more"] == 9
+      and all(len(e["from"]) <= 40 and len(e["to"]) <= 40 for e in many["renamed"]) and len(json.dumps(many)) < 1200, len(json.dumps(many)))
+check("...and the note stays well under Slack's 3,000 characters", len(builder.renamed_note(many)) <= 900 and "9 more" in builder.renamed_note(many))
+
+res = ResultStub({"job": builder.JOB_SKILL, "next": 0, "plan": [{"name": "A"}, {"name": "B"}], "py_tried": [0], "names_checked": [0],
+                  "py_why": {"0": "w"}, "names_err": {}}, {"forge_status": "success", "forge_skills_json": json.dumps([
+                      {"handle": "skl-1", "name": "A", "recipe_id": 1, "save_status": "PLATFORM"}])})
+builder.handle_integra_result(res)
+sv = res.saved["forge_state"]
+check("a skill that is recorded takes its building notes with it (end to end through forge_result)",
+      sv["plan"][0]["state"] == "built" and not any(k in sv for k in ("py_tried", "names_checked", "py_why")), sv)
+huge = {"renamed": [{"kind": "skill", "from": "f" * 40, "to": "t" * 40} for _ in range(40)]}
+check("the note is capped even when the state somehow holds many entries", len(builder.renamed_note(huge)) <= 900)
+
+# a refused write while a build is part way is routed like every other write (retry or failure), not silently dropped
+class FailingSave(ResultStub):
+    def save(self, row, fields):
+        raise builder.StepError("The table refused the write")
+res = FailingSave(dict({"job": builder.JOB_SKILL, "next": 0, "plan": [{"name": "A"}], builder.PY_PENDING: {"job": builder.JOB_SKILL, "index": 0, "continue": True, "fields": {}}}), {})
+builder.handle_integra_result(res)
+check("forge_result for an unfinished build, table write refused: handled as a failure of this round (retry), not a crash",
+      "refused the write" in getattr(res, "failed", ""), getattr(res, "failed", None))
+
+# Integra failing after Python gave up: both reasons fit on the card
+long_why = {"job": builder.JOB_SKILL, "next": 0, "plan": [{"name": "A"}, {"name": "B"}], "retry_count": 10, "py_why": {"0": "input account_number matches no field of search_sobjects_soql: " + "x" * 80}}
+res = ResultStub(long_why, {"forge_status": "failed", "forge_error": "E" * 240})
+builder.handle_integra_result(res)
+reason = res.saved["forge_state"]["plan"][0]["reason"]
+check("with a long Integra error the Python reason is still there (each gets its own room)",
+      "Python tried first and said: input account_number matches no field" in reason and len(reason) <= builder.FAIL_DETAIL_CHARS, reason)
+res = ResultStub({"job": builder.JOB_SKILL, "next": 0, "plan": [{"name": "A"}, {"name": "B"}]},
+                 {"forge_status": "failed", "forge_error": "the required recipe-builder edit tools are not available in this runtime",
+                  "integra_retry": "smart", "skill_builder": "python"})
+builder.handle_integra_result(res)
+check("'no editing tools' with Python on says what to check, since the build goes on",
+      "Check the Integra genie's tool settings" in res.saved["forge_state"]["plan"][0]["reason"])
+
+# the genie's own name: the list can omit instructions; and a name taken at the last moment is numbered once
+def genie_name_run2(genies, get_instructions, mode="on"):
+    stub = GenieNameStub(inputs={"unique_names": mode})
+    st = builder.integra_state(stub.row)
+    real = lambda url, headers, payload=None, method="GET": ({"data": {"instructions": get_instructions}}, None)
+    with patch.object(builder, "list_genies", lambda headers: (genies, None)), patch.object(builder, "_request", real):
+        builder.ensure_unique_genie_name(stub, stub.row, st)
+    return st
+st = genie_name_run2([{"id": "gin-OWN", "name": "snap support"}], "x <!-- genie-console:build draft:1.2 -->")
+check("this setup's own genie is recognised when the list omits instructions (it is read): no rename", "genie_name" not in st and not st.get("renamed"))
+st = genie_name_run2([{"id": "gin-OWN", "name": "snap support"}], "someone else's")
+check("...and a stranger's genie with the same name still gets the number", st.get("genie_name") == "snap support 2")
+out, api = make([dict(stranger, id="gin-HID")], unlisted=["gin-HID"], state={"folder_id": "36484741"})
+check("without the rule, a name taken at the last moment is an error as before", "Could not create" in out["error"] and "renamed" not in out)
+api = FakeWorkato([dict(stranger, id="gin-HID")], unlisted=["gin-HID"])
+with patch.object(builder, "_request", api):
+    out = builder.create_genie_python("tok", GROW, "draft:1.2", {"folder_id": "36484741"}, ATT, "", SHARED, number_on_clash=True)
+check("with the rule it is numbered once and created (and says so)", out["genie_id"] == "gin-NEW" and out["renamed"] == ("snap support", "snap support 2")
+      and not out["error"], out)
+
+# unique_names=old: tidy the OLD one when it is clearly not in use
+RENAMES = []
+def fake_rename(token, kind, asset_id, new_name):
+    RENAMES.append((kind, asset_id, new_name)); return ""
+def old_run(recipes, attached, mode="old", rename=fake_rename):
+    stub = NameStub({"unique_names": mode}, state={"job": builder.JOB_SKILL, "next": 0, "folder_id": "36484741", "plan": [{"name": "Get quote"}]})
+    st = builder.integra_state(stub.row); RENAMES.clear()
+    with patch.object(builder, "folder_recipes", lambda token, folder: (recipes, None)), \
+            patch.object(builder, "attached_skill_recipes", lambda token: (attached, None)), patch.object(builder, "rename_asset", rename):
+        builder.ensure_unique_skill_name(stub, stub.row, st)
+    return stub, st
+dead = [{"id": 11, "name": "Support genie · Get quote", "running": False}]
+stub, st = old_run(dead, {11: 0})
+check("old mode, an old skill that is stopped and on no genie: it is renamed '(old)', the new one keeps the clean name, and it says so",
+      RENAMES == [("recipe", 11, "Support genie · Get quote (old)")] and not stub.parts and st["plan"][0]["name"] == "Get quote"
+      and st["renamed"][0]["kind"] == "old_skill" and "keeps the clean name" in builder.renamed_note(st), (RENAMES, st))
+stub, st = old_run([dict(dead[0], running=True)], {11: 0})
+check("old mode, the old skill is running: not touched, the new one gets a number", not RENAMES and st["plan"][0]["name"] == "Get quote 2")
+stub, st = old_run(dead, {11: 2})
+check("old mode, the old skill is on a genie: not touched, the new one gets a number", not RENAMES and st["plan"][0]["name"] == "Get quote 2")
+stub, st = old_run(dead, {11: 0}, rename=lambda token, kind, asset_id, new_name: "HTTP 403 no")
+check("old mode, the rename is refused: the new one gets a number and a warning says why",
+      st["plan"][0]["name"] == "Get quote 2" and any("could not rename" in w for w in stub.warnings))
+stub, st = old_run(dead, {11: 0}, mode="on")
+check("'on' never renames an old one", not RENAMES and st["plan"][0]["name"] == "Get quote 2")
+stub, st = old_run(dead + [{"id": 12, "name": "Support genie · Get quote (old)", "running": False}], {11: 0, 12: 0})
+check("old mode: '(old)' is taken, so '(old 2)'", RENAMES == [("recipe", 11, "Support genie · Get quote (old 2)")], RENAMES)
+
+def old_genie(state_name):
+    stub = GenieNameStub(inputs={"unique_names": "old"})
+    st = builder.integra_state(stub.row); RENAMES.clear()
+    real = lambda url, headers, payload=None, method="GET": ({"data": {"instructions": "other"}}, None)
+    with patch.object(builder, "list_genies", lambda headers: ([{"id": "gin-OLD", "name": "snap support", "state": state_name}], None)), \
+            patch.object(builder, "_request", real), patch.object(builder, "rename_asset", fake_rename):
+        builder.ensure_unique_genie_name(stub, stub.row, st)
+    return st
+st = old_genie("stopped")
+check("old mode, an old genie that is not started: renamed '(old)', the new one keeps the name",
+      RENAMES == [("genie", "gin-OLD", "snap support (old)")] and "genie_name" not in st and st["renamed"][0]["kind"] == "old_genie", (RENAMES, st))
+st = old_genie("started")
+check("old mode, a genie that is running is never renamed: the new one gets the number", not RENAMES and st["genie_name"] == "snap support 2")
+check("unique_names: blank/junk = off, on, old", [builder.unique_names_mode(PyStub(v)) for v in ({}, {"unique_names": "x"}, {"unique_names": "ON"}, {"unique_names": "old"})]
+      == ["off", "off", "on", "old"])
+
+# ---- the fourth review: the old one is only ever renamed when it is clearly idle ----
+def skills_api(pages):
+    """A fake /agentic/skills: `pages` is a list of lists of rows."""
+    def request(url, headers, payload=None, method="GET"):
+        page = int(url.rsplit("page=", 1)[1])
+        return ({"data": pages[page - 1]} if page <= len(pages) else {"data": []}), None
+    return request
+with patch.object(builder, "_request", skills_api([[{"provider_id": 5, "genies": [{"id": "gin-1"}]}, {"provider_id": 6, "genies_count": 0, "genies": []},
+                                                    {"provider_id": 7}, {"provider_id": 8, "genies_count": 2}]])):
+    got, err = builder.attached_skill_recipes("tok")
+check("attached skills: a list of genies counts, a count counts, zero is zero, and a row that says nothing counts as in use",
+      got == {5: 1, 6: 0, 7: 1, 8: 2} and not err, got)
+with patch.object(builder, "_request", skills_api([[{"provider_id": 5, "genies_count": 0}] * 50, [{"provider_id": 5, "genies_count": 3}]])):
+    got, err = builder.attached_skill_recipes("tok")
+check("attached skills: all pages are read (no 'total' needed) and a duplicate keeps the larger count", got == {5: 3} and not err, got)
+with patch.object(builder, "_request", skills_api([[{"provider_id": i, "genies_count": 0} for i in range(50)]] * 20)):
+    got, err = builder.attached_skill_recipes("tok")
+check("attached skills: a list too long to read to the end is an error, so nothing is renamed on a partial list", err and "more skills" in err)
+with patch.object(builder, "_request", lambda url, headers, payload=None, method="GET": (None, "HTTP 502")):
+    got, err = builder.attached_skill_recipes("tok")
+check("attached skills: a failed read is an error", err == "HTTP 502")
+
+# the skills of this very build are never 'old'
+stub = NameStub({"unique_names": "old"}, state={"job": builder.JOB_SKILL, "next": 1, "folder_id": "36484741", "retry_count": 0,
+                                                "plan": [{"name": "Get quote", "recipe_id": 12, "state": "built"}, {"name": "Get quote"}]},
+                specs={"s0": dict(SF, name="Get quote"), "s1": dict(SF, name="Get quote")})
+st = builder.integra_state(stub.row); RENAMES.clear()
+with patch.object(builder, "folder_recipes", lambda token, folder: ([{"id": 12, "name": "Support genie · Get quote", "running": False}], None)), \
+        patch.object(builder, "attached_skill_recipes", lambda token: ({12: 0}, None)), patch.object(builder, "rename_asset", fake_rename):
+    builder.ensure_unique_skill_name(stub, stub.row, st)
+check("two skills with the same name in one plan: the first one, built a moment ago, is never renamed; the second gets a number",
+      not RENAMES and st["plan"][1]["name"] == "Get quote 2", (RENAMES, st["plan"]))
+for label, extra in (("a checkpoint for it", {"py_ckpt": {"index": 0, "stage": 2, "recipe_id": 12}}), ("a first attempt already made", {"py_tried": [0]}), ("a retry under way", {"retry_count": 2})):
+    stub = NameStub({"unique_names": "old"}, state=dict({"job": builder.JOB_SKILL, "next": 0, "folder_id": "36484741", "plan": [{"name": "Get quote"}]}, **extra))
+    st = builder.integra_state(stub.row); RENAMES.clear()
+    with patch.object(builder, "folder_recipes", lambda token, folder: ([{"id": 12, "name": "Support genie · Get quote", "running": False}], None)), \
+            patch.object(builder, "attached_skill_recipes", lambda token: ({12: 0}, None)), patch.object(builder, "rename_asset", fake_rename):
+        builder.ensure_unique_skill_name(stub, stub.row, st)
+    check("the build of the skill has started ({}): the recipe in the folder is its own, nothing is renamed or renumbered".format(label),
+          not RENAMES and st["plan"][0]["name"] == "Get quote" and st["names_checked"] == [0])
+stub = NameStub({"unique_names": "old"}, state={"job": builder.JOB_SKILL, "next": 0, "folder_id": "36484741", "plan": [{"name": "Get quote"}]})
+st = builder.integra_state(stub.row); RENAMES.clear()
+with patch.object(builder, "folder_recipes", lambda token, folder: (dead, None)), patch.object(builder, "attached_skill_recipes", lambda token: ({}, "HTTP 500")), \
+        patch.object(builder, "rename_asset", fake_rename):
+    builder.ensure_unique_skill_name(stub, stub.row, st)
+check("old mode: if it cannot be told whether the old skill is in use, it is left alone and the new one gets a number",
+      not RENAMES and st["plan"][0]["name"] == "Get quote 2" and any("left alone" in w for w in stub.warnings))
+
+# genies: only a known idle state, only after reading them all
+def genie_old_run(genies, reads, mode="old"):
+    stub = GenieNameStub(inputs={"unique_names": mode}); st = builder.integra_state(stub.row); RENAMES.clear()
+    def request(url, headers, payload=None, method="GET"):
+        gid = url.rsplit("/", 1)[-1]
+        r = reads.get(gid)
+        return ((None, "HTTP 502") if r is None else ({"data": {"instructions": r}}, None))
+    with patch.object(builder, "list_genies", lambda headers: (genies, None)), patch.object(builder, "_request", request), patch.object(builder, "rename_asset", fake_rename):
+        builder.ensure_unique_genie_name(stub, stub.row, st)
+    return stub, st
+for state_name in ("starting", "paused", "", None, "started"):
+    stub, st = genie_old_run([{"id": "gin-A", "name": "snap support", "state": state_name}], {"gin-A": "other"})
+    check("old mode: a genie in state {!r} is not known to be idle: not renamed, the new one gets a number".format(state_name), not RENAMES and st["genie_name"] == "snap support 2")
+for state_name in ("stopped", "inactive"):
+    stub, st = genie_old_run([{"id": "gin-A", "name": "snap support", "state": state_name}], {"gin-A": "other"})
+    check("old mode: a {} genie is renamed".format(state_name), RENAMES == [("genie", "gin-A", "snap support (old)")])
+stub, st = genie_old_run([{"id": "gin-A", "name": "snap support", "state": "stopped"}], {})
+check("old mode: when the genie cannot be read it is left alone (it could be this setup's own): number, a warning, never a rename",
+      not RENAMES and st["genie_name"] == "snap support 2" and any("could not read" in w for w in stub.warnings))
+stub, st = genie_old_run([{"id": "gin-A", "name": "snap support", "state": "stopped"}, {"id": "gin-B", "name": "Snap Support", "state": "stopped"}],
+                         {"gin-A": "other", "gin-B": "x <!-- genie-console:build draft:1.2 -->"})
+check("every genie of that name is read: one of them is this setup's own, so nothing is renamed or numbered", not RENAMES and "genie_name" not in st)
+
+def old_with(plan, index, specs, recipes, attached):
+    stub = NameStub({"unique_names": "old"}, state={"job": builder.JOB_SKILL, "next": index, "folder_id": "36484741", "plan": plan}, specs=specs)
+    st = builder.integra_state(stub.row); RENAMES.clear()
+    with patch.object(builder, "folder_recipes", lambda token, folder: (recipes, None)), \
+            patch.object(builder, "attached_skill_recipes", lambda token: (attached, None)), patch.object(builder, "rename_asset", fake_rename):
+        builder.ensure_unique_skill_name(stub, stub.row, st)
+    return stub, st
+stale = [{"id": 12, "name": "Support genie \u00b7 Get quote", "running": False}]
+stub, st = old_with([{"name": "Quote lookup", "recipe_id": 12, "state": "built"}, {"name": "Get quote"}], 1,
+                    {"s0": dict(SF, name="Quote lookup"), "s1": dict(SF, name="Get quote")}, stale, {12: 0})
+check("a recipe this build already made is never 'old', whatever it is called now", not RENAMES and st["plan"][1]["name"] == "Get quote 2")
+stub, st = old_with([{"name": "Get quote"}, {"name": "Get quote"}], 0, {"s0": dict(SF, name="Get quote"), "s1": dict(SF, name="Get quote")}, stale, {12: 0})
+check("two skills of the same name still to build: no old one is renamed for either, the first is numbered", not RENAMES and st["plan"][0]["name"] == "Get quote 2")
+out, mcp = run_build(dict(SF, returns=[{"name": "Id"}, {"name": "Name"}, {"name": "Region", "description": "Region to Kentucky"}]), fields=FakeMcp.FIELDS + ("Region",))
+check("a description that only looks like a secret once its words are run together does not remove a field",
+      "Region" not in out["left_out"] and any("Region" in v for s_, p_, v, m in mcp.set_fields if p_ == "result" and isinstance(v, dict)), out["left_out"])
+
+# the note never contradicts itself
+both = {"renamed": [{"kind": "skill", "from": "Get quote", "to": "Get quote 2"}, {"kind": "old_skill", "from": "Get quote", "to": "Get quote (old)"}]}
+check("a number on the new one and a rename of an old one: the note does not say the new one keeps the clean name",
+      "keeps the clean name" not in builder.renamed_note(both) and "a number was added to the new one" in builder.renamed_note(both)
+      and "renamed an old one that was not in use" in builder.renamed_note(both))
+check("only an old one renamed: the note says the new one keeps the clean name",
+      "keeps the clean name" in builder.renamed_note({"renamed": [{"kind": "old_skill", "from": "a", "to": "a (old)"}]}))
+
+# both reasons and the hint fit when Integra has no tools
+res = ResultStub({"job": builder.JOB_SKILL, "next": 0, "plan": [{"name": "A"}, {"name": "B"}], "py_why": {"0": "input account_number matches no field of search_sobjects: " + "y" * 60}},
+                 {"forge_status": "failed", "forge_error": "the required recipe-builder edit tools are not available in this runtime " + "z" * 100, "integra_retry": "smart", "skill_builder": "python"})
+builder.handle_integra_result(res)
+reason = res.saved["forge_state"]["plan"][0]["reason"]
+check("Integra has no tools and Python gave the skill up: both reasons and what to check are on the card",
+      "Python tried first and said: input account_number matches no field" in reason and reason.endswith("Check the Integra genie's tool settings.")
+      and len(reason) <= builder.FAIL_DETAIL_CHARS, reason)
+check("a description is read as prose: 'Region to Kentucky' is not a token, a field called 'Token' still is",
+      not builder.looks_secret("Region to Kentucky", squash=False) and builder.looks_secret("Token") and builder.looks_secret("Pass word")
+      and not builder.looks_secret("Customer to Kenya", squash=False))
+
+# the new inputs are in the schema the user pastes into Workato, with the right defaults in their words
+schema = {f["name"]: f for f in json.load(open(os.path.join(HERE, "builder_input_schema.py")))}
+check("builder_input_schema: the three new inputs are there, optional, and say what blank means",
+      all(n in schema and schema[n]["optional"] for n in ("skill_builder", "genie_creator", "integra_retry"))
+      and "integra (the default" in schema["skill_builder"]["hint"] and "integra (the default" in schema["genie_creator"]["hint"]
+      and "old (the default" in schema["integra_retry"]["hint"] and "smart (the default)" not in schema["integra_retry"]["hint"])
+check("the hints say the console recipe should skip 'Assign task to genie' for an empty task, and that a same-name genie is left alone",
+      all("Assign task to genie" in schema[n]["hint"] for n in ("skill_builder", "genie_creator"))
+      and "or name" not in schema["genie_creator"]["hint"] and "shares the name" in schema["genie_creator"]["hint"])
+check("the defaults in the code are the ones the hints name",
+      builder.skill_builder_mode("") == "integra" and builder.genie_creator_mode("") == "integra" and builder.retry_mode("") == "old")
+
+# a plan whose input names are human words ('quote number', 'quote ID') is built, not refused
+pi = builder.plain_inputs
+check("plain_inputs: human names become snake_case words, plain names are left alone",
+      [i["name"] for i in pi([{"name": "quote number"}, {"name": "quote ID"}])] == ["quote_number", "quote_id"]
+      and [i["name"] for i in pi([{"name": "account_id"}, {"name": "Name"}])] == ["account_id", "Name"]
+      and [i["name"] for i in pi([{"name": "Opportunity Id"}])] == ["opportunity_id"])
+check("plain_inputs: the plan's example becomes the description when there is none",
+      pi([{"name": "quote ID", "example": "the record id"}])[0]["description"] == "the record id"
+      and pi([{"name": "a", "description": "own", "example": "x"}])[0]["description"] == "own")
+check("plain_inputs: nothing, a nameless input, a clash or a non-list is refused ([])",
+      pi([]) == [] and pi(None) == [] and pi([{"name": "??"}]) == [] and pi([{"name": "Quote ID"}, {"name": "quote_id"}]) == []
+      and pi(["x"]) == [])
+check("plain_inputs: the words still find the field ('quote_id' finds Id on the Quote, 'quote_number' finds Quote Number)",
+      builder.match_field("quote_id", {"Id": {}, "Name": {"label": "Quote Number"}}, "SBQQ__Quote__c") == "Id"
+      and builder.match_field("quote_number", {"Id": {}, "Name": {"label": "Quote Number"}}, "SBQQ__Quote__c") == "Name")
+
+# the recipe digest for the plan job
+check("plan_digest_mode: blank and anything else is off (the old way); on is on",
+      builder.plan_digest_mode("") == "off" and builder.plan_digest_mode("x") == "off" and builder.plan_digest_mode(" ON ") == "on")
+PILL_A = "#{_dp('{\"pill_type\":\"output\",\"provider\":\"salesforce\",\"line\":\"ab12\",\"path\":[\"Quote__c\",{\"path_element_type\":\"current_item\"},\"Account__r\",\"Id\"]}')}"
+MINI = {"id": 7, "name": "Quote sync", "running": True, "code": json.dumps({
+    "keyword": "trigger", "provider": "salesforce", "name": "new_record", "input": {"sobject_name": "Quote__c", "field_list": "Id\nName"},
+    "block": [{"keyword": "if", "input": {"operand": "and", "conditions": [{"operand": "present", "lhs": PILL_A}]}, "block": [
+        {"keyword": "action", "provider": "netsuite_rest", "name": "create_record", "input": {
+            "ns_object": "salesorder", "custbody_sf_id": PILL_A, "password": "hunter2", "memo": "x" * 80, "uuid": "u"}},
+        {"keyword": "catch", "block": [{"keyword": "action", "provider": "logger", "name": "log", "input": {"message": "boom"}}]}]}]})}
+facts = {"selected": {}, "used": {}, "set": {}}
+text, is_skill = builder.digest_recipe(MINI, {}, facts)
+check("digest_recipe: steps, the pill as its field name, a long literal cut, a secret hidden, no uuid, the error branch left out",
+      "netsuite_rest.create_record" in text and "<salesforce.Quote__c.Account__r.Id>" in text and "password=(hidden)" in text
+      and "hunter2" not in text and "x" * 80 not in text and "uuid" not in text and "boom" not in text and not is_skill)
+check("digest_recipe: collects the selected, set and used fields",
+      facts["selected"].get(("salesforce", "Quote__c")) == {"Id", "Name"} and "custbody_sf_id" in facts["set"][("netsuite_rest", "salesorder")]
+      and "ns_object" not in facts["set"][("netsuite_rest", "salesorder")] and "Quote__c.Account__r.Id" in facts["used"]["salesforce"])
+check("digest_recipe: a recipe whose trigger is a skill is left out; broken code gives nothing",
+      builder.digest_recipe({"id": 1, "name": "s", "code": json.dumps({"provider": "workato_skill", "keyword": "trigger"})})[1] is True
+      and builder.digest_recipe({"id": 2, "name": "b", "code": "{not json"}) == ("", False))
+real_request = builder._request
+builder._request = lambda url, headers, payload=None, method="GET": (
+    ({"id": 7, "name": "Quote sync", "running": True, "code": MINI["code"]}, None) if url.endswith("/recipes/7") else (None, "HTTP 404 nope"))
+warn = []
+digest = builder.recipe_digest("t", [{"id": 7, "name": "Quote sync"}, {"id": 8, "name": "Gone"}], warn)
+builder._request = real_request
+check("recipe_digest: reads each recipe, lists the fields first, names a recipe it could not read, warns",
+      digest.startswith("1 of 2 recipes") and "not read: Gone" in digest and "\nFIELDS\n" in digest and "\nRECIPES\n" in digest
+      and "#7 Quote sync" in digest and warn and "Gone" in warn[0])
+builder._request = lambda *a, **k: (None, "HTTP 500")
+check("recipe_digest: nothing readable gives '' (the plan then goes as before)",
+      builder.recipe_digest("t", [{"id": 7, "name": "q"}], []) == "")
+builder._request = real_request
+row_d = {"genie_name": "g", "invoke_keyword": "k", "persona": "", "workato_projects": "[]", "recipes": "[]", "lookup_tables": "[]",
+         "data_tables": "[]", "genie_purpose": "p"}
+plain_task = builder.integra_task(row_d, "draft:1.2", {"job": builder.JOB_PLAN, "folder_id": 5})
+digest_task = builder.integra_task(row_d, "draft:1.2", {"job": builder.JOB_PLAN, "folder_id": 5}, digest="DIGEST BODY")
+check("integra_task: no digest = the task as before; a digest adds one job line and one block, after the job",
+      "recipe_digest" not in plain_task and "<recipe_digest>" not in plain_task
+      and digest_task.count("<recipe_digest>\nDIGEST BODY\n</recipe_digest>") == 1 and "recipe_digest: " in digest_task
+      and digest_task.index("</forge_job>") < digest_task.rindex("<recipe_digest>")
+      and digest_task.replace("recipe_digest: " + builder.DIGEST_NOTE + "\n", "").split("\n\n<recipe_digest>")[0] == plain_task)
+check("builder_input_schema: plan_digest is there, optional, and says blank means off",
+      "plan_digest" in schema and schema["plan_digest"]["optional"] and "off (the default" in schema["plan_digest"]["hint"])
+
+# a plan that lists its fields as `outputs` (the name in Integra's output schema) is read like one with `returns`
+plan_out = builder._integra_plan(json.dumps([{"name": "Get quote", "outputs": ["Id", "Name"]},
+                                              {"name": "B", "returns": [{"name": "X"}], "outputs": ["Y"]}, {"name": "C"}]))
+check("_integra_plan: outputs become returns; returns wins; an entry with neither is left alone",
+      plan_out[0]["returns"] == [{"name": "Id"}, {"name": "Name"}] and plan_out[1]["returns"] == [{"name": "X"}]
+      and "returns" not in plan_out[2] and plan_out[0]["outputs"] == ["Id", "Name"])
+
 print()
 print("{} failed: {}".format(len(failures), ", ".join(failures)) if failures else "all passed")
 sys.exit(1 if failures else 0)

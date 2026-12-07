@@ -39,6 +39,23 @@
     "parse_output": "boolean_conversion"
   },
   {
+    "control_type": "checkbox",
+    "label": "Alert updated",
+    "name": "alert_updated",
+    "type": "boolean",
+    "optional": true,
+    "render_input": "boolean_conversion",
+    "parse_output": "boolean_conversion"
+  },
+  {
+    "control_type": "integer",
+    "label": "Retries",
+    "name": "retries",
+    "type": "integer",
+    "optional": true,
+    "parse_output": "integer_conversion"
+  },
+  {
     "control_type": "text",
     "label": "Skipped because",
     "name": "skipped",

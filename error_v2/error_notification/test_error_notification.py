@@ -3141,5 +3141,67 @@ class TestRealExport(unittest.TestCase):
         self.assertEqual(len(en.normalize_history(rows, ctx)), len(rows))
 
 
+class TestTriggerParameters(unittest.TestCase):
+    """The error recipe's trigger (error_v2/error_alert_recipe_input_schema.json, the live trigger of 44908641) lets a caller steer the email.
+    Each new field rides to this step: five become step inputs (the live recipe keeps today's value when the caller leaves them blank), the
+    others travel in config_json under the setting's own name. Every old field stays (2026-12-01: dropping fields made the user angry)."""
+
+    OLD = ["to_email_address", "subject", "allowed_user_ids", "allowed_jira_user_ids", "mail_msg", "job_url", "recipe_name", "error_details",
+           "priority", "sourceSystem", "targetSystem", "sourceObject", "targetObject", "ErroredApp", "ErroredAction", "stepNumber", "retry_count",
+           "file_name", "file_content", "column1Name", "column1Width", "column2Name", "column2Width", "column3Name", "column3Width",
+           "column4Name", "column4Width", "column5Name", "column5Width", "frequency", "error_limit", "dataArray", "sch_run", "reprocess",
+           "calling_master_job_id", "is_Repeated", "ai", "retry_keywords", "ai_instructions", "auto_escalate", "run_mode", "summary_to",
+           "dry_run", "slack_channel_id", "slack_features", "slack_buttons", "reprocess_via_slack", "allowed_jira_ticket_creation",
+           "auto_create_jira_ticket", "jira_ticket_via_slack", "slack_mention", "slack_thread_ts", "slack_trigger_payload"]
+    # trigger field -> the setting of this step it becomes
+    NEW = {"email_detail": "detail", "email_sections": "sections", "email_show_sections": "show_sections",
+           "email_hide_sections": "hide_sections", "email_look": "look", "email_subject_format": "subject_format",
+           "email_max_table_rows": "max_table_rows", "email_show_developer": "show_developer", "email_show_editor": "show_editor",
+           "email_history": "history", "escalate_after": "escalate_after", "runbook_url": "runbook_url",
+           "integration_name": "integration_name", "owner": "owner", "respond_within": "respond_within",
+           "business_impact": "business_impact"}
+
+    @classmethod
+    def setUpClass(cls):
+        path = os.path.join(os.path.dirname(HERE), "error_alert_recipe_input_schema.json")
+        with open(path, encoding="utf-8") as handle:
+            cls.fields = json.load(handle)
+        cls.by = {f["name"]: f for f in cls.fields}
+
+    def test_every_old_field_is_still_there(self):
+        self.assertEqual([n for n in self.OLD if n not in self.by], [])
+
+    def test_the_new_fields_are_optional_text_with_a_hint(self):
+        for name in self.NEW:
+            f = self.by[name]
+            self.assertEqual((f["control_type"], f["type"], f["optional"]), ("text", "string", True), name)
+            self.assertTrue(f["hint"].strip(), name)
+
+    def test_each_new_field_becomes_a_real_setting_of_this_step(self):
+        names = {spec[0] for spec in en.SETTINGS}
+        for trigger, setting in self.NEW.items():
+            self.assertIn(setting, names, trigger)
+
+    def test_no_name_is_listed_twice_and_nothing_else_was_added(self):
+        listed = [f["name"] for f in self.fields]
+        self.assertEqual(len(listed), len(set(listed)))
+        self.assertEqual(sorted(set(listed) - set(self.OLD)), sorted(self.NEW))
+
+    def test_the_section_names_in_the_hints_are_the_real_ones(self):
+        for name in ("email_sections", "email_show_sections", "email_hide_sections"):
+            for section in [n for n, _ in en.SECTION_HELP]:
+                self.assertIn(section, self.by[name]["hint"], (name, section))
+
+    def test_settings_arrive_through_config_json_and_blank_means_the_default(self):
+        cfg = en.settings({"config_json": json.dumps({"sections": "hero,error", "hide_sections": "history", "history": "no", "escalate_after": "7",
+                                                       "owner": "Team A"}), "detail": "brief"})
+        cfg = cfg[0] if isinstance(cfg, tuple) else cfg
+        self.assertEqual((cfg["sections"], cfg["hide_sections"], cfg["history"], cfg["escalate_after"], cfg["owner"], cfg["detail"]),
+                         ("hero,error", "history", False, 7, "Team A", "brief"))
+        blank = en.settings({"config_json": json.dumps({k: "" for k in self.NEW.values()})})
+        blank = blank[0] if isinstance(blank, tuple) else blank
+        self.assertEqual((blank["history"], blank["escalate_after"], blank["sections"]), (True, 5, ""))
+
+
 if __name__ == "__main__":
     unittest.main()

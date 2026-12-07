@@ -553,6 +553,14 @@
   },
   {
     "control_type": "text",
+    "label": "Banner style",
+    "name": "banner_style",
+    "type": "string",
+    "optional": true,
+    "hint": "light (default): pale slate gradient banners with dark text. dark = blue to violet gradient banners with white text"
+  },
+  {
+    "control_type": "text",
     "label": "Max width (px)",
     "name": "max_width",
     "type": "string",
