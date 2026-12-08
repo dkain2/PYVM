@@ -1,0 +1,281 @@
+{
+ "about": "Integra's real failure messages from dev, 2026-12-08 (ids replaced). tools_missing = the message says its runtime lacks tools.",
+ "messages": [
+  {
+   "text": "Build blocked at step 1 and later builder steps: duplicate existing skill recipes were found, and the required recipe builder mutation tools are unavailable in this session, so I cannot pull, repair, validate, or push the skill.",
+   "tools_missing": true
+  },
+  {
+   "text": "Build blocked at step 1: the session does not expose the recipe builder edit tools needed to pull or initialize and configure the skill recipe. Without those tools, I cannot complete or validate the skill build.",
+   "tools_missing": true
+  },
+  {
+   "text": "Build failed after initialization because the session does not expose the necessary recipe editing tools beyond schema read/list operations. I could not configure the skill steps or push the recipe.",
+   "tools_missing": true
+  },
+  {
+   "text": "Build failed at step 1 because the needed recipe builder methods are unavailable here: recipe_list, recipe_builder_pull, recipe_builder_set_input_field, recipe_builder_add_step, recipe_builder_get_datapills, recipe_builder_show, and recipe_builder_push are not exposed.",
+   "tools_missing": true
+  },
+  {
+   "text": "Build failed at step 1/3 because the recipe-builder session did not expose the step-creation/edit flow needed to add the lookup and return branches. Tool errors included 'Step not found' when updating or inspecting steps beyond the trigger.",
+   "tools_missing": false
+  },
+  {
+   "text": "Build failed at step 1: the required recipe builder creation/edit tools are unavailable in this tool context, so I could not initialize or update the skill recipe.",
+   "tools_missing": true
+  },
+  {
+   "text": "Build failed at step 2 because the recipe-builder mutation tools needed to configure the trigger, add the Salesforce lookup, map result fields, validate, and push the recipe are unavailable in this environment.",
+   "tools_missing": true
+  },
+  {
+   "text": "Build failed at step 3 because recipe editing tools needed to add action steps and inspect datapills are unavailable in this session. I could not complete or save the skill safely.",
+   "tools_missing": true
+  },
+  {
+   "text": "Build failed at step 3: the builder tools needed to add and configure the lookup action are not available here, so the skill cannot be completed or pushed.",
+   "tools_missing": true
+  },
+  {
+   "text": "Build failed at step 3: the recipe builder session had no step 2, and the available toolset did not provide a step-add operation to create the Salesforce lookup and return steps.",
+   "tools_missing": true
+  },
+  {
+   "text": "Build failed at step 3: the recipe has no step 2 yet, so the Salesforce lookup could not be configured. The builder returned 'Step not found: 2' on both schema lookup and step update.",
+   "tools_missing": false
+  },
+  {
+   "text": "Build failed at step 5 while configuring Salesforce action search_sobjects_soql: the required query field rejected input binding and accepted only plaintext, so the lookup could not be configured with quote_id or quote_number.",
+   "tools_missing": false
+  },
+  {
+   "text": "Build failed at steps 3-8: the available tools do not include the required recipe builder editing calls such as add step, get datapills, show recipe, and push. Without them I cannot complete or validate the skill.",
+   "tools_missing": true
+  },
+  {
+   "text": "Build stopped after configuring step 1 because the required recipe builder actions for adding steps, reading datapills, validating, and pushing are not available in this tool session. Without those tools I cannot build a correct read-only Salesforce lookup skill end to end.",
+   "tools_missing": true
+  },
+  {
+   "text": "Build stopped after step 2 because the required recipe-builder actions are unavailable here: add step, get datapills, show recipe, pull recipe, and push recipe. Without them I cannot build or save the lookup skill.",
+   "tools_missing": true
+  },
+  {
+   "text": "Build stopped after trigger setup: this runtime does not expose the recipe-builder tools needed to add the Salesforce lookup, map datapills, add return branches, run recipe validation, or push the recipe.",
+   "tools_missing": true
+  },
+  {
+   "text": "Build stopped at step 5/7 because the required recipe builder tools to inspect datapills and validate the recipe are unavailable in this session. Without them I cannot map each return field safely or verify there are no invalid datapills before push.",
+   "tools_missing": true
+  },
+  {
+   "text": "Cannot build skill at step 1-8: the recipe builder mutation tools needed to create or update the skill recipe are unavailable in this environment.",
+   "tools_missing": true
+  },
+  {
+   "text": "Cannot build the skill because the recipe builder edit tools needed for this job are unavailable here. I was able to inspect the existing recipe, but not open or update it in a builder session.",
+   "tools_missing": true
+  },
+  {
+   "text": "Cannot build the skill because the required recipe builder actions are unavailable in this tool session, including recipe_builder_pull, recipe_builder_set_input_field, recipe_builder_add_step, recipe_builder_get_input_schema, recipe_builder_get_datapills, recipe_builder_show, and recipe_builder_push.",
+   "tools_missing": true
+  },
+  {
+   "text": "Cannot build this skill in this session because required builder tools are unavailable, including recipe_list, recipe_builder_init_skill, recipe_builder_pull, recipe_builder_add_step, recipe_builder_get_datapills, recipe_builder_show, and recipe_builder_push.",
+   "tools_missing": true
+  },
+  {
+   "text": "Cannot complete build_skill: the available toolset does not include the recipe builder session tools needed for this job (such as init/pull/add step/set input field/show/push).",
+   "tools_missing": true
+  },
+  {
+   "text": "Connection selection failed at step 4: multiple active Salesforce connections exist, and no `connections` were provided in the job. The target folder has no recipes, so I could not safely infer which Salesforce connection to reuse.",
+   "tools_missing": false
+  },
+  {
+   "text": "Connection selection failed at step 4: salesforce connection <id> is inactive and was not applied. I could not proceed to build and validate the Salesforce lookup skill without an active reusable connection.",
+   "tools_missing": false
+  },
+  {
+   "text": "Could not complete create_genie because the available tools in this session do not include the required genie_create, genie_update, or genie_get operations. I confirmed the target folder only contains duplicate skill recipes, but I cannot create or resume the genie itself without those genie tools.",
+   "tools_missing": true
+  },
+  {
+   "text": "Could not complete create_genie because the required genie create/list/get/update tools were not available in this environment, so I could not safely reuse or create the genie in the target folder. I did verify the target folder currently contains only duplicate skill recipes and no genie state could be checked.",
+   "tools_missing": true
+  },
+  {
+   "text": "Could not complete create_genie because the required genie create/update tools are not available in this tool environment. I could confirm the target folder already has multiple duplicate skill recipes named \"snap · Get quote from Salesforce\", but I cannot create or resume the genie itself here.",
+   "tools_missing": true
+  },
+  {
+   "text": "Could not complete field mapping at step 5: the lookup step's datapills/output schema were not available for the Salesforce get_custom_object action, and an ID datapill path check already failed on the if step. Without valid datapills, I cannot build the required per-field return mapping safely.",
+   "tools_missing": false
+  },
+  {
+   "text": "Could not complete the genie creation because the required genie create/update/list/get tools are not available in this session.",
+   "tools_missing": true
+  },
+  {
+   "text": "Failed at step 1: the folder already contains a same-named recipe, but the available tools in this run did not include the builder pull/edit operations required to reuse and fix it or continue the full build.",
+   "tools_missing": true
+  },
+  {
+   "text": "Failed at step 3 while configuring the Salesforce lookup: recipe_builder_get_picklist returned 'API error: Salesforce subdomain name of your organization is not present'. The source recipe also points to inactive Salesforce connection <id>, so the…(truncated here)",
+   "tools_missing": false
+  },
+  {
+   "text": "Failed at step 3: after creating the skill recipe, step 2 did not exist, so the Salesforce lookup action could not be set or configured. The builder returned 'Step not found: 2' for both input schema and step update attempts.",
+   "tools_missing": false
+  },
+  {
+   "text": "Failed before genie create: no genie management tool is available in this session. I could not look up, create, or update the genie in folder <id>, so I could not safely complete the create_genie job.",
+   "tools_missing": true
+  },
+  {
+   "text": "Failed to create or update the genie because the required genie management tools are unavailable in this session. I could not perform `genie_create`, `genie_update`, or `genie_get`, so the job could not be completed.",
+   "tools_missing": true
+  },
+  {
+   "text": "Failed to create the genie because target_folder_id <id> was not accessible: Folder not found or doesn't belong to the user.",
+   "tools_missing": false
+  },
+  {
+   "text": "Genie creation failed at step 1: target_folder_id <id> returned 404 \"Folder not found or doesn't belong to the user\". No genie was created.",
+   "tools_missing": false
+  },
+  {
+   "text": "I cannot build this skill in the current environment because the recipe builder write tools needed for the job are unavailable. The available tools only exposed connection listing, so I could not create or update the recipe.",
+   "tools_missing": true
+  },
+  {
+   "text": "I cannot complete build_skill here because the available toolset is missing required recipe builder operations such as recipe_list, recipe_builder_init_skill, recipe_builder_add_step, recipe_builder_set_input_field, recipe_builder_get_input_schema, recipe_builder_get_datapills, recipe_builder_show, and workflow return configuration.",
+   "tools_missing": true
+  },
+  {
+   "text": "I can’t complete `create_genie` because the required genie create/list/get/update tools are not available in this environment. No genie was created or modified.",
+   "tools_missing": true
+  },
+  {
+   "text": "I can’t complete build_skill here: the session lacks the recipe builder mutation tools needed to list recipes in the target folder, initialize or pull the skill recipe, add/configure steps, inspect datapills, and save the recipe.",
+   "tools_missing": true
+  },
+  {
+   "text": "I can’t complete build_skill with the available toolset: the required recipe builder write operations are unavailable in this environment. Missing capabilities include listing target-folder recipes, initializing or pulling the skill recipe, adding/configuring steps, reading datapills, validating, and pushing.",
+   "tools_missing": true
+  },
+  {
+   "text": "I could create the skill shell, but the required builder operations to set trigger fields, add/configure steps, inspect datapills, and push the recipe are not available in this toolset, so the skill cannot be completed in this run.",
+   "tools_missing": true
+  },
+  {
+   "text": "I could initialize the skill recipe, but this workspace session does not expose the required recipe-builder tools to continue (such as setting trigger fields, adding/updating steps, selecting connections, showing, and pushing). The skill was not built.",
+   "tools_missing": true
+  },
+  {
+   "text": "I could not complete create_genie because the available toolset in this session does not include the required genie management operations (`genie_list`, `genie_create`, `genie_update`, `genie_get`). Without those tools I cannot safely create or resume the genie in the target folder.",
+   "tools_missing": true
+  },
+  {
+   "text": "I could not complete create_genie because the available toolset in this session does not include the required genie_create, genie_update, genie_get, or genie_list operations. Without those genie management tools, I cannot create or resume the genie in the target folder.",
+   "tools_missing": true
+  },
+  {
+   "text": "I could not complete the build because the required recipe builder tools for editing, configuring, validating, and pushing the skill are not available in this session.",
+   "tools_missing": true
+  },
+  {
+   "text": "I could not create or resume the genie because retry lookup requires genie_list/genie_get access, but those tools are not available in this session. I also confirmed the target folder's recipe list is empty, so I could not infer an existing retry target from target-folder assets.",
+   "tools_missing": true
+  },
+  {
+   "text": "I could not create or resume the genie because the available tools in this session do not include genie_create, genie_update, or genie_get. Retry lookup also found no existing genie named snap in the target folder.",
+   "tools_missing": true
+  },
+  {
+   "text": "I could not create or resume the genie because the available toolset in this session does not include the required genie_create, genie_list, genie_get, or genie_update operations. I only verified the target folder currently contains duplicate skill recipes for the same lookup, but I could not attach skills or create the genie itself.",
+   "tools_missing": true
+  },
+  {
+   "text": "I could not create or resume the genie because the required genie management tools are not available in this session. I confirmed the target folder recipe list, but there is no accessible tool here to list, get, create, or update genies.",
+   "tools_missing": true
+  },
+  {
+   "text": "I could not create or resume the genie because the required genie management tools were not available in this session, so I could not safely find or create the target genie in folder <id>.",
+   "tools_missing": true
+  },
+  {
+   "text": "I could not create or resume the genie because the required genie management tools were not available in this session. I verified the target folder and found no existing genie state to update, but without genie_create/genie_list/genie_get/genie_update I cannot complete the create_genie job.",
+   "tools_missing": true
+  },
+  {
+   "text": "I could not create or update the genie because the available toolset in this session does not include the required genie management operations (`genie_create`, `genie_update`, `genie_get`, `genie_list`). I also could not verify attachable skill handles beyond the shared skill with the tools provided.",
+   "tools_missing": true
+  },
+  {
+   "text": "I could not read the project's recipes from the provided folders, and the job did not include a usable recipe digest. Without readable recipe definitions, I cannot safely plan lookup skills or their fields.",
+   "tools_missing": false
+  },
+  {
+   "text": "I could not run the required recipe builder actions for this build_skill job. The available toolset here does not expose the builder steps needed to create, configure, validate, and push the skill.",
+   "tools_missing": true
+  },
+  {
+   "text": "I couldn’t complete create_genie because the required genie create/update/get tools are not available in this environment, so I can’t create or verify the genie in the target folder.",
+   "tools_missing": true
+  },
+  {
+   "text": "I couldn’t complete create_genie because the required genie management tools are not available in this session. I could verify the Workato Genie connector exists, but I cannot create, update, or fetch a genie without genie_create/genie_update/genie_get/genie_list.",
+   "tools_missing": true
+  },
+  {
+   "text": "I couldn’t complete create_genie because the required genie management tools are unavailable in this session. I don’t have access to genie_list, genie_create, genie_update, or genie_get to create or resume the genie in folder <id>.",
+   "tools_missing": true
+  },
+  {
+   "text": "I couldn’t create or update the genie because the required genie management tools are unavailable in this toolset for this run.",
+   "tools_missing": true
+  },
+  {
+   "text": "I couldn’t create the genie because the available toolset in this session does not include the required genie create/update/read operations. I only have recipe and file/code tools here, so I can’t complete the create_genie job.",
+   "tools_missing": true
+  },
+  {
+   "text": "Required builder tools are unavailable for this job: recipe_builder_pull/init_skill, add_step, set_input_field, get_datapills, show, and push are not present in the current toolset. I cannot build or repair the skill recipe without them.",
+   "tools_missing": true
+  },
+  {
+   "text": "Required builder tools for recipe creation and configuration are unavailable in this chat, so I cannot build 'Get quote from Salesforce' here.",
+   "tools_missing": true
+  },
+  {
+   "text": "Step 1 failed: recipe_list found 3 existing recipes named 'snap · Get quote from Salesforce' in the target folder, so there is no single recipe to pull and fix.",
+   "tools_missing": false
+  },
+  {
+   "text": "Step 1 failed: recipe_list returned two existing recipes named 'snap · Get quote from Salesforce' in the target folder (IDs <id> and <id>), so the earlier attempt is ambiguous.",
+   "tools_missing": false
+  },
+  {
+   "text": "The build requires recipe builder operations that are unavailable here, including recipe listing/initialization, pull/show, add step, datapill retrieval, and push. I could not complete the skill without those tools.",
+   "tools_missing": true
+  },
+  {
+   "text": "The create_genie job requires genie_list/genie_create/genie_update/genie_get, but those tools are unavailable here, so I could not create, resume, or verify the genie.",
+   "tools_missing": true
+  },
+  {
+   "text": "The session does not have the required recipe builder mutation tools for this job, including adding steps, selecting connections, getting datapills, showing the recipe, and pushing changes.",
+   "tools_missing": true
+  },
+  {
+   "text": "The session is missing required recipe builder write tools needed after skill initialization, including step editing/configuration and push operations, so the skill cannot be completed in this run.",
+   "tools_missing": true
+  },
+  {
+   "text": "recipe_list failed at step 1 because folder_id was passed as a number and an unsupported session_id argument was included. The tool reported: folder_id must be a valid string and session_id is an unknown argument.",
+   "tools_missing": false
+  }
+ ]
+}

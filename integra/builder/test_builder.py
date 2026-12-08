@@ -1088,6 +1088,13 @@ def check_multi_channel_setup():
         writes.append(key)
         return True
 
+    deleted = []
+
+    def delete(table, row):
+        deleted.append(row["record_key"])
+        rows.pop(row["record_key"], None)
+        return True
+
     def request(url, headers, payload=None, method="GET"):
         requests.append((url, payload))
         if url.endswith("/conversations.info"):
@@ -1099,9 +1106,11 @@ def check_multi_channel_setup():
             return {"ok": True, "user_id": "UAPP"}, None
         return {"ok": True, "success": True, "state": "running", "ts": "7.2"}, None
 
-    def click(action, selection=None, skills=None, **result_fields):
+    def click(action, selection=None, skills=None, blocks=None, **result_fields):
         payload = {"actions": [{"action_id": action, "value": draft_key}], "user": {"id": "U1"},
                    "channel": {"id": "C1"}, "message": {"ts": "7.3", "thread_ts": "7.1"}}
+        if blocks is not None:
+            payload["message"]["blocks"] = blocks
         if selection is not None:
             payload["state"] = {"values": {
                 "gc_channel": {"gc_channel_select": selection},
@@ -1122,7 +1131,8 @@ def check_multi_channel_setup():
           and picker["filter"]["include"] == ["public", "private"])
 
     with patch.object(builder.Table, "find", find), patch.object(builder.Table, "search", search), \
-            patch.object(builder.Table, "save", save), patch.object(builder, "_request", request):
+            patch.object(builder.Table, "save", save), patch.object(builder.Table, "delete", delete), \
+            patch.object(builder, "_request", request):
         out = click(builder.ACTION_DETAILS, {"selected_conversations": []})
         check("setup requires a channel when the user clears the multi-select",
               out["step"] == "details" and "Pick at least one Slack channel" in out["field_error"]
@@ -1152,6 +1162,15 @@ def check_multi_channel_setup():
               and builder.setup_channels(rows[draft_key]) == destinations, out)
 
         out = click(builder.ACTION_KB_SKIP)
+        shown_card = [{"type": "section", "text": {"type": "mrkdwn", "text": ":fast_forward: *Knowledge base:* skipped"}},
+                      {"type": "context", "elements": [{"type": "mrkdwn", "text": builder.LOADING_EMOJI + " Skipping the knowledge base..."}]}]
+        before_dup = len(requests)
+        dup = click(builder.ACTION_KB_SKIP, blocks=shown_card)     # 2026-12-08 live: the same click delivered again
+        updates = [payload for url, payload in requests[before_dup:] if url.endswith("/chat.update") and payload.get("ts") == "7.3"]
+        check("a duplicate click is ignored and its card put back as it was: no 'please wait' line left behind",
+              any("duplicate" in w for w in dup.get("warnings") or []) and updates
+              and not any(builder.is_loading_line(b) for b in updates[-1]["blocks"])
+              and updates[-1]["blocks"][0]["text"]["text"].endswith("skipped"), (dup.get("warnings"), updates[-1:] if updates else None))
         check("starting the build preserves all selected channels",
               out["call_forge"] and out["forge_job"] == builder.JOB_GENIE
               and builder.setup_channels(rows[draft_key]) == destinations, out)
@@ -1182,7 +1201,16 @@ def check_multi_channel_setup():
               not out["ok"] and builder.setup_channels(rows[draft_key]) == destinations, out)
 
         failed_link = ""
+        part = lambda key, ts: dict(record_key=key, record_type=builder.PART_TYPE, setup_thread_ts=ts, forge_state="{}")
+        rows.update({"forge:7.1:s0": part("forge:7.1:s0", "7.1"), "forge:7.1:notes": part("forge:7.1:notes", "7.1"),
+                     "forge:9.9:s0": part("forge:9.9:s0", "9.9"),          # another setup's
+                     "odd:7.1": part("odd:7.1", "7.1"),                    # not a part key: never touched
+                     "kbdoc:7.1:f1": dict(record_key="kbdoc:7.1:f1", record_type=builder.KB_DOC_TYPE, setup_thread_ts="7.1")})
         out = click(builder.ACTION_CONFIRM)
+        check("Confirm (part_cleanup blank = on): this setup's part rows are deleted; links, documents and other setups' "
+              "rows stay", sorted(deleted) == ["forge:7.1:notes", "forge:7.1:s0"] and "forge:9.9:s0" in rows
+              and "odd:7.1" in rows and "kbdoc:7.1:f1" in rows
+              and [k for k, r in rows.items() if r.get("record_type") == builder.GENIE_CHANNEL_TYPE], (deleted, sorted(rows)))
         expected_key = "MULTI:C2"
         resolved = [builder.channel_genies(builder.Table("fixture"), channel, include_paused=True)[0]
                     for channel in destinations]
@@ -1586,7 +1614,7 @@ check("config: apps only (no logger, no workato internals), ids read",
 check("config: a connection given as an object keeps its name",
       builder._config_connections({"config": [{"provider": "slack", "account_id": {"name": "Slack main"}}]})
       == [("slack", "", "Slack main")])
-chosen, ask = builder.choose_connections(used, LISTED)
+chosen, ask = builder.choose_connections(used, LISTED)          # default "several" = connections: ask
 check("one connection used for an app: chosen without asking", chosen["salesforce"] == {"id": "11", "name": "SF prod"}
       and all(a["provider"] != "salesforce" for a in ask))
 check("two connections used for an app: the most-used is the default, and the person is asked",
@@ -1626,8 +1654,27 @@ check("building card shows the connections", "Salesforce → SF prod" in dump(bu
       and "Salesforce → SF prod" in dump(builder.building_blocks(G, SK)))
 check("building card without connections: unchanged", builder.connections_line({}) == []
       and builder.building_blocks(G, {"job": builder.JOB_PLAN}) == builder.building_blocks(G, {"job": builder.JOB_PLAN, "connections": {}}))
-check("connections input: auto / off, blank = auto", [builder.connections_mode(v) for v in ("off", " OFF ", "auto", "", None, "x")]
-      == ["off", "off", "auto", "auto", "auto", "auto"])
+check("connections input: auto / ask / off, blank = auto", [builder.connections_mode(v) for v in ("off", " OFF ", "auto", "", None, "x", "ask", " Ask ")]
+      == ["off", "off", "auto", "auto", "auto", "auto", "ask", "ask"])
+# auto ("tie"): the most-used connected one is taken without asking; only a tie at the top asks.
+chosen_t, ask_t = builder.choose_connections(used, LISTED, "tie")
+check("auto: several connections for an app, one clearly most used: chosen, nobody asked",
+      chosen_t == {"salesforce": {"id": "11", "name": "SF prod"}, "netsuite": {"id": "21", "name": "NS prod"}} and ask_t == [],
+      (chosen_t, ask_t))
+chosen_t, ask_t = builder.choose_connections({"netsuite": {("21", ""): 2, ("22", ""): 2}}, LISTED, "tie")
+check("auto: two connections used equally often: the person is asked",
+      [a["provider"] for a in ask_t] == ["netsuite"] and sorted(o["id"] for o in ask_t[0]["options"]) == ["21", "22"], ask_t)
+# Live case 2026-12-08: 8 recipes on a connected one, 3 on a disconnected one, 3 on another connected one.
+live_listed = {"salesforce": [{"id": "22605999", "name": "SF Full Copy", "ok": True},
+                              {"id": "12038039", "name": "SF old", "ok": False},
+                              {"id": "17769132", "name": "SF Dev", "ok": True}]}
+live_used = {"salesforce": {("22605999", ""): 8, ("12038039", ""): 3, ("17769132", ""): 3}}
+chosen_t, ask_t = builder.choose_connections(live_used, live_listed, "tie")
+check("auto, live case: the connected one most recipes use, no card",
+      chosen_t == {"salesforce": {"id": "22605999", "name": "SF Full Copy"}} and ask_t == [], (chosen_t, ask_t))
+chosen_t, ask_t = builder.choose_connections(live_used, live_listed)
+check("ask, live case: the card offers only connected ones, most-used first",
+      [o["id"] for o in ask_t[0]["options"]] == ["22605999", "17769132"] and ask_t[0]["default"] == "22605999", ask_t)
 
 # Reading Workato (stubbed): recipes of the folder, then the workspace's connections.
 def fake_request(url, headers, payload=None, method="GET"):
@@ -1646,6 +1693,23 @@ builder._request = _keep
 check("Workato read: recipe connections counted, connections listed by app",
       got["netsuite"] == {("21", ""): 2, ("22", ""): 1} and [c["id"] for c in listed["netsuite"]] == ["21", "22"] and not w, (got, w))
 
+# A disconnected connection comes back with authorization_status null (seen live: Salesforce 12038039).
+# It must count as not ok, so it is never chosen or offered; a missing field is still taken as fine.
+builder._request = lambda url, headers, payload=None, method="GET": ({"items": [
+    {"id": 1, "name": "SF old", "provider": "salesforce", "authorization_status": None},
+    {"id": 2, "name": "SF new", "provider": "salesforce", "authorization_status": "success"},
+    {"id": 3, "name": "SF broken", "provider": "salesforce", "authorization_status": "exception"},
+    {"id": 4, "name": "SF quiet", "provider": "salesforce"}]}, None)
+listed_null = builder.list_connections("t", [])
+builder._request = _keep
+check("connection with authorization_status null = not ok; missing field = ok",
+      [(c["id"], c["ok"]) for c in listed_null["salesforce"]] == [("1", False), ("2", True), ("3", False), ("4", True)],
+      listed_null)
+chosen_null, ask_null = builder.choose_connections({"salesforce": {("1", ""): 5, ("2", ""): 2}}, listed_null)
+check("the disconnected one is skipped even when the recipes use it most; never offered either",
+      chosen_null == {"salesforce": {"id": "2", "name": "SF new"}}
+      and all(o["id"] != "1" for a in ask_null for o in a["options"]), (chosen_null, ask_null))
+
 
 class Resolver(object):
     resolve_connections = builder.Context.resolve_connections
@@ -1655,10 +1719,45 @@ class Resolver(object):
 
 builder._request = fake_request
 r = Resolver(); st = {}
+asked = r.resolve_connections({"workato_projects": json.dumps([{"folder_id": 7}])}, st, "ask")
+builder._request = _keep
+check("resolve (ask): settled apps go in the state, the ambiguous one is returned to ask",
+      st["connections"] == {"salesforce": {"id": "11", "name": "SF prod"}} and [a["provider"] for a in asked] == ["netsuite"])
+builder._request = fake_request
+r = Resolver(); st = {}
 asked = r.resolve_connections({"workato_projects": json.dumps([{"folder_id": 7}])}, st)
 builder._request = _keep
-check("resolve: settled apps go in the state, the ambiguous one is returned to ask",
-      st["connections"] == {"salesforce": {"id": "11", "name": "SF prod"}} and [a["provider"] for a in asked] == ["netsuite"])
+check("resolve (auto, the default): every app settled, nothing asked",
+      st["connections"] == {"salesforce": {"id": "11", "name": "SF prod"}, "netsuite": {"id": "21", "name": "NS prod"}}
+      and asked == [], (st, asked))
+
+# Recipes kept in subfolders: the project folder lists none, so the setup's recipe list is read one by one.
+read_ids = []
+def sub_request(url, headers, payload=None, method="GET"):
+    if "/recipes?folder_id=" in url:
+        return {"items": []}, None
+    m = re.search(r"/recipes/(\d+)", url)
+    if m:
+        read_ids.append(m.group(1))
+        return {"id": int(m.group(1)), "config": [{"provider": "salesforce", "account_id": 11 if m.group(1) != "3" else 12}]}, None
+    if "/connections?" in url:
+        return {"items": [{"id": int(c["id"]), "name": c["name"], "provider": p, "authorization_status": "success"}
+                          for p, cs in LISTED.items() for c in cs]}, None
+    return None, "unexpected " + url
+builder._request = sub_request
+r = Resolver(); st = {}
+asked = r.resolve_connections({"workato_projects": json.dumps([{"folder_id": 7}]),
+                               "recipes": json.dumps([{"id": 1, "name": "a"}, {"id": 2, "name": "b"}, {"id": 3, "name": "c"}])}, st)
+builder._request = _keep
+check("subfolders: an empty project folder falls back to the setup's recipes, read one by one",
+      read_ids == ["1", "2", "3"] and st.get("connections") == {"salesforce": {"id": "11", "name": "SF prod"}}
+      and asked == [] and not any("couldn't read" in x for x in r.warnings), (read_ids, st, r.warnings))
+builder._request = sub_request
+r = Resolver(); st = {}; read_ids[:] = []
+r.resolve_connections({"workato_projects": json.dumps([{"folder_id": 7}])}, st)
+builder._request = _keep
+check("subfolders: no recipe list either: the old warning, nothing sent", read_ids == [] and "connections" not in st
+      and any("couldn't read" in x for x in r.warnings))
 builder._request = lambda *a, **k: (None, "HTTP 403 forbidden")
 r = Resolver(); st = {}
 check("resolve: Workato refuses: nothing asked, nothing sent, a warning, never an error",
@@ -2071,7 +2170,8 @@ check("match_field: exact name, label, and an id input only for its own record",
 check("choose_operation: the plan's action wins",
       builder.choose_operation(ops["actions"], {"action": "search_sobjects"}) == "search_sobjects")
 try:
-    builder.choose_operation(ops["actions"], {"inputs": [{"name": "name"}]})
+    # a true tie (2026-12-08: same titles, nothing to choose by) still refuses; a plainer title now wins a near tie
+    builder.choose_operation([("search_a", "Search records"), ("search_b", "Search records")], {"inputs": [{"name": "name"}]})
     tie = False
 except builder.SkillUnsupported as exc:
     tie = "equally well" in str(exc)
@@ -2300,7 +2400,9 @@ check("unsupported: an input that duplicates one the plan already wired into a s
       "same field" in (unsupported(dict(SF, lookup={"fields": {"Name": "x"}}, inputs=[{"name": "account_name", "field": "Name"}])) or ""))
 check("payload_value: a null in a plan setting is refused, not written as the text None",
       "empty value" in refused(None) and "empty value" in refused({"a": None}) and "empty value" in refused([{"a": None}]))
-check("unsupported: no action named and several fit", "equally well" in (unsupported(dict(SF, action=None)) or ""))
+TIED_OPS = "**Actions** (2)\n- `search_a`: Search records\n- `search_b`: Search records\n"
+check("unsupported: no action named and several fit exactly as well (a true tie)",
+      "equally well" in (unsupported(dict(SF, action=None), actions=TIED_OPS) or ""))
 check("unsupported: two active connections and the console did not say which",
       "console did not say" in (unsupported(conns=None, connections=[{"id": 1, "status": "active"}, {"id": 2, "status": "active"}]) or ""))
 check("unsupported: connections exist but none is active",
@@ -2533,7 +2635,8 @@ def crash_build(mcp, *a, **k): raise KeyError("x")
 
 def run_py(inputs, build, **kw):
     stub = PyStub(inputs, **kw)
-    with patch.object(builder, "build_skill", build):
+    with patch.object(builder, "build_skill", build), patch.object(builder, "list_connections", lambda t, w: {}), \
+            patch.object(builder.McpClient, "call", lambda self, tool, **a: ""):
         done = builder.python_job_done(stub, stub.row, builder.integra_state(stub.row))
     return stub, done
 
@@ -2553,10 +2656,23 @@ check("python skill: it is given THIS skill's plan, the genie's name, the folder
 check("the stored outcome stays small (no description copied into the table)",
       "description" not in json.loads(pending["fields"]["forge_skills_json"])[0] and len(json.dumps(pending)) < 700)
 for label, fail in (("unsupported", no_build), ("failed", bad_build), ("crashed", crash_build)):
-    stub, done = run_py({"skill_builder": "python"}, fail)
+    stub, done = run_py({"skill_builder": "python", "skill_repair": "off"}, fail)        # the hand-over without repair
     check("python {}: handed to Integra, tried once, the reason is a warning, nothing pending".format(label),
           done is False and builder.PY_PENDING not in stub.saved["forge_state"] and stub.saved["forge_state"]["py_tried"] == [0]
           and stub.warnings and "Integra will" in stub.warnings[0])
+SPECS_SEEN = []
+def spec_build(mcp, spec, *a, **k):
+    SPECS_SEEN.append(spec)
+    return ok_build(mcp, spec, *a, **k)
+no_action = {k: v for k, v in SF.items() if k != "action"}
+stub, done = run_py({"skill_builder": "python"}, spec_build, state={
+    "job": builder.JOB_SKILL, "next": 0, "plan": [{"name": "Get account from Salesforce"}], "folder_id": "1",
+    "project_reads": {"salesforce|account": "search_sobjects"}}, specs={"s0": no_action})
+check("python skill without an action in the plan: given the project's own read action for its app and object",
+      done is True and SPECS_SEEN and SPECS_SEEN[0].get("project_action") == "search_sobjects", SPECS_SEEN)
+SPECS_SEEN.clear()
+stub, done = run_py({"skill_builder": "python"}, spec_build)
+check("python skill whose plan names an action: no project action added", SPECS_SEEN and "project_action" not in SPECS_SEEN[0])
 BUILT.clear()
 stub, done = run_py({"skill_builder": "python"}, ok_build, state={
     "job": builder.JOB_SKILL, "next": 1, "py_tried": [0], "plan": [{"name": "a", "state": "built"}, {"name": "b"}],
@@ -2677,7 +2793,7 @@ check("resumable: yield_after=None never stops early", not whole.get("continue")
 out = builder.build_skill(FakeMcp(), SF, "snap", 123, connections=CONNS, yield_after=0)
 check("resumable: the first stage's checkpoint is tiny and holds only what later stages need",
       out["continue"] and out["checkpoint"] == {"stage": 1, "action": "search_sobjects", "recipe_id": 84197661,
-                                                "handle": "skl-AcYkas4R-PcpADz-CD"}, out)
+                                                "handle": "skl-AcYkas4R-PcpADz-CD", "shape": "old"}, out)
 mcp4 = FakeMcp()
 ck = None
 for _ in range(4):
@@ -2735,7 +2851,7 @@ with patch.object(builder, "build_skill", staged_build):
 check("a call that died mid-stage (checkpoint still marked running): Python does not carry on, Integra takes over, the marker is cleared",
       done3 is False and "py_ckpt" not in stub3.saved["forge_state"] and stub3.warnings and "did not finish" in stub3.warnings[0])
 STEPS.clear(); STEPS.append("first")
-stub4 = PyStub({"skill_builder": "python"}, state=st1b)
+stub4 = PyStub({"skill_builder": "python", "skill_repair": "off"}, state=st1b)
 with patch.object(builder, "build_skill", bad_build):
     done4 = builder.python_job_done(stub4, stub4.row, builder.integra_state(stub4.row))
 check("a resumed build that fails goes to Integra like a first attempt, and the checkpoint is dropped",
@@ -3203,8 +3319,10 @@ res = ResultStub({"job": builder.JOB_SKILL, "next": 0, "plan": [{"name": "A"}, {
                  {"forge_status": "failed", "forge_error": "the required recipe-builder edit tools are not available in this runtime " + "z" * 100, "integra_retry": "smart", "skill_builder": "python"})
 builder.handle_integra_result(res)
 reason = res.saved["forge_state"]["plan"][0]["reason"]
-check("Integra has no tools and Python gave the skill up: both reasons and what to check are on the card",
-      "Python tried first and said: input account_number matches no field" in reason and reason.endswith("Check the Integra genie's tool settings.")
+check("Integra has no tools and Python gave the skill up: Python's reason leads, then that Integra could not take over "
+      "(2026-12-08: the user found 'Integra: ... (Python tried first ...)' meaningless)",
+      reason.startswith("Python could not build it: input account_number matches no field")
+      and "Integra could not take over" in reason and "Python tried first" not in reason
       and len(reason) <= builder.FAIL_DETAIL_CHARS, reason)
 check("a description is read as prose: 'Region to Kentucky' is not a token, a field called 'Token' still is",
       not builder.looks_secret("Region to Kentucky", squash=False) and builder.looks_secret("Token") and builder.looks_secret("Pass word")
@@ -3290,6 +3408,903 @@ plan_out = builder._integra_plan(json.dumps([{"name": "Get quote", "outputs": ["
 check("_integra_plan: outputs become returns; returns wins; an entry with neither is left alone",
       plan_out[0]["returns"] == [{"name": "Id"}, {"name": "Name"}] and plan_out[1]["returns"] == [{"name": "X"}]
       and "returns" not in plan_out[2] and plan_out[0]["outputs"] == ["Id", "Name"])
+
+# ---------------------------------------------------------------------------
+# 2026-12-08: a tie between read actions is settled by what the project's own recipes use
+# ---------------------------------------------------------------------------
+SF_OPS = [("search_sobjects", "Search records"), ("search_sobjects_soql", "Search records using SOQL query"),
+          ("search_sobjects_by_query", "Search records by query"), ("create_sobject", "Create record")]
+quote_spec = {"name": "Get quote from Salesforce", "connector": "salesforce", "object": "SBQQ__Quote__c",
+              "inputs": [{"name": "quote_number"}, {"name": "quote_id"}]}
+check("choose_operation: a near tie with no hint: the plainest title wins ('Search records', not '... using SOQL query')",
+      builder.choose_operation(SF_OPS, quote_spec) == "search_sobjects")
+check("choose_operation: a tie is settled by the project's own read action",
+      builder.choose_operation(SF_OPS, dict(quote_spec, project_action="search_sobjects")) == "search_sobjects")
+check("choose_operation: a project action that is not among the tied read actions is ignored (never a write)",
+      builder.choose_operation(SF_OPS, dict(quote_spec, project_action="create_sobject")) == "search_sobjects")
+check("choose_operation: the plan's own action still wins over the project's",
+      builder.choose_operation(SF_OPS, dict(quote_spec, action="search_sobjects_soql", project_action="search_sobjects"))
+      == "search_sobjects_soql")
+
+def step_node(provider, action, data, keyword="action"):
+    return {"keyword": keyword, "provider": provider, "name": action, "input": data, "block": []}
+recipe_code = {"keyword": "trigger", "provider": "salesforce", "name": "updated_custom_object",
+               "input": {"sobject_name": "SBQQ__Quote__c"}, "block": [
+                   step_node("salesforce", "search_sobjects", {"sobject_name": "SBQQ__Quote__c", "Name": "x"}),
+                   step_node("salesforce", "search_sobjects", {"sobject_name": "SBQQ__Quote__c"}),
+                   step_node("salesforce", "search_sobjects_soql", {"sobject_name": "SBQQ__Quote__c"}),
+                   step_node("salesforce", "update_sobject", {"sobject_name": "SBQQ__Quote__c"}),
+                   step_node("netsuite", "search_objects", {"ns_object": "customer"}),
+                   step_node("logger", "log_message", {"message": "x"})]}
+facts = {"selected": {}, "used": {}, "set": {}}
+builder.digest_recipe({"id": 1, "name": "R", "code": json.dumps(recipe_code)}, {}, facts)
+check("digest_recipe: read actions counted by app and object; writes, triggers and non-apps left out",
+      facts.get("reads") == {("salesforce", "sbqq__quote__c"): {"search_sobjects": 2, "search_sobjects_soql": 1},
+                             ("netsuite", "customer"): {"search_objects": 1}}, facts.get("reads"))
+
+class ReadsCtx(object):
+    workato_token = "t"
+    def __init__(self): self.warnings, self.calls = [], 0
+reads_ctx = ReadsCtx()
+def reads_request(url, headers, payload=None, method="GET"):
+    reads_ctx.calls += 1
+    return {"id": 1, "name": "R", "code": json.dumps(recipe_code)}, None
+builder._request = reads_request
+st = {}
+got = builder.project_read_actions(reads_ctx, {"recipes": json.dumps([{"id": 1, "name": "R"}])}, st)
+again = builder.project_read_actions(reads_ctx, {"recipes": json.dumps([{"id": 1, "name": "R"}])}, st)
+builder._request = _keep
+check("project_read_actions: the most-used read action per app|object, kept in the state, read once",
+      got == {"salesforce|sbqq__quote__c": "search_sobjects", "netsuite|customer": "search_objects"}
+      and st["project_reads"] == got and again == got and reads_ctx.calls == 1, (got, reads_ctx.calls))
+st = {"project_reads": {"salesforce|sbqq__quote__c": "search_sobjects"}}
+check("with_project_action: added when the plan names no action",
+      builder.with_project_action(reads_ctx, {}, st, quote_spec)["project_action"] == "search_sobjects")
+check("with_project_action: the plan's own action (or lookup action) leaves the spec alone",
+      "project_action" not in builder.with_project_action(reads_ctx, {}, st, dict(quote_spec, action="x"))
+      and "project_action" not in builder.with_project_action(reads_ctx, {}, st, dict(quote_spec, lookup={"action": "x"})))
+check("with_project_action: another object gets nothing",
+      "project_action" not in builder.with_project_action(reads_ctx, {}, st, dict(quote_spec, object="Account")))
+builder._request = lambda *a, **k: (None, "HTTP 403")
+st, failing = {}, ReadsCtx()
+check("project_read_actions: Workato refuses: {} and a warning, never an error",
+      builder.project_read_actions(failing, {"recipes": json.dumps([{"id": 1}])}, st) == {} and st["project_reads"] == {}
+      and failing.warnings)
+builder._request = _keep
+
+# ---------------------------------------------------------------------------
+# 2026-12-08: smart retry knows every way Integra said its tools were missing (69 real messages)
+# ---------------------------------------------------------------------------
+real = json.load(open(os.path.join(HERE, "testdata", "integra_errors_2026-12-08.json")))["messages"]
+wrong = [m["text"][:90] for m in real if (kinds(m["text"]) == "tools_missing") != m["tools_missing"]]
+check("classify: all 69 real Integra messages: 55 'tools missing' stop, 14 real build errors keep retrying",
+      not wrong and len(real) == 69 and sum(m["tools_missing"] for m in real) == 55, wrong)
+check("classify: old mode still retries all of them", all(kinds(m["text"], "old") == "" for m in real))
+
+# ---------------------------------------------------------------------------
+# 2026-12-08: connections only for the apps the skills read; auto asks after the skills are picked
+# ---------------------------------------------------------------------------
+check("plan_app / plan_apps: apps of the planned skills, data tables need none, unknown = every app",
+      builder.plan_app({"connector": " Salesforce "}) == "salesforce"
+      and builder.plan_app({"connection_provider": "netsuite"}) == "netsuite"
+      and builder.plan_apps([{"app": "salesforce"}, {"app": "workato_db_table"}]) == {"salesforce"}
+      and builder.plan_apps([{"app": "salesforce"}, {"name": "old entry"}]) is None and builder.plan_apps([]) == set())
+
+builder._request = fake_request
+r = Resolver(); st = {}
+asked = r.resolve_connections({"workato_projects": json.dumps([{"folder_id": 7}])}, st, "ask", {"salesforce"})
+builder._request = _keep
+check("resolve with apps: only those apps are settled or asked (netsuite's choice never comes up)",
+      st["connections"] == {"salesforce": {"id": "11", "name": "SF prod"}} and asked == [], (st, asked))
+r = Resolver(); st = {}
+check("resolve with no app needing one: nothing read, nothing asked",
+      r.resolve_connections({"workato_projects": json.dumps([{"folder_id": 7}])}, st, "auto", set()) == []
+      and st["connections"] == {})
+builder._request = fake_request
+r = Resolver(); st = {}
+asked = r.resolve_connections({"workato_projects": json.dumps([{"folder_id": 7}])}, st, "auto", {"jira"})
+builder._request = _keep
+check("resolve with an app the project's recipes never use: nothing sent, Integra picks",
+      asked == [] and st["connections"] == {})
+
+check("connections line: hidden for auto, shown for ask and for states from before",
+      builder.connections_line(dict(SK, conn_mode="auto")) == []
+      and builder.connections_line(dict(SK, conn_mode="ask")) and builder.connections_line(SK))
+
+
+class PlanConnStub(PlanStub):
+    def __init__(self, row, specs, mode):
+        PlanStub.__init__(self, row)
+        self.input = {"forge_status": "success", "forge_project_knowledge": "x", "connections": mode,
+                      "forge_plan_json": json.dumps(specs)}
+        self.resolved, self.posted = [], []
+    def resolve_connections(self, row, state, mode="auto", apps=None):
+        self.resolved.append((mode, apps))
+        state["connections"] = {"salesforce": {"id": "11", "name": "SF prod"}}
+        return []
+    def post(self, text, blocks): self.posted.append(text)
+
+
+SPECS = [{"name": "Get quote from Salesforce", "connector": "salesforce", "returns": [{"name": "Id"}]},
+         {"name": "Search Config", "connector": "workato_db_table", "returns": [{"name": "Id"}]}]
+for mode, skill_mode_value, expect_resolved, after_pick in (
+        ("", "all", [("auto", {"salesforce"})], False),
+        ("", "pick", [], True),
+        ("ask", "pick", [("ask", None)], False),
+        ("off", "all", [], False)):
+    stub = PlanConnStub(dict(ROW, status=builder.STATUS_BUILDING,
+                             forge_state=json.dumps({"job": builder.JOB_PLAN, "skill_mode": skill_mode_value})),
+                        SPECS, mode)
+    builder.handle_integra_result(stub)
+    st = stub.saved.get("forge_state") or {}
+    check("plan done, connections='{}', skills '{}': resolved {} {}".format(
+        mode, skill_mode_value, expect_resolved, "after the pick" if after_pick else "now"),
+        stub.resolved == expect_resolved and bool(st.get("conn_after_pick")) == after_pick
+        and [e.get("app") for e in st.get("plan") or []] == ["salesforce", "workato_db_table"],
+        (stub.resolved, st))
+
+
+class SkillsPick(Stub):
+    def __init__(self, state, ticked, ask=()):
+        Stub.__init__(self, dict(ROW, forge_state=json.dumps(state)), {
+            "key": "draft:1.2", "message_ts": "9.9", "channel": "C1", "blocks": [],
+            "state": {"gc_skills_pick": {"gc_skills_pick_select": {"selected_options": [
+                {"value": str(i)} for i in ticked]}}}})
+        self.ask, self.resolved, self.posted = list(ask), [], []
+    def save(self, row, fields):
+        self.saved.update(fields); row.update({k: json.dumps(v) if k == "forge_state" else v for k, v in fields.items()})
+    def resolve_connections(self, row, state, mode="auto", apps=None):
+        self.resolved.append((mode, apps))
+        state["connections"] = {}
+        return self.ask
+    def post(self, text, blocks): self.posted.append(text)
+
+
+pick_state = {"choosing": True, "conn_after_pick": True, "job": builder.JOB_SKILL, "skill_mode": "pick",
+              "plan": [{"name": "Get quote", "app": "salesforce"}, {"name": "Get order", "app": "netsuite"}]}
+sp = SkillsPick(pick_state, [0])
+builder.handle_skills_pick(sp)
+check("skills picked (auto): connections worked out only for the picked skills' apps, then the build",
+      sp.resolved == [("auto", {"salesforce"})] and sp.cards and not sp.posted
+      and "conn_after_pick" not in sp.saved["forge_state"], (sp.resolved, sp.saved))
+sp = SkillsPick(pick_state, [0, 1], ask=[{"provider": "netsuite", "options": [{"id": "21", "name": "a"}, {"id": "22", "name": "b"}],
+                                          "default": "21"}])
+builder.handle_skills_pick(sp)
+check("skills picked (auto), a tie: the connections card comes after the pick, not the build yet",
+      sp.resolved == [("auto", {"salesforce", "netsuite"})] and sp.posted == ["Which connections?"] and not sp.cards
+      and sp.saved["forge_state"].get("connecting") and sp.saved["forge_state"].get("skills_picked"))
+sp = SkillsPick(dict(pick_state, conn_after_pick=False), [0])
+builder.handle_skills_pick(sp)
+check("skills picked without the auto flag (ask / off / old states): nothing resolved, as before",
+      sp.resolved == [] and sp.cards)
+conn_base = {"connecting": True, "job": builder.JOB_SKILL, "connections": {"salesforce": {"id": "11", "name": "SF prod"}},
+             "plan": [{"name": "A"}], "next": 0}
+m = Pick(dict(GENIE), dict(conn_base, skill_mode="pick", skills_picked=True), choose="22")
+builder.handle_connections_pick(m)
+check("connections picked after the skills: straight to building, no second skills picker",
+      m.building and not m.posted and "skills_picked" not in builder.integra_state(m.row))
+
+# 2026-12-08 live: the plan named the input `quote_name`; Salesforce's Quote name field is Name, labelled 'Quote Number'
+QUOTE_FIELDS = {"Name": {"label": "Quote Number"}, "Id": {"label": "Record ID"}, "SBQQ__Account__c": {"label": "Account"},
+                "Bill_to_Account__c": {"label": "Bill to Account"}, "SBQQ__Status__c": {"label": "Status"}}
+check("match_field: the record's own name in front is dropped (quote_name / quoteName / quote_status on a Quote)",
+      [builder.match_field(n, QUOTE_FIELDS, "SBQQ__Quote__c") for n in ("quote_name", "quoteName", "quote_status")]
+      == ["Name", "Name", "SBQQ__Status__c"])
+check("match_field: another record's name is never dropped (account_name on a Quote stays unmatched)",
+      builder.match_field("account_name", QUOTE_FIELDS, "SBQQ__Quote__c") == ""
+      and builder.match_field("quote_name", QUOTE_FIELDS, "Account") == "")
+check("match_field: what matched before still does (quote_number, quote_id, name)",
+      [builder.match_field(n, QUOTE_FIELDS, "SBQQ__Quote__c") for n in ("quote_number", "quote_id", "name")] == ["Name", "Id", "Name"])
+
+# ---------------------------------------------------------------------------
+# 2026-12-08: skill_shape simple (6 steps, found by formula, the record ID always an input) / old (9 steps)
+# ---------------------------------------------------------------------------
+check("record_word: the record's own name as a word",
+      [builder.record_word(o) for o in ("SBQQ__Quote__c", "Account", "Bill_to_Account__c", "salesOrder", "")]
+      == ["quote", "account", "bill_to_account", "sales_order", ""])
+check("skill_shape input: simple / old, blank = simple",
+      [builder.skill_shape_mode(v) for v in ("old", " OLD ", "simple", "", None, "x")] == ["old", "old", "simple", "simple", "simple", "simple"])
+NAME_ONLY = dict(SF, inputs=[{"name": "account_name", "field": "Name"}])
+mcp_s = FakeMcp()
+out_s = builder.build_skill(mcp_s, NAME_ONLY, "snap", 123, connections=CONNS, shape="simple")
+steps_s = {n: (st["type"], st.get("parent"), st.get("action")) for n, st in mcp_s.steps.items()}
+check("simple: six steps - trigger, if given, lookup, one return, else, return ask",
+      steps_s == {1: ("trigger", None, None), 2: ("if", 1, None), 3: ("action", 2, "search_sobjects"),
+                  4: ("action", 2, "workflow_return_result"), 5: ("else", 2, None), 6: ("action", 5, "workflow_return_result")},
+      steps_s)
+params_s = [json.loads(v) for st, path, v, m in mcp_s.set_fields if st == 1 and path == "parameters_schema_json"][-1]
+check("simple: the plan forgot the record ID: account_id is added as an input, both optional",
+      [p_["name"] for p_ in params_s] == ["account_name", "account_id"] and all(p_["optional"] for p_ in params_s), params_s)
+check("simple: account_id filters the lookup on the record ID, account_name on Name",
+      ("Id" in [path for st, path, v, m in mcp_s.set_fields if st == 3 and m == "datapill"])
+      and ("Name" in [path for st, path, v, m in mcp_s.set_fields if st == 3 and m == "datapill"]))
+ret_s = [(v, m) for st, path, v, m in mcp_s.set_fields if st == 4 and path == "result"][-1]
+check("simple: found and message are formulas on the lookup's record ID; the fields are datapills",
+      ret_s[1]["found"] == "ruby" and ret_s[1]["message"] == "ruby" and ".present?" in ret_s[0]["found"]
+      and "No record matched." in ret_s[0]["message"] and ret_s[1].get("Name") == "datapill", ret_s)
+check("simple: the guard checks both inputs", [a for t, a in mcp_s.calls if t == "recipe_builder_set_condition"
+                                               and a["step"] == 2][-1]["conditions"].__len__() == 2)
+check("simple: built and pushed like the old one", out_s["save_status"] == "PLATFORM" and out_s["recipe_id"])
+mcp_o = FakeMcp()
+builder.build_skill(mcp_o, NAME_ONLY, "snap", 123, connections=CONNS, shape="old")
+params_o = [json.loads(v) for st, path, v, m in mcp_o.set_fields if st == 1 and path == "parameters_schema_json"][-1]
+check("old: nine steps and only the plan's inputs, as before",
+      len(mcp_o.steps) == 9 and [p_["name"] for p_ in params_o] == ["account_name"], (len(mcp_o.steps), params_o))
+mcp_d = FakeMcp()
+builder.build_skill(mcp_d, SF, "snap", 123, connections=CONNS, shape="simple")
+params_d = [json.loads(v) for st, path, v, m in mcp_d.set_fields if st == 1 and path == "parameters_schema_json"][-1]
+check("simple: a plan that already has the record ID gets no second one",
+      [p_["name"] for p_ in params_d] == ["account_id", "account_name"], params_d)
+class NoIdFilterMcp(FakeMcp):
+    """A lookup that returns the record ID but cannot filter on it (no Id among its input fields)."""
+    def call(self, tool, **args):
+        text = FakeMcp.call(self, tool, **args)
+        if tool == "recipe_builder_get_input_schema" and self.steps.get(args["step"], {}).get("connector") == "salesforce":
+            text = re.sub(r"Id:\n  optional: true\n  label: Id\n  type: string\n  control_type: text\n", "", text)
+        return text
+mcp_x = NoIdFilterMcp()                           # this lookup has no record ID field to filter on
+builder.build_skill(mcp_x, NAME_ONLY, "snap", 123, connections=CONNS, shape="simple")
+params_x = [json.loads(v) for st, path, v, m in mcp_x.set_fields if st == 1 and path == "parameters_schema_json"]
+guards_x = [a["conditions"] for t, a in mcp_x.calls if t == "recipe_builder_set_condition" and a["step"] == 2]
+check("simple: no record ID field: the added input is taken out again (trigger and guard), the skill still builds",
+      [p_["name"] for p_ in params_x[-1]] == ["account_name"] and len(guards_x[-1]) == 1, (params_x, guards_x))
+check("simple: data-table skills get no added record ID",
+      not builder.record_word("") and "workato_db_table" in builder.NO_CONNECTION_APPS)
+old_ck = builder.build_skill(FakeMcp(), NAME_ONLY, "snap", 123, connections=CONNS, shape="simple", yield_after=0)
+check("simple: the checkpoint says the shape, so the next call builds the same layout",
+      old_ck["checkpoint"]["shape"] == "simple")
+mcp_r = FakeMcp()
+first = builder.build_skill(mcp_r, NAME_ONLY, "snap", 123, connections=CONNS, shape="old", yield_after=0)
+builder.build_skill(mcp_r, NAME_ONLY, "snap", 123, connections=CONNS, shape="simple",
+                    checkpoint={k: v for k, v in first["checkpoint"].items() if k != "shape"})
+check("a build begun before the shape existed (a checkpoint without it) finishes in the old layout", len(mcp_r.steps) == 9)
+SHAPES_SEEN = []
+def shape_build(mcp, spec, *a, **k):
+    SHAPES_SEEN.append(k.get("shape"))
+    return ok_build(mcp, spec, *a, **k)
+run_py({"skill_builder": "python"}, shape_build)
+run_py({"skill_builder": "python", "skill_shape": "old"}, shape_build)
+check("python path: skill_shape blank = simple, old = old", SHAPES_SEEN == ["simple", "old"], SHAPES_SEEN)
+check("builder_input_schema: skill_shape is there, optional, blank = simple",
+      "skill_shape" in schema and schema["skill_shape"]["optional"] and "simple (the default" in schema["skill_shape"]["hint"])
+
+# ---------------------------------------------------------------------------
+# 2026-12-08: part_cleanup - the build's own rows go once the genie is live / the added skills are on it
+# ---------------------------------------------------------------------------
+check("part_cleanup input: on / off, blank = on",
+      [builder.part_cleanup_mode(v) for v in ("off", " OFF ", "on", "", None, "x")] == ["off", "off", "on", "on", "on", "on"])
+class CleanCtx(object):
+    def __init__(self, inputs=None, fail=False):
+        self.input, self.warnings, self.parts, self.rows, self.fail = inputs or {}, [], [], [], fail
+    def delete_setup_parts(self, key):
+        if self.fail:
+            raise builder.StepError("Could not delete the row: HTTP 503")
+        self.parts.append(key); return 2
+    def delete_row(self, row): self.rows.append(row["record_key"])
+c = CleanCtx()
+check("clean_up_setup: parts of the setup, and the run's own row when given",
+      builder.clean_up_setup(c, "draft:add1", {"record_key": "draft:add1"}) == 3 and c.parts == ["draft:add1"]
+      and c.rows == ["draft:add1"])
+c = CleanCtx({"part_cleanup": "off"})
+check("clean_up_setup: off keeps every row", builder.clean_up_setup(c, "draft:1.2") == 0 and not c.parts)
+c = CleanCtx(fail=True)
+check("clean_up_setup: a failed delete is a warning, never an error", builder.clean_up_setup(c, "draft:1.2") == 0 and c.warnings)
+
+class PartsCtx(object):
+    delete_setup_parts = builder.Context.delete_setup_parts
+    def __init__(self, rows):
+        self.warnings, self.queries, self.gone = [], [], []
+        outer = self
+        class T(object):
+            errors = []
+            def search(self, where, limit=100):
+                outer.queries.append((where, limit)); return [dict(r) for r in rows], None
+            def delete(self, row):
+                outer.gone.append(row["record_key"]); return True
+        self.table = T()
+pc = PartsCtx([{"record_key": "forge:1.2:s0"}, {"record_key": "forge:1.2:notes"}, {"record_key": "forge:1.23:s0"},
+               {"record_key": "SNAP:C1"}])
+n = builder.Context.delete_setup_parts(pc, "draft:1.2")
+check("delete_setup_parts: asks for this stamp's forge_part rows, deletes only forge:<stamp>: keys",
+      n == 2 and pc.gone == ["forge:1.2:s0", "forge:1.2:notes"]
+      and pc.queries[0][0] == {"$and": [{"record_type": {"$eq": builder.PART_TYPE}}, {"setup_thread_ts": {"$eq": "1.2"}}]},
+      (pc.gone, pc.queries))
+check("delete_setup_parts: a key that is not a draft key deletes nothing",
+      builder.Context.delete_setup_parts(PartsCtx([{"record_key": "forge::s0"}]), "SNAP:C1") == 0)
+class FinishClean(FinishStub):
+    def __init__(self):
+        FinishStub.__init__(self); self.cleaned = []
+    def delete_setup_parts(self, key): self.cleaned.append(("parts", key)); return 1
+    def delete_row(self, row): self.cleaned.append(("row", row.get("record_key")))
+fc = FinishClean()
+builder.finish_add(fc, dict(ROW, record_key="draft:add1"), {"add_to": "x:C1", "plan": [{"name": "A", "state": "built"}]},
+                   [{"name": "A", "handle": "skl-1"}])
+check("add skills done: the run's part rows and its own row are deleted, after the messages",
+      fc.cleaned == [("parts", "draft:add1"), ("row", "draft:add1")] and fc.said and fc.told, fc.cleaned)
+
+# ---------------------------------------------------------------------------
+# 2026-12-08: skill_test - a built skill is run once with a real record, a made-up value and no input
+# ---------------------------------------------------------------------------
+check("skill_test input: on / off, blank = on",
+      [builder.skill_test_mode(v) for v in ("off", " OFF ", "on", "", None, "x")] == ["off", "off", "on", "on", "on", "on"])
+out_rec = {"SBQQ__Quote__c": [{"Id": "a1", "Name": "Q-1", "NS_Order__c": ""},
+                              {"Id": "a2", "Name": "Q-2", "NS_Order__c": "SO-9", "NetsuiteId__c": "77"},
+                              {"Id": "", "Name": "Q-3", "NS_Order__c": "SO-1", "NetsuiteId__c": "78"}]}
+check("_sample_from: the record with the filter fields and the most returned fields filled",
+      builder._sample_from(out_rec, ["Id", "Name"], ["NS_Order__c", "NetsuiteId__c"])[1] == {"Id": "a2", "Name": "Q-2"})
+
+def sample_request(url, headers, payload=None, method="GET"):
+    if "/jobs?" in url:
+        rid = int(url.split("/recipes/")[1].split("/")[0])
+        return {"items": {1: [{"id": "old", "started_at": "2026-05-01"}],
+                          2: [{"id": "new", "started_at": "2026-10-30"}],
+                          3: [{"id": "other", "started_at": "2026-11-30"}]}.get(rid, [])}, None
+    job = url.rsplit("/", 1)[1]
+    lines = {"old": [],                                       # old jobs have lost their step details
+             "new": [{"adapter_name": "salesforce", "input": {"sobject_name": "SBQQ__Quote__c"}, "output": out_rec}],
+             "other": [{"adapter_name": "salesforce", "input": {"sobject_name": "Account"},
+                        "output": {"Account": [{"Id": "acc", "Name": "Acme"}]}},
+                       {"adapter_name": "netsuite", "input": {"ns_object": "SBQQ__Quote__c"},
+                        "output": {"x": [{"Id": "ns", "Name": "n"}]}}]}[job]
+    return {"lines": lines}, None
+builder._request = sample_request
+got = builder.find_sample("t", [1, 2, 3, 2], "salesforce", "SBQQ__Quote__c", ["Name", "Id"], prefer=["NS_Order__c", "NetsuiteId__c"])
+nothing = builder.find_sample("t", [1, 3], "salesforce", "SBQQ__Quote__c", ["Name", "Id"])
+builder._request = _keep
+check("find_sample: a record of the same app AND object from the newest jobs; other objects and apps are never used",
+      got == {"Name": "Q-2", "Id": "a2"} and nothing == {}, (got, nothing))
+
+def run_text(status, result=None, error=None):
+    job = {"status": "succeeded" if status == "SUCCEEDED" else "failed", "error": error,
+           "lines": ([{"adapter_operation": "workflow_return_result", "input": {"result": result}}] if result is not None else [])}
+    return "Recipe test run started\n\nStatus: {}\nJob details:\n```json\n{}\n```".format(status, json.dumps(job))
+check("parse_test_run: status, error and what the last return gave",
+      builder.parse_test_run(run_text("SUCCEEDED", {"found": True, "Id": "a"})) == ("SUCCEEDED", "", {"found": True, "Id": "a"})
+      and builder.parse_test_run(run_text("FAILED", None, "MALFORMED_ID"))[:2] == ("FAILED", "MALFORMED_ID"))
+
+class TestMcp(object):
+    def __init__(self, answer): self.answer, self.runs = answer, []
+    def call(self, tool, **args):
+        assert tool == "test_recipe"
+        self.runs.append(args["trigger_event"]["parameters"])
+        return self.answer(args["trigger_event"]["parameters"])
+def good(params):
+    if not params:
+        return run_text("SUCCEEDED", {"found": "false", "message": "Give one of"})
+    if "zz-no-such" in str(params):
+        return run_text("SUCCEEDED", {"found": False, "message": "No record matched.", "Id": "", "Name": ""})
+    return run_text("SUCCEEDED", {"found": True, "message": "Found.", "Id": "a2", "Name": "Q-2", "NS_Order__c": ""})
+tm = TestMcp(good)
+rep_ = builder.test_skill(tm, 5, {"quote_number": "Name", "quote_id": "Id"}, {"Name": "Q-2", "Id": "a2"}, "quote")
+check("test_skill: two real runs, a made-up one (on the number, never the ID) and one with no input; all right",
+      rep_["ok"] and tm.runs == [{"quote_number": "Q-2"}, {"quote_id": "a2"}, {"quote_number": builder.MADE_UP_VALUE}, {}]
+      and "found, 2 of 3 fields filled" in rep_["text"] and "empty for that quote: NS_Order__c" in rep_["text"]
+      and "Not found and no input answers right" in rep_["text"], (rep_, tm.runs))
+check("test_skill: the values are never in the card text", "Q-2" not in rep_["text"] and "a2" not in rep_["text"])
+tm = TestMcp(lambda p: run_text("FAILED", None, "INVALID_FIELD: No such column") if p else good(p))
+bad = builder.test_skill(tm, 5, {"quote_number": "Name"}, {"Name": "Q-2"}, "quote")
+check("test_skill: a run that errors makes ok False and shows the real error", not bad["ok"] and "INVALID_FIELD" in bad["text"], bad)
+tm = TestMcp(lambda p: run_text("SUCCEEDED", {"found": False, "message": "No record matched."}) if p else good(p))
+miss = builder.test_skill(tm, 5, {"quote_number": "Name"}, {"Name": "Q-2"}, "quote")
+check("test_skill: a real record that is not found is flagged", "was not found" in miss["text"], miss)
+tm = TestMcp(good)
+only_id = builder.test_skill(tm, 5, {"quote_id": "Id"}, {}, "quote")
+check("test_skill: no sample and only an ID input: no made-up ID is sent; says it was not tested with a real record",
+      tm.runs == [{}] and "Not tested with a real quote" in only_id["text"], (tm.runs, only_id))
+
+seen_verify = []
+def verify_stub(mcp, recipe_id, mapped):
+    seen_verify.append((recipe_id, mapped)); return {"ok": True, "text": "Tested."}
+out_v = builder.build_skill(FakeMcp(), NAME_ONLY, "snap", 123, connections=CONNS, shape="simple", verify=verify_stub)
+check("build_skill: after the push the test runs with what each input filters on, and comes back as 'tested'",
+      out_v.get("tested") == {"ok": True, "text": "Tested."} and seen_verify == [(84197661, {"account_name": "Name", "account_id": "Id"})],
+      (out_v, seen_verify))
+check("build_skill: no verify = no 'tested', as before",
+      "tested" not in builder.build_skill(FakeMcp(), NAME_ONLY, "snap", 123, connections=CONNS, shape="simple"))
+mv = FakeMcp(); seen_verify[:] = []; ck = None; outs = []
+for _ in range(8):
+    o = builder.build_skill(mv, NAME_ONLY, "snap", 123, connections=CONNS, shape="simple", verify=verify_stub, yield_after=0,
+                            checkpoint=ck)
+    outs.append(o)
+    if not o.get("continue"):
+        break
+    ck = o["checkpoint"]
+check("resumable: the test run gets a call of its own after the push",
+      outs[-2]["checkpoint"]["stage"] == 5 and outs[-1].get("tested") and len(seen_verify) == 1, [o.get("checkpoint", {}).get("stage") for o in outs])
+
+card_state = {"job": builder.JOB_SKILL, "next": 1, "plan": [
+    {"name": "Get quote", "state": "built", "tested": {"ok": True, "text": "Tested with a real quote: found."}},
+    {"name": "Get order", "state": "built", "tested": {"ok": False, "text": "Check: the run failed: X."}}, {"name": "C"}]}
+card_dump = json.dumps(builder.integra_progress_blocks(card_state))
+check("card: under each built skill, a grey line with its test result (warning sign when it went wrong)",
+      ":test_tube: Tested with a real quote: found." in card_dump and ":warning: Check: the run failed: X." in card_dump)
+
+TESTERS = []
+def tested_build(mcp, spec, *a, **k):
+    TESTERS.append(k.get("verify"))
+    return dict(ok_build(mcp, spec, *a, **k), tested={"ok": True, "text": "Tested."})
+stub_t, _done = run_py({"skill_builder": "python"}, tested_build)
+run_py({"skill_builder": "python", "skill_test": "off"}, tested_build)
+check("python path: skill_test blank = a tester is given, off = none",
+      callable(TESTERS[0]) and TESTERS[1] is None, TESTERS)
+pend = stub_t.saved["forge_state"][builder.PY_PENDING]["fields"]
+res_t = ResultStub(stub_t.saved["forge_state"], {"forge_status": "failed", "forge_error": "ignored"})
+builder.handle_integra_result(res_t)
+check("forge_result keeps the test result on the built skill, so the card can show it",
+      json.loads(pend["forge_skills_json"])[0]["tested"] == {"ok": True, "text": "Tested."}
+      and res_t.saved["forge_state"]["plan"][0].get("tested") == {"ok": True, "text": "Tested."}, res_t.saved["forge_state"]["plan"][0])
+check("builder_input_schema: skill_test is there, optional, blank = on",
+      "skill_test" in schema and schema["skill_test"]["optional"] and "on (the default" in schema["skill_test"]["hint"])
+
+# 2026-12-08 live: 28 of 465 Quote outputs were never read (long descriptions, no type), Start Date among them
+PILLS_REAL = """Datapills for step 4 (page 1/5, 465 total)
+
+- search_sobjects_3['SBQQ__Quote__c'][0]['Name'] — Quote Number (type: "string")
+- search_sobjects_3['SBQQ__Quote__c'][0]['SBQQ__StartDate__c'] — Start Date: Start date for subscriptions in this quote.
+- search_sobjects_3['SBQQ__Quote__c'][0]['Customer_Payment_History_Health_Flag__c'] — Customer Payment History Health Flag: Green -> No invoice is overdue for the account;
+Red -> an invoice is overdue (type: "string")
+- search_sobjects_3['SBQQ__Quote__c'][0]['SBQQ__FirstSegmentTermEndDate__c'] — First Segment Term End Date: For multi-segment Products. (type: "date_time")
+- search_sobjects_3['SBQQ__Quote__c'][0]['Country_Risk__c'] — Country Risk: **Do not sell: unacceptable level of risk
+
+(page 1/5, 465 total)"""
+pr, pages = builder.parse_pills(PILLS_REAL)
+check("parse_pills: every pill is read - one-line, no type, a description over two lines, one at the end of the page",
+      [(p_[0].split("'][0]['")[1].rstrip("']"), p_[2]) for p_ in pr] ==
+      [("Name", "string"), ("SBQQ__StartDate__c", "string"), ("Customer_Payment_History_Health_Flag__c", "string"),
+       ("SBQQ__FirstSegmentTermEndDate__c", "date_time"), ("Country_Risk__c", "string")] and pages == (1, 5), pr)
+check("parse_pills: the label is kept without the type", pr[0][1] == "Quote Number" and pr[3][1].startswith("First Segment Term End Date"))
+check("match_pill finds a field whose description had no type (it used to be 'left out')",
+      builder.match_pill("SBQQ__StartDate__c", pr)[0] == "search_sobjects_3['SBQQ__Quote__c'][0]['SBQQ__StartDate__c']")
+
+# ---------------------------------------------------------------------------
+# 2026-12-08: skill_returns - record (whole record as JSON in `response`) / fields (+ every field the recipes use) / old
+# ---------------------------------------------------------------------------
+check("skill_returns input: record / fields / old, blank = record",
+      [builder.skill_returns_mode(v) for v in ("fields", " OLD ", "record", "", None, "x")] == ["fields", "old", "record", "record", "record", "record"])
+check("record_node: a list item becomes the list (Workato refuses a datapill on one item: 'Unknown data field First')",
+      builder.record_node("s_3['SBQQ__Quote__c'][0]['Id']") == ("s_3['SBQQ__Quote__c']", True)
+      and builder.record_node("g_3['record']['Id']") == ("g_3['record']", False)
+      and builder.record_node("g_3['Id']") == ("", False))
+mcp_rec = FakeMcp()
+out_rec = builder.build_skill(mcp_rec, NAME_ONLY, "snap", 123, connections=CONNS, shape="simple", returns_mode="record")
+schema_rec = [json.loads(v) for st, path, v, m in mcp_rec.set_fields if st == 1 and path == "result_schema_json"][-1]
+ret_rec = [(v, m) for st, path, v, m in mcp_rec.set_fields if st == 4 and path == "result"][-1]
+check("record: the skill returns found, message and response only",
+      [f["name"] for f in schema_rec] == ["found", "message", "response"], schema_rec)
+check("record: response is a formula on the list of records, taking the first one as JSON",
+      ret_rec[1] == {"found": "ruby", "message": "ruby", "response": "ruby"}
+      and "bindings.record.first.to_json" in ret_rec[0]["response"] and "search_sobjects_3['Account']})" in ret_rec[0]["response"]
+      and "[0]})" not in ret_rec[0]["response"], ret_rec)
+check("record: the summary says so", "whole record as JSON" in out_rec["summary"] and out_rec["save_status"] == "PLATFORM")
+check("record: a plan with no fields listed is still built (the record is the answer)",
+      builder.build_skill(FakeMcp(), dict(NAME_ONLY, returns=[]), "snap", 123, connections=CONNS, shape="simple",
+                          returns_mode="record")["save_status"] == "PLATFORM")
+check("fields (the default of a direct call): one result field per field, as before",
+      "response" not in [f["name"] for f in [json.loads(v) for st, path, v, m in FakeMcp().set_fields] or []]
+      and "Name" in [f["name"] for f in [json.loads(v) for st, path, v, m in mcp_s.set_fields
+                                         if st == 1 and path == "result_schema_json"][-1]])
+
+def rec_text(resp, found=True):
+    return run_text("SUCCEEDED", {"found": found, "message": "Found." if found else "No record matched.", "response": resp})
+cut = '{"attributes":{"type":"SBQQ__Quote__c"},"Id":"a2","Name":"Q-2","Amount":1' + "…(truncated here)"
+tm = TestMcp(lambda p: rec_text(cut) if p and "zz-no-such" not in str(p) else
+             (rec_text("", False) if p else run_text("SUCCEEDED", {"found": "false", "message": "Give one of"})))
+rec_rep = builder.test_skill(tm, 5, {"quote_number": "Name", "quote_id": "Id"}, {"Name": "Q-2", "Id": "a2"}, "quote")
+check("test_skill, record: a JSON record longer than the test can show is accepted when it holds the record asked for",
+      rec_rep["ok"] and "`response` holds that whole quote as JSON" in rec_rep["text"], rec_rep)
+tm = TestMcp(lambda p: rec_text('{"Id":"zz9","Name":"Q-9"}') if p and "zz-no-such" not in str(p) else
+             (rec_text("", False) if p else run_text("SUCCEEDED", {"found": "false", "message": "Give one of"})))
+wrong_rec = builder.test_skill(tm, 5, {"quote_number": "Name"}, {"Name": "Q-2"}, "quote")
+check("test_skill, record: a response that is some other record is flagged", "does not hold the quote asked for" in wrong_rec["text"], wrong_rec)
+tm = TestMcp(lambda p: rec_text('{"Id":"a2","Name":"Q-2","Amount":5,"Note":""}') if p and "zz-no-such" not in str(p) else
+             (rec_text("", False) if p else run_text("SUCCEEDED", {"found": "false", "message": "Give one of"})))
+full_rec = builder.test_skill(tm, 5, {"quote_number": "Name"}, {"Name": "Q-2"}, "quote")
+check("test_skill, record: a short record that fits is counted field by field", "found, 3 of 4 fields filled" in full_rec["text"], full_rec)
+
+fields_ctx = ReadsCtx()
+st_f = {"project_reads": {}, "project_touch": {}, "project_fields": {"salesforce|sbqq__quote__c": ["Id", "NS_Order__c", "NetsuiteId__c"]}}
+more = builder.with_project_fields(fields_ctx, {}, st_f, dict(quote_spec, returns=[{"name": "Name"}, {"name": "Id"}]))
+check("with_project_fields: the plan's fields first, then every field the recipes use on that object, no repeats",
+      [r["name"] for r in more["returns"]] == ["Name", "Id", "NS_Order__c", "NetsuiteId__c"], more["returns"])
+facts_f = {"selected": {("salesforce", "SBQQ__Quote__c"): {"Id", "Name", "SBQQ__Product__r$Product.Id"}},
+           "set": {("salesforce", "SBQQ__Quote__c"): {"NS_Order__c"}}, "used": {}}
+got_f = {}
+def digest_one(url, headers, payload=None, method="GET"):
+    return {"id": 1, "name": "R", "code": json.dumps(recipe_code)}, None
+builder._request = digest_one
+builder.recipe_digest("t", [{"id": 1, "name": "R"}], [], fields_used=got_f)
+builder._request = _keep
+check("recipe_digest: fields the recipes select or set, by app and object (plain field names only)",
+      ("salesforce", "sbqq__quote__c") in got_f and "Name" in got_f[("salesforce", "sbqq__quote__c")], got_f)
+
+MODES_SEEN = []
+def mode_build(mcp, spec, *a, **k):
+    MODES_SEEN.append((k.get("returns_mode"), [r.get("name") for r in spec.get("returns") or []]))
+    return ok_build(mcp, spec, *a, **k)
+for mode in ("", "fields", "old"):
+    run_py({"skill_builder": "python", "skill_returns": mode}, mode_build,
+           state={"job": builder.JOB_SKILL, "next": 0, "plan": [{"name": "Get account from Salesforce"}], "folder_id": "1",
+                  "project_reads": {}, "project_touch": {}, "project_fields": {"salesforce|account": ["Industry"]}})
+check("python path: blank = record; fields adds the recipes' fields; old = the plan's fields only",
+      [m for m, _ in MODES_SEEN] == ["record", "fields", "fields"] and "Industry" in MODES_SEEN[1][1]
+      and "Industry" not in MODES_SEEN[2][1] and "Industry" not in MODES_SEEN[0][1], MODES_SEEN)
+check("builder_input_schema: skill_returns is there, optional, blank = record",
+      "skill_returns" in schema and schema["skill_returns"]["optional"] and "record (the default" in schema["skill_returns"]["hint"])
+
+class EmptyPlan(PlanStub):
+    def __init__(self, row, inputs):
+        PlanStub.__init__(self, row); self.input = inputs; self.why = None
+    def retry_integra(self, row, state, error): self.why = error; return "build"
+ep = EmptyPlan(dict(ROW, status=builder.STATUS_BUILDING, forge_state=json.dumps({"job": builder.JOB_PLAN, "skill_mode": "all"})),
+               {"forge_status": "success", "forge_plan_json": "", "forge_summary": "", "forge_project_knowledge": ""})
+builder.handle_integra_result(ep)
+ep2 = EmptyPlan(dict(ROW, status=builder.STATUS_BUILDING, forge_state=json.dumps({"job": builder.JOB_PLAN, "skill_mode": "all"})),
+                {"forge_status": "success", "forge_plan_json": "[]", "forge_summary": "Nothing to plan.", "forge_project_knowledge": ""})
+builder.handle_integra_result(ep2)
+check("an empty answer from Integra is called that; a real empty plan keeps the old message",
+      ep.why == "Integra sent an empty answer (no plan, no summary). Asking again."
+      and ep2.why.startswith("Integra returned no skills in the plan. Nothing to plan."), (ep.why, ep2.why))
+
+# ---------------------------------------------------------------------------
+# 2026-12-08: real action lists (Salesforce, NetSuite REST) - the right action without a hint; lost connections; LOV
+# ---------------------------------------------------------------------------
+SF_REAL = [("get_attachment_body", "Download attachment"), ("get_combined_attachment", "Download file"),
+           ("get_sobject_schema", "Get object schema"), ("get_custom_object", "Get record details by ID"),
+           ("get_related", "Get related list by parent record ID"), ("get_report_by_id", "Get report by ID"),
+           ("list_data_category_groups", "List data category groups"),
+           ("read_data_category_group", "Retrieve data category group hierarchy"), ("search_sobjects", "Search records"),
+           ("search_sobjects_soql_v2", "Search records using SOQL query"),
+           ("search_sobjects_soql", "Search records using SOQL query WHERE clause"), ("create_sobject", "Create record"),
+           ("update_sobject", "Update record"), ("upsert_sobject", "Upsert record")]
+NS_REAL = [("get_record", "Get a record by ID"), ("get_job_result", "Get async job result"),
+           ("get_custom_record", "Get custom record by ID"), ("search_custom_record", "Search custom records"),
+           ("search_records", "Search records"), ("add_record", "Create record")]
+real_cases = [(SF_REAL, {"object": "Account", "inputs": [{"name": "account_id"}]}, "get_custom_object"),
+              (SF_REAL, {"object": "SBQQ__QuoteLine__c", "inputs": [{"name": "quote_line_id"}]}, "get_custom_object"),
+              (SF_REAL, {"object": "SBQQ__Quote__c", "inputs": [{"name": "quote_number"}, {"name": "quote_id"}]}, "search_sobjects"),
+              (SF_REAL, {"object": "Contact", "inputs": [{"name": "email"}]}, "search_sobjects"),
+              (NS_REAL, {"object": "customer", "inputs": [{"name": "customer_id"}]}, "get_record"),
+              (NS_REAL, {"object": "invoice", "inputs": [{"name": "invoice_number"}]}, "search_records"),
+              (NS_REAL, {"object": "customrecord_sync_log", "inputs": [{"name": "customrecord_sync_log_id"}]}, "get_custom_record")]
+picked = []
+for ops_, spec_, want in real_cases:
+    try:
+        picked.append(builder.choose_operation(ops_, spec_))
+    except builder.SkillUnsupported as exc:
+        picked.append("REFUSED " + str(exc))
+check("choose_operation, real Salesforce / NetSuite REST actions, no hint: Account and QuoteLine by ID -> Get record details "
+      "by ID (not 'Download attachment'), Quote / Contact -> Search records, NetSuite customer -> Get a record (not custom), "
+      "invoice by number -> Search records, a custom record -> Get custom record",
+      picked == [w for _o, _s, w in real_cases], picked)
+
+builder._request = lambda url, headers, payload=None, method="GET": ({"items": [
+    {"id": 1, "name": "NS SB2 REST", "provider": "netsuite_rest", "authorization_status": "success",
+     "connection_lost_at": "2026-10-19T05:05:51-07:00", "connection_lost_reason": "500 Internal Server Error"},
+    {"id": 2, "name": "NS SB1 REST", "provider": "netsuite_rest", "authorization_status": "success", "connection_lost_at": None},
+    {"id": 3, "name": "NS Prod REST", "provider": "netsuite_rest", "authorization_status": "success"},
+    {"id": 4, "name": "SF Full Copy", "provider": "salesforce", "authorization_status": "success"},
+    {"id": 5, "name": "Jira old", "provider": "jira", "authorization_status": "success", "connection_lost_at": "2026-01-01"}]}, None)
+listed_lost = builder.list_connections("t", [])
+builder._request = _keep
+check("list_connections: 'success' with connection_lost_at is a lost connection, not ok (live: NetSuite SB2 REST)",
+      [(c["id"], c["ok"]) for c in listed_lost["netsuite_rest"]] == [("1", False), ("2", True), ("3", True)], listed_lost)
+ch, ask_l, none_l = builder.choose_for_apps({"netsuite_rest", "salesforce", "jira"},
+                                            {"netsuite_rest": {("1", ""): 9, ("3", ""): 2}}, listed_lost)
+check("choose_for_apps: several working ones = a dropdown of them all (the lost one left out), the most-used working one "
+      "first and ticked; one working = used without asking; none working = said so",
+      ch == {"salesforce": {"id": "4", "name": "SF Full Copy"}} and none_l == ["jira"]
+      and ask_l == [{"provider": "netsuite_rest", "options": [{"id": "3", "name": "NS Prod REST"}, {"id": "2", "name": "NS SB1 REST"}],
+                     "default": "3"}], (ch, ask_l, none_l))
+card_l = builder.connections_blocks("draft:1.2", ask_l)
+check("the dropdown card lists only working connections", "NS SB2 REST" not in json.dumps(card_l) and "NS SB1 REST" in json.dumps(card_l))
+check("connections input: auto / quiet / ask / off",
+      [builder.connections_mode(v) for v in ("quiet", " Quiet ", "auto", "", "ask", "off")] == ["quiet", "quiet", "auto", "auto", "ask", "off"])
+check("connections line: hidden for auto and quiet", builder.connections_line(dict(SK, conn_mode="quiet")) == [])
+
+def lov_request(url, headers, payload=None, method="GET"):
+    if "/recipes?folder_id=" in url:
+        return {"items": [cfg(("netsuite_rest", 1)), cfg(("netsuite_rest", 1)), cfg(("netsuite_rest", 3))]}, None
+    if "/connections?" in url:
+        return {"items": [{"id": 1, "name": "NS SB2 REST", "provider": "netsuite_rest", "authorization_status": "success",
+                           "connection_lost_at": "2026-10-19"},
+                          {"id": 2, "name": "NS SB1 REST", "provider": "netsuite_rest", "authorization_status": "success"},
+                          {"id": 3, "name": "NS Prod REST", "provider": "netsuite_rest", "authorization_status": "success"}]}, None
+    return None, "unexpected " + url
+builder._request = lov_request
+r = Resolver(); st = {}
+asked = r.resolve_connections({"workato_projects": json.dumps([{"folder_id": 7}])}, st, "auto", {"netsuite_rest"})
+r2 = Resolver(); st2 = {}
+quiet = r2.resolve_connections({"workato_projects": json.dumps([{"folder_id": 7}])}, st2, "quiet", {"netsuite_rest"})
+builder._request = _keep
+check("resolve, auto: the recipes' favourite is lost: never sent; the person picks from the two working ones",
+      [o["id"] for o in asked[0]["options"]] == ["3", "2"] and st["connections"] == {}, (asked, st))
+check("resolve, quiet: the lost one is skipped and the most-used working one is taken without asking",
+      quiet == [] and st2["connections"] == {"netsuite_rest": {"id": "3", "name": "NS Prod REST"}}, (quiet, st2))
+
+lost_msg = unsupported(conns={"salesforce": {"id": 99}},
+                       connections=[{"application": "salesforce", "id": 99, "status": "lost", "name": "SF old"}])
+check("build_skill: a connection the recipe builder calls lost is refused with what to do",
+      lost_msg and "is lost in Workato: reconnect it" in lost_msg, lost_msg)
+check("build_skill: an action with no output fields at all points at the connection",
+      "probably not working" in (unsupported(no_pills=True) or ""), unsupported(no_pills=True))
+
+# 2026-12-08 live: a get-by-ID's record IS its output, and Workato takes no datapill for the whole output
+pills_get = [("get_3['Id']", "Id", "string"), ("get_3['Name']", "Name", "string"), ("get_3['BillingAddress']", "Billing", "object"),
+             ("get_3['BillingAddress']['city']", "City", "string"), ("get_3['Contacts']", "Contacts", "array"),
+             ("get_3['Contacts'][0]['Email']", "Email", "string"), ("job_context['job_id']", "Job", "string")]
+rf = builder.record_formula("get_3['Id']", pills_get)
+check("record_formula: every top-level output (fields, objects, lists) in one JSON, nothing nested twice, no job details",
+      "'Id' => bindings.f0" in rf and "'Name' => bindings.f1" in rf and "'BillingAddress' => bindings.f2" in rf
+      and "'Contacts' => bindings.f3" in rf and "city" not in rf and "Email" not in rf and "job_context" not in rf
+      and '"found_id": get_3[\'Id\']' in rf and rf.startswith('ruby("bindings.found_id.present? ? {'), rf)
+check("record_formula: no top-level outputs = no formula", builder.record_formula("get_3['Id']", [("job_context['x']", "x", "string")]) == "")
+class GetMcp(FakeMcp):
+    """A get-by-ID: the record's fields sit at the top of the output (get_custom_object_3['Id'])."""
+    def call(self, tool, **args):
+        if tool == "recipe_builder_get_datapills" and args["for_step"] in self.steps:
+            var = "get_custom_object_{}".format(self.lookup_step())
+            return "Datapills\n\n" + "\n".join("- {0}['{1}'] — {1} (type: \"string\")".format(var, f) for f in self.fields) + \
+                   "\n\n(page 1/1, {} total)".format(len(self.fields))
+        return FakeMcp.call(self, tool, **args)
+mg = GetMcp()
+out_g = builder.build_skill(mg, dict(NAME_ONLY, action="get_custom_object"), "snap", 123, connections=CONNS, shape="simple",
+                            returns_mode="record")
+ret_g = [(v, m) for st, path, v, m in mg.set_fields if st == 4 and path == "result"][-1]
+schema_g = [json.loads(v) for st, path, v, m in mg.set_fields if st == 1 and path == "result_schema_json"][-1]
+check("record, get-by-ID: response is built from the record's top-level outputs, and declared in the result schema",
+      ret_g[1].get("response") == "ruby" and "'Name' => bindings." in ret_g[0]["response"]
+      and [f["name"] for f in schema_g] == ["found", "message", "response"] and "whole record" in out_g["summary"], (ret_g, schema_g))
+
+check("_sample_from: a get-by-ID filters on 'id' while the record says 'Id': still found, under the filter's name",
+      builder._sample_from({"attributes": {}, "Id": "001A", "Name": "Acme"}, ["id"])[1] == {"id": "001A"})
+
+class SlowMcp(TestMcp):
+    def call(self, tool, **args):
+        if tool == "get_recipe_test_status":
+            self.runs.append("poll")
+            return good({})
+        return TestMcp.call(self, tool, **args)
+slow = SlowMcp(lambda p: "Recipe test run started\n\nStatus: IN_PROGRESS\n" if not p else good(p))   # as live: no job yet
+_sleep = builder.time.sleep
+builder.time.sleep = lambda s: None
+slow_rep = builder.test_skill(slow, 5, {"quote_number": "Name"}, {"Name": "Q-2"}, "quote")
+builder.time.sleep = _sleep
+check("test_skill: a run still IN_PROGRESS is polled until it finishes, not called a failure",
+      slow_rep["ok"] and "poll" in slow.runs and "failed" not in slow_rep["text"], (slow_rep, slow.runs))
+
+# ---------------------------------------------------------------------------
+# 2026-12-08: skill_repair - Python's failure goes to Integra as a text-only fix_skill job; the corrected entry is rebuilt
+# ---------------------------------------------------------------------------
+check("skill_repair input: on / off, blank = on",
+      [builder.skill_repair_mode(v) for v in ("off", " OFF ", "on", "", None, "x")] == ["off", "off", "on", "on", "on", "on"])
+
+class RepairStub(PyStub):
+    def __init__(self, inputs, state=None, specs=None):
+        PyStub.__init__(self, inputs, state, specs)
+        self.parts_saved = {}
+    def save_part(self, name, meta, fields): self.parts_saved[name] = fields
+    def part(self, name):
+        if name in self.parts_saved:
+            return self.parts_saved[name]
+        return PyStub.part(self, name)
+
+def facts_build(mcp, spec, *a, **k):
+    k["facts"].update({"actions": ["get_record: Get a record by ID", "search_records: Search records"],
+                       "action": "get_record", "input_fields": ["id (ID)", "record_type (Record type)"],
+                       "outputs": ["id", "companyName"]})
+    raise builder.SkillUnsupported("get_record returns no record ID to test for 'found'")
+rs = RepairStub({"skill_builder": "python"})
+with patch.object(builder, "build_skill", facts_build), patch.object(builder, "list_connections", lambda t, w: {}), patch.object(builder.McpClient, "call", lambda self, tool, **a: ""):
+    done_r = builder.python_job_done(rs, rs.row, builder.integra_state(rs.row))
+st_r = rs.saved["forge_state"]
+check("Python fails: the skill goes up for repair (round 1), with the error and what the connector showed kept in f0",
+      done_r is False and st_r["fixing"] == {"index": 0, "round": 1, "tries": 0} and st_r["fix_rounds"] == {"0": 1}
+      and rs.parts_saved["f0"]["facts"]["action"] == "get_record" and "no record ID" in rs.parts_saved["f0"]["error"]
+      and "Integra is asked to correct" in rs.warnings[0], (st_r, rs.warnings))
+BUILT.clear()
+with patch.object(builder, "build_skill", ok_build):
+    idle = builder.python_job_done(rs, rs.row, dict(st_r, py_tried=[]))       # not even marked tried: still waits
+check("while a repair is out, Python builds nothing", idle is False and not BUILT)
+class FixStarter(Starter):
+    def __init__(self, parts):
+        Starter.__init__(self); self.parts = parts
+    def part(self, name): return self.parts.get(name, {})
+fs = FixStarter({"s0": {"spec": SF}, "f0": rs.parts_saved["f0"]})
+builder.Context.next_integra_job(fs, ROW, dict(st_r, folder_id=7), "1.1")
+check("next_integra_job: while repairing, the task Integra gets is the fix_skill job",
+      "job: fix_skill" in fs.result["forge_task_instructions"] and "job: build_skill" not in fs.result["forge_task_instructions"]
+      and fs.result["call_forge"] is True)
+
+base_task = builder.integra_task(ROW, "draft:1.2", dict(st_r, job=builder.JOB_SKILL), spec=SF)
+fix_task = builder.integra_fix_task(base_task, SF, rs.parts_saved["f0"], st_r["fixing"])
+check("the fix_skill task: same request, the job is fix_skill with the spec, the error and the connector's facts; no build job",
+      "job: fix_skill" in fix_task and "job: build_skill" not in fix_task and "python_error: get_record returns no record ID" in fix_task
+      and 'connector_actions: ["get_record: Get a record by ID"' in fix_task and 'action_outputs: ["id","companyName"]' in fix_task
+      and "round: 1 of 3" in fix_task and fix_task.count("<forge_job>") == 1 and "<forge_request>" in fix_task, fix_task[-900:])
+
+fixed = builder.fixed_spec(SF, json.dumps([dict(SF, action="search_sobjects", found_field="Id",
+                                                inputs=[{"name": "account_id", "field": "Id"}], name="Something else")]))
+check("fixed_spec: the correction is laid over the old entry; the name stays", fixed["action"] == "search_sobjects"
+      and fixed["found_field"] == "Id" and fixed["name"] == SF["name"] and fixed["returns"] == SF["returns"], fixed)
+check("fixed_spec: nothing usable = None", builder.fixed_spec(SF, "") is None
+      and builder.fixed_spec(SF, json.dumps([{"name": "x", "inputs": [{"name": "??"}]}])) is None)
+
+class FixResult(ResultStub):
+    def __init__(self, state, inputs):
+        ResultStub.__init__(self, state, inputs); self.parts["s0"] = {"spec": SF}
+fr = FixResult(st_r, {"forge_status": "success", "forge_plan_json": json.dumps([dict(SF, action="search_sobjects", found_field="Id")])})
+builder.handle_integra_result(fr)
+st_f = fr.saved["forge_state"]
+check("a usable correction: saved as the skill's plan, the repair is over, Python may build it again, the card says so",
+      fr.parts["s0"]["spec"]["found_field"] == "Id" and "fixing" not in st_f and 0 not in (st_f.get("py_tried") or [])
+      and st_f["plan"][0].get("fixed") == 1 and st_f["job"] == builder.JOB_SKILL and fr.next, st_f)
+check("card while repairing / after: the line says Integra is correcting, then 'corrected plan'",
+      "Integra is correcting its plan (round 1)" in builder.integra_progress(st_r)
+      and "corrected plan, round 1" in builder.integra_progress(st_f))
+fr2 = FixResult(st_r, {"forge_status": "success", "forge_plan_json": "", "forge_summary": ""})
+builder.handle_integra_result(fr2)
+check("an empty answer: asked once more, still repairing", fr2.saved["forge_state"]["fixing"]["tries"] == 1 and fr2.next)
+fr3 = FixResult(fr2.saved["forge_state"], {"forge_status": "failed", "forge_error": "no read-only action can look up a customer"})
+builder.handle_integra_result(fr3)
+st3 = fr3.saved["forge_state"]
+check("Integra says it cannot be fixed: the repair ends, the reason joins Python's, the old hand-over goes on",
+      "fixing" not in st3 and "AI repair: no read-only action" in st3["py_why"]["0"] and 0 in st3.get("py_tried", [0]), st3)
+done_cap = []
+rs2 = RepairStub({"skill_builder": "python"}, state={"job": builder.JOB_SKILL, "next": 0, "plan": [{"name": "Get account from Salesforce"}],
+                                                       "folder_id": "1", "fix_rounds": {"0": builder.SKILL_REPAIR_ROUNDS}})
+with patch.object(builder, "build_skill", facts_build), patch.object(builder, "list_connections", lambda t, w: {}), patch.object(builder.McpClient, "call", lambda self, tool, **a: ""):
+    builder.python_job_done(rs2, rs2.row, builder.integra_state(rs2.row))
+check("after the last round: no more repair, the hand-over as before", "fixing" not in rs2.saved["forge_state"]
+      and "Integra will" in rs2.warnings[-1])
+rs3 = RepairStub({"skill_builder": "python", "skill_repair": "off"})
+with patch.object(builder, "build_skill", facts_build), patch.object(builder, "list_connections", lambda t, w: {}), patch.object(builder.McpClient, "call", lambda self, tool, **a: ""):
+    builder.python_job_done(rs3, rs3.row, builder.integra_state(rs3.row))
+check("skill_repair off: the hand-over as before", "fixing" not in rs3.saved["forge_state"] and not rs3.parts_saved)
+check("fit_facts: long lists are cut until the part row fits",
+      len(builder.to_column(builder.fit_facts({"error": "e", "facts": {"outputs": ["field_%d" % i for i in range(3000)]}}))) <= builder.FIX_PART_CHARS)
+check("builder_input_schema: skill_repair is there, optional, blank = on",
+      "skill_repair" in schema and schema["skill_repair"]["optional"] and "on (the default" in schema["skill_repair"]["hint"])
+
+def lost_build(mcp, spec, *a, **k):
+    raise builder.SkillUnsupported("the netsuite_rest connection 'NS SB2' is lost in Workato: reconnect it, or pick another one")
+rs4 = RepairStub({"skill_builder": "python"})
+builder._request = lambda url, headers, payload=None, method="GET": ({"items": [
+    {"id": 1, "name": "NS SB2", "provider": "salesforce", "authorization_status": "success", "connection_lost_at": "2026-10-19"},
+    {"id": 2, "name": "SF Full Copy", "provider": "salesforce", "authorization_status": "success"}]}, None)
+with patch.object(builder, "build_skill", lost_build), patch.object(builder.McpClient, "call", lambda self, tool, **a: ""):
+    builder.python_job_done(rs4, rs4.row, builder.integra_state(rs4.row))
+builder._request = _keep
+check("a connection problem goes into the cycle too (2026-12-08, the user's rule), with the WORKING connections to pick from",
+      rs4.saved["forge_state"].get("fixing") and rs4.parts_saved["f0"]["facts"]["working_connections"] == [{"id": "2", "name": "SF Full Copy"}]
+      and rs4.parts_saved["f0"]["facts"]["connection_used"] == "11", rs4.parts_saved.get("f0"))
+check("a corrected entry may switch the connection", builder.fixed_spec(SF, json.dumps([dict(SF, connection_id="2")]))["connection_id"] == "2")
+CONNS_SEEN = []
+def conn_build(mcp, spec, genie_name, folder_id, connections=None, **k):
+    CONNS_SEEN.append(connections); return ok_build(mcp, spec, genie_name, folder_id, connections, **k)
+run_py({"skill_builder": "python"}, conn_build, specs={"s0": dict(SF, connection_id="2")})
+check("python path: the repaired entry's connection is the one used", CONNS_SEEN[-1]["salesforce"]["id"] == "2", CONNS_SEEN)
+
+# every error so far, in the history Integra sees
+hist = rs.parts_saved["f0"]["history"]
+check("the repair history starts with Python's error and the spec it tried",
+      hist[-1]["by"] == "python" and "no record ID" in hist[-1]["error"] and hist[-1]["round"] == 1, hist)
+fix_task2 = builder.integra_fix_task(base_task, SF, rs.parts_saved["f0"], st_r["fixing"])
+check("the fix task carries all errors so far", 'all_errors_so_far: [{"round":1,"by":"python"' in fix_task2, fix_task2[-600:])
+fr5 = FixResult(st_r, {"forge_status": "success", "forge_plan_json": "", "forge_summary": "I could not decide."})
+fr5.parts["f0"] = dict(rs.parts_saved["f0"])
+builder.handle_integra_result(fr5)
+check("Integra's own unusable answer joins the history", fr5.parts["f0"]["history"][-1] == {"round": 1, "by": "integra", "error": "I could not decide."},
+      fr5.parts["f0"]["history"][-1])
+retry_state = dict(STATE, job=builder.JOB_PLAN, retry_count=1, retry_error="Integra sent an empty answer (no plan, no summary).")
+check("every retry tells Integra what went wrong the time before",
+      "previous_attempt_error: Integra sent an empty answer" in builder.integra_task(ROW, "draft:1.2", retry_state))
+last = FixStarter({"s0": {"spec": SF}, "f0": {"history": [{"round": 3, "by": "python", "error": "E3"}]}})
+builder.Context.next_integra_job(last, ROW, dict(st_r, fixing=None, py_tried=[0], folder_id=7), "1.1")
+check("the last hand-over (Integra builds it itself) carries every error so far",
+      "job: build_skill" in last.result["forge_task_instructions"] and 'previous_errors: [{"round":3,"by":"python","error":"E3"}]'
+      in last.result["forge_task_instructions"], last.result["forge_task_instructions"][-400:])
+def bad_test_build(mcp, spec, *a, **k):
+    return dict(ok_build(mcp, spec, *a, **k), tested={"ok": False, "text": "Check: the run with a real quote_id failed: INVALID_FIELD."})
+rs5 = RepairStub({"skill_builder": "python"})
+with patch.object(builder, "build_skill", bad_test_build), patch.object(builder, "list_connections", lambda t, w: {}), \
+        patch.object(builder.McpClient, "call", lambda self, tool, **a: ""):
+    done5 = builder.python_job_done(rs5, rs5.row, builder.integra_state(rs5.row))
+check("a skill whose test run went wrong is not put on the genie: it goes into the repair cycle with the test's error",
+      done5 is False and rs5.saved["forge_state"].get("fixing") and builder.PY_PENDING not in rs5.saved["forge_state"]
+      and "INVALID_FIELD" in rs5.parts_saved["f0"]["error"], rs5.saved["forge_state"])
+
+# 2026-12-08 live: "Add skills" on a genie deleted in Workato built skills, then failed 10 times on "Genie not found"
+LIVE_GONE = 'The genie gin-AcYD9mzw-FCeE4o-CD exists, but its skills could not be attached: HTTP 404 POST www.workato.com: {"errors":[{"code":404,"title":"Genie not found"}]}'
+check("classify: 'Genie not found' is not retried", builder.classify_failure(LIVE_GONE, "smart")[:2] == ("genie_gone", 0))
+class GoneCtx(object):
+    workato_token = "t"
+builder._request = lambda url, headers, payload=None, method="GET": (None, "HTTP 404 GET www.workato.com: {\"errors\":[{\"code\":404,\"title\":\"Genie not found\"}]}")
+gone = builder.genie_gone(GoneCtx(), {"id": "gin-x"})
+builder._request = lambda url, headers, payload=None, method="GET": (None, "HTTP 503 Service Unavailable")
+busy = builder.genie_gone(GoneCtx(), {"id": "gin-x"})
+builder._request = lambda url, headers, payload=None, method="GET": ({"data": {"id": "gin-x"}}, None)
+there = builder.genie_gone(GoneCtx(), {"id": "gin-x"})
+builder._request = _keep
+check("genie_gone: only a 404 counts; an outage or a found genie does not block", gone and not busy and not there
+      and not builder.genie_gone(GoneCtx(), {"id": ""}))
+
+class AddGone(Manager):
+    workato_token = "t"
+    def __init__(self, row):
+        Manager.__init__(self, row); self.click.update(key="SNAP:C1"); self.started = False
+    def post(self, *a): self.started = True
+builder._request = lambda url, headers, payload=None, method="GET": (None, "HTTP 404 GET: Genie not found")
+ag = AddGone(dict(GENIE, workato_projects=json.dumps([{"id": 1, "folder_id": 7}])))
+step_ag = builder.handle_skills_add(ag)
+builder._request = _keep
+check("Add skills on a genie deleted in Workato: stops at once on the manage card with what to do; nothing is started",
+      step_ag == "manage" and "no longer exists in Workato" in json.dumps(ag.shown[-1][1]) and not ag.saved and not ag.started,
+      (step_ag, ag.saved))
+
+class AddPlan(EmptyPlan):
+    def done(self, text): self.said.append(text)
+ap = AddPlan(dict(ROW, status=builder.STATUS_BUILDING, forge_state=json.dumps({"job": builder.JOB_PLAN, "add_to": "AIRFORCE:C1"})),
+             {"forge_status": "success", "forge_plan_json": "", "forge_summary": "", "forge_project_knowledge": ""})
+builder.handle_integra_result(ap)
+ap2 = AddPlan(dict(ROW, status=builder.STATUS_BUILDING, forge_state=json.dumps({"job": builder.JOB_PLAN, "add_to": "AIRFORCE:C1"})),
+              {"forge_status": "success", "forge_plan_json": "[]", "forge_summary": "Every object already has a skill."})
+builder.handle_integra_result(ap2)
+check("Add skills: a blank answer is asked again, not read as 'nothing missing'; a real empty plan still says so",
+      ap.why == "Integra sent an empty answer (no plan, no summary). Asking again." and not ap.said
+      and ap2.why is None and any("doesn't already have" in t for t in ap2.said), (ap.why, ap.said, ap2.why, ap2.said))
+
+# ---------------------------------------------------------------------------
+# 2026-12-08: there is always a fallback - after two bad plan answers the console plans from the recipes
+# ---------------------------------------------------------------------------
+PROJ = {"project_reads": {"salesforce|sbqq__quote__c": "search_sobjects"},
+        "project_touch": {"salesforce|sbqq__quote__c": [1, 2, 3], "salesforce|account": [1],
+                          "netsuite_rest|customer": [2, 4], "workato_db_table|123": [5], "logger|x": [6]},
+        "project_fields": {"salesforce|sbqq__quote__c": ["Id", "Name", "NS_Order__c"], "netsuite_rest|customer": ["entityId", "id"]},
+        "project_objects": {"salesforce|sbqq__quote__c": "SBQQ__Quote__c", "salesforce|account": "Account",
+                            "netsuite_rest|customer": "customer"}}
+fb, fb_notes = builder.python_plan(ReadsCtx(), {}, dict(PROJ))
+check("python_plan: one skill per record the recipes use, most-used first; data tables and non-apps left out",
+      [e["name"] for e in fb] == ["Get quote from Salesforce", "Get customer from Netsuite Rest", "Get account from Salesforce"], fb)
+q = fb[0]
+check("python_plan: the record as the recipes write it, its ID and its number/name as inputs (the name pinned to its field)",
+      q["object"] == "SBQQ__Quote__c" and q["connector"] == "salesforce"
+      and [(i["name"], i.get("field")) for i in q["inputs"]] == [("quote_name", "Name"), ("quote_id", None)]
+      and [r["name"] for r in q["returns"]] == ["Id", "Name", "NS_Order__c"], q)
+check("python_plan: NetSuite's entityId becomes the human key", [i["name"] for i in fb[1]["inputs"]] == ["entity_id", "customer_id"], fb[1])
+check("python_plan: notes say what the recipes do with each record", "Salesforce SBQQ__Quote__c (quote): used by 3 recipes" in fb_notes, fb_notes)
+fb_add, _n = builder.python_plan(ReadsCtx(), {}, dict(PROJ, existing=["Get quote from Salesforce"]))
+check("python_plan, add skills: what the genie already has is left out", "Get quote from Salesforce" not in [e["name"] for e in fb_add])
+check("python_plan: every entry can be built (plain inputs, a connector, an object)",
+      all(builder.plain_inputs(e["inputs"]) and e["connector"] and e["object"] for e in fb))
+
+class FallbackPlan(EmptyPlan):
+    workato_token = "t"
+    def __init__(self, row, inputs):
+        EmptyPlan.__init__(self, row, inputs); self.warnings = []
+    def resolve_connections(self, row, state, mode="auto", apps=None):
+        state["connections"] = {}; return []
+blank_in = {"forge_status": "success", "forge_plan_json": "", "forge_summary": "", "forge_project_knowledge": ""}
+first = FallbackPlan(dict(ROW, status=builder.STATUS_BUILDING, forge_state=json.dumps(dict(PROJ, job=builder.JOB_PLAN, skill_mode="all"))), blank_in)
+builder.handle_integra_result(first)
+check("the first bad plan answer is asked again (Integra gets another go)", first.why and "Asking again" in first.why)
+second = FallbackPlan(dict(ROW, status=builder.STATUS_BUILDING,
+                           forge_state=json.dumps(dict(PROJ, job=builder.JOB_PLAN, skill_mode="all", retry_count=1))), blank_in)
+builder.handle_integra_result(second)
+st_fb = second.saved.get("forge_state") or {}
+check("the second bad answer: the console plans from the recipes, the build goes on, the card says who planned",
+      second.why is None and [e["name"] for e in st_fb.get("plan") or []][:1] == ["Get quote from Salesforce"]
+      and st_fb.get("plan_by") == "console" and st_fb.get("job") == builder.JOB_SKILL
+      and "planned by the console" in builder.integra_progress(st_fb)
+      and "Salesforce SBQQ__Quote__c" in second.parts["notes"]["text"], (second.why, st_fb))
+err_in = {"forge_status": "failed", "forge_error": "I could not read the project's recipes."}
+third = FallbackPlan(dict(ROW, status=builder.STATUS_BUILDING,
+                          forge_state=json.dumps(dict(PROJ, job=builder.JOB_PLAN, skill_mode="all", retry_count=1))), err_in)
+builder.handle_integra_result(third)
+check("an Integra error on the plan falls back the same way", third.why is None and (third.saved.get("forge_state") or {}).get("plan_by") == "console")
+
+twice = builder.loading_blocks(builder.loading_blocks([{"type": "section", "text": {"type": "mrkdwn", "text": "x"}}], "Wait"), "Wait")
+check("loading_blocks: a loading line already there is replaced, never added to",
+      sum(1 for b in twice if builder.is_loading_line(b)) == 1 and len(twice) == 2, twice)
 
 print()
 print("{} failed: {}".format(len(failures), ", ".join(failures)) if failures else "all passed")

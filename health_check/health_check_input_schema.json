@@ -25,11 +25,11 @@
   },
   {
     "control_type": "text",
-    "label": "Snapshot table id",
+    "label": "Records table id",
     "name": "snapshot_table_id",
     "type": "string",
     "optional": true,
-    "hint": "The data table that keeps each day's counters (columns: snapshot_date, env, kind, part, parts, payload, taken_at). Default: Workato Health Snapshots (dev). none = keep no history"
+    "hint": "The data table that keeps each day's counters (columns: snapshot_date, env, kind, part, parts, payload, taken_at, and optional record_type). Default: Workato Ops Records (dev, 194515). none = keep no history"
   },
   {
     "control_type": "text",
@@ -57,6 +57,14 @@
   },
   {
     "control_type": "text",
+    "label": "Payload part (characters)",
+    "name": "payload_chars",
+    "type": "string",
+    "optional": true,
+    "hint": "Characters per row in the long-text payload column, which holds 10,000 at most (a longer value is refused, the row is not saved). Default 9500. A longer payload is split into parts (part / parts) (1000 to 10000)"
+  },
+  {
+    "control_type": "text",
     "label": "Prune per run",
     "name": "prune_max",
     "type": "string",
@@ -65,43 +73,11 @@
   },
   {
     "control_type": "text",
-    "label": "Use old lookup tables",
-    "name": "use_legacy",
+    "label": "Daily usage record",
+    "name": "daily_usage_record",
     "type": "string",
     "optional": true,
-    "hint": "yes (default): fill missing history from lookup tables 3970630 and 4936309. no = the snapshot table only"
-  },
-  {
-    "control_type": "text",
-    "label": "Old lookup tables live in",
-    "name": "legacy_env",
-    "type": "string",
-    "optional": true,
-    "hint": "dev (default) or prod"
-  },
-  {
-    "control_type": "text",
-    "label": "Old daily totals table",
-    "name": "legacy_totals_table_id",
-    "type": "string",
-    "optional": true,
-    "hint": "Lookup table with Date, Dev/Prod Total Task Usage. Default 3970630. Blank = none"
-  },
-  {
-    "control_type": "text",
-    "label": "Old recipe counters table",
-    "name": "legacy_recipes_table_id",
-    "type": "string",
-    "optional": true,
-    "hint": "Lookup table with each recipe's counters from the last run. Default 4936309. Blank = none"
-  },
-  {
-    "control_type": "text",
-    "label": "Daily totals lookup table",
-    "name": "totals_lookup_table_id",
-    "type": "string",
-    "optional": true,
-    "hint": "Each run adds one row (date, daily and lifetime tasks, recipe counts) to this lookup table, what recipe step 4 used to do. Default 3970630. none = don't (keep the recipe's own step). Only when save_snapshot is yes"
+    "hint": "yes (default): save the day's account-wide task usage in the records table as record_type daily_task_usage (env all). no = don't"
   },
   {
     "control_type": "text",
@@ -230,6 +206,30 @@
     "type": "string",
     "optional": true,
     "hint": "Most API calls spent reading folder names to compare folders. Default 120. Over it, the rest are compared by project and recipe name only (0 to 1000)"
+  },
+  {
+    "control_type": "text",
+    "label": "Declutter owners",
+    "name": "declutter_owner",
+    "type": "string",
+    "optional": true,
+    "hint": "yes (default) or no: show the owner of each listed recipe. The owner is the author of the recipe's first version written by an owner_email_domain address (versions by contractors or service accounts are skipped), the same rule as the error alerts. Blank when no such version is found"
+  },
+  {
+    "control_type": "text",
+    "label": "Owner email domain",
+    "name": "owner_email_domain",
+    "type": "string",
+    "optional": true,
+    "hint": "The email domain an owner must have. Default coursera.org. none = anyone: the author of version 1"
+  },
+  {
+    "control_type": "text",
+    "label": "Declutter owner lookups",
+    "name": "declutter_owner_calls",
+    "type": "string",
+    "optional": true,
+    "hint": "Most API calls spent finding owners (usually one a recipe). Default 150. Over it, the rest are left blank (0 to 1000)"
   },
   {
     "control_type": "text",

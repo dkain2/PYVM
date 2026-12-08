@@ -5,7 +5,7 @@
     "name": "to_email_address",
     "type": "string",
     "optional": false,
-    "hint": "Email Address"
+    "hint": "Who gets the error email. One address, or several separated by commas."
   },
   {
     "control_type": "text",
@@ -13,7 +13,7 @@
     "name": "subject",
     "type": "string",
     "optional": false,
-    "hint": "Email's Subject"
+    "hint": "The email subject. Usually the recipe name or what failed."
   },
   {
     "control_type": "text",
@@ -21,7 +21,7 @@
     "name": "allowed_user_ids",
     "type": "string",
     "optional": true,
-    "hint": "CLICK, optional. Text holding a JSON object of EXTRA people per channel, on top of the built-in team (always allowed): {\"C0123ABCD\": \"U111,U222\", \"C0456EFGH\": [\"U333\"]}. The key * = every channel. Plain \"U111,U222\" = those people in every channel. Blank = the team only."
+    "hint": "SLACK, optional. Extra people (Slack user IDs) who may click Reprocess / Mark resolved. Example: U111,U222 for every channel, or {\"C0123ABCD\": \"U111,U222\"} for one channel. Blank = only the built-in team."
   },
   {
     "control_type": "text",
@@ -29,14 +29,15 @@
     "name": "allowed_jira_user_ids",
     "type": "string",
     "optional": true,
-    "hint": "CLICK, optional. Same format as the reprocess list: a JSON object of EXTRA people per channel, on top of the built-in team (always allowed): {\"C0123ABCD\": \"U111,U222\"}. The key * = every channel. Plain \"U111,U222\" = those people in every channel. Blank = the team only. Anyone else who clicks Create Jira ticket gets a pop-up saying they do not have privilege."
+    "hint": "SLACK, optional. Extra people (Slack user IDs) who may click Create Jira ticket. Same format as the reprocess list. Blank = only the built-in team. Anyone else gets a 'no permission' pop-up."
   },
   {
     "control_type": "text",
     "label": "mail message",
     "name": "mail_msg",
     "type": "string",
-    "optional": true
+    "optional": true,
+    "hint": "Optional. A short note from your recipe, shown in the alert as-is."
   },
   {
     "control_type": "text",
@@ -44,7 +45,7 @@
     "name": "job_url",
     "type": "string",
     "optional": false,
-    "hint": "Workato Jobs URL"
+    "hint": "The link to the failed Workato job. Map the job URL pill."
   },
   {
     "control_type": "text",
@@ -52,7 +53,7 @@
     "name": "recipe_name",
     "type": "string",
     "optional": false,
-    "hint": "Name of the workato recipe"
+    "hint": "The name of the recipe that failed."
   },
   {
     "control_type": "text",
@@ -60,7 +61,7 @@
     "name": "error_details",
     "type": "string",
     "optional": false,
-    "hint": "Error Details",
+    "hint": "The error message. Map the error pill from your error handler.",
     "of": "object"
   },
   {
@@ -69,21 +70,23 @@
     "name": "priority",
     "type": "string",
     "optional": true,
-    "hint": "Critical, High or Medium"
+    "hint": "How serious the error is: Critical, High, Medium, Low or Info (Info = just for information). Blank = Medium. Each level has its own icon in Slack."
   },
   {
     "control_type": "text",
     "label": "sourceSystem",
     "name": "sourceSystem",
     "type": "string",
-    "optional": true
+    "optional": true,
+    "hint": "Optional. Where the data comes from, e.g. NetSuite."
   },
   {
     "control_type": "text",
     "label": "targetSystem",
     "name": "targetSystem",
     "type": "string",
-    "optional": true
+    "optional": true,
+    "hint": "Optional. Where the data goes to, e.g. Salesforce."
   },
   {
     "control_type": "text",
@@ -91,7 +94,7 @@
     "name": "sourceObject",
     "type": "string",
     "optional": true,
-    "hint": "The name of the object being synced from source system"
+    "hint": "Optional. What is being read from the source, e.g. Payment."
   },
   {
     "control_type": "text",
@@ -99,49 +102,55 @@
     "name": "targetObject",
     "type": "string",
     "optional": true,
-    "hint": "The name of the object that is being created in the target system"
+    "hint": "Optional. What is being written in the target, e.g. Payment__c."
   },
   {
     "control_type": "text",
     "label": "ErroredApp",
     "name": "ErroredApp",
     "type": "string",
-    "optional": true
+    "optional": true,
+    "hint": "Optional. The app of the step that failed, e.g. salesforce."
   },
   {
     "control_type": "text",
     "label": "ErroredAction",
     "name": "ErroredAction",
     "type": "string",
-    "optional": true
+    "optional": true,
+    "hint": "Optional. The action of the step that failed, e.g. upsert_sobject."
   },
   {
     "control_type": "text",
     "label": "Error Step Number",
     "name": "stepNumber",
     "type": "string",
-    "optional": true
+    "optional": true,
+    "hint": "Optional. The step number that failed."
   },
   {
     "control_type": "text",
     "label": "Retry count",
     "name": "retry_count",
     "type": "string",
-    "optional": true
+    "optional": true,
+    "hint": "Optional. How many times your recipe already retried."
   },
   {
     "control_type": "text",
     "label": "File name",
     "name": "file_name",
     "type": "string",
-    "optional": true
+    "optional": true,
+    "hint": "Optional. The name of the error file, if your recipe made one."
   },
   {
     "control_type": "text",
     "label": "File content",
     "name": "file_content",
     "type": "string",
-    "optional": true
+    "optional": true,
+    "hint": "Optional. The error file's text (CSV). A preview is shown and the file is attached as a link."
   },
   {
     "control_type": "text",
@@ -149,7 +158,7 @@
     "name": "column1Name",
     "type": "string",
     "optional": true,
-    "hint": "Please populate this field to pass the table in the notification"
+    "hint": "Failed records table: the name of column 1. Fill the column names to show a table of failed records (from Data array)."
   },
   {
     "control_type": "integer",
@@ -158,7 +167,7 @@
     "name": "column1Width",
     "type": "integer",
     "optional": true,
-    "hint": "%",
+    "hint": "Optional. Width of column 1 in %.",
     "render_input": "integer_conversion"
   },
   {
@@ -166,7 +175,8 @@
     "label": "column2Name",
     "name": "column2Name",
     "type": "string",
-    "optional": true
+    "optional": true,
+    "hint": "Failed records table: the name of column 2."
   },
   {
     "control_type": "integer",
@@ -175,7 +185,7 @@
     "name": "column2Width",
     "type": "integer",
     "optional": true,
-    "hint": "%",
+    "hint": "Optional. Width of column 2 in %.",
     "render_input": "integer_conversion"
   },
   {
@@ -183,7 +193,8 @@
     "label": "column3Name",
     "name": "column3Name",
     "type": "string",
-    "optional": true
+    "optional": true,
+    "hint": "Failed records table: the name of column 3."
   },
   {
     "control_type": "integer",
@@ -192,7 +203,7 @@
     "name": "column3Width",
     "type": "integer",
     "optional": true,
-    "hint": "%",
+    "hint": "Optional. Width of column 3 in %.",
     "render_input": "integer_conversion"
   },
   {
@@ -200,7 +211,8 @@
     "label": "column4Name",
     "name": "column4Name",
     "type": "string",
-    "optional": true
+    "optional": true,
+    "hint": "Failed records table: the name of column 4."
   },
   {
     "control_type": "integer",
@@ -209,7 +221,7 @@
     "name": "column4Width",
     "type": "integer",
     "optional": true,
-    "hint": "%",
+    "hint": "Optional. Width of column 4 in %.",
     "render_input": "integer_conversion"
   },
   {
@@ -217,7 +229,8 @@
     "label": "column5Name",
     "name": "column5Name",
     "type": "string",
-    "optional": true
+    "optional": true,
+    "hint": "Failed records table: the name of column 5."
   },
   {
     "control_type": "integer",
@@ -226,7 +239,7 @@
     "name": "column5Width",
     "type": "integer",
     "optional": true,
-    "hint": "%",
+    "hint": "Optional. Width of column 5 in %.",
     "render_input": "integer_conversion"
   },
   {
@@ -236,7 +249,8 @@
     "name": "frequency",
     "type": "integer",
     "optional": true,
-    "render_input": "integer_conversion"
+    "render_input": "integer_conversion",
+    "hint": "Optional, in days. Filled = no email now: the error is only logged and sent later in the summary email. Blank = email now."
   },
   {
     "control_type": "integer",
@@ -245,7 +259,8 @@
     "name": "error_limit",
     "type": "integer",
     "optional": true,
-    "render_input": "integer_conversion"
+    "render_input": "integer_conversion",
+    "hint": "Optional. Filled = no email now: the error is only logged; a summary goes out once this many errors pile up. Blank = email now."
   },
   {
     "label": "dataArray",
@@ -404,7 +419,8 @@
         "optional": true,
         "hint": "html hex color code #ff6347"
       }
-    ]
+    ],
+    "hint": "Optional. The failed records (one row each). Shown as the failed records table, using the column names above."
   },
   {
     "control_type": "checkbox",
@@ -422,7 +438,8 @@
       "name": "sch_run",
       "type": "boolean",
       "optional": true
-    }
+    },
+    "hint": "Leave blank. Only the scheduled summary sets it."
   },
   {
     "control_type": "checkbox",
@@ -440,14 +457,16 @@
       "name": "reprocess",
       "type": "boolean",
       "optional": true
-    }
+    },
+    "hint": "Not used any more (kept so old recipes keep working). The re-run decision is made by AI re-run check or the keyword list."
   },
   {
     "control_type": "text",
     "label": "Calling Master Job id",
     "name": "calling_master_job_id",
     "type": "string",
-    "optional": true
+    "optional": true,
+    "hint": "Optional. The master job ID, if your recipe knows it. Blank = worked out from the job URL."
   },
   {
     "control_type": "checkbox",
@@ -465,34 +484,32 @@
       "name": "is_Repeated",
       "type": "boolean",
       "optional": true
-    }
+    },
+    "hint": "Optional. True when this run is already a re-run. A re-run is never re-run again."
   },
   {
-    "control_type": "select",
-    "label": "AI (on / off)",
+    "control_type": "text",
+    "label": "AI write-up (on / off)",
     "name": "ai",
     "type": "string",
     "optional": true,
-    "pick_list": [
-      [
-        "On (default)",
-        "on"
-      ],
-      [
-        "Off",
-        "off"
-      ]
-    ],
-    "hint": "Blank = on: Azure OpenAI writes the plain-language explanation and decides whether a re-run would help. Off = Azure is never called, at all. The alert is still fully formatted (headline, what happened, impact, what to do next, the failed records, the Jira ticket fields), written from the built-in playbook. Retries are then decided by matching the error text against a built-in keyword list (timeout, rate limit, concurrency, lock, server or network error ... retry; duplicate, validation, access, missing data ... do not). Add your own words in Retry keywords.",
-    "toggle_hint": "Select from list",
-    "toggle_field": {
-      "control_type": "text",
-      "label": "AI (on / off)",
-      "name": "ai",
-      "type": "string",
-      "optional": true,
-      "toggle_hint": "Use custom value"
-    }
+    "hint": "Blank = off. on = AI writes the 'What happened' part (plain words, under the hood, likely cause, next steps) in the email and in Slack. off = no AI text in the email or in Slack. The Diagnosis button in Slack stays either way. Does not change AI re-run check."
+  },
+  {
+    "control_type": "text",
+    "label": "AI re-run check (on / off)",
+    "name": "ai_reprocess",
+    "type": "string",
+    "optional": true,
+    "hint": "Blank = on. on = AI looks at the error and says if running the job again would fix it, and why (a short AI call). off = no AI: a built-in keyword list decides (timeouts, rate limits ... yes; bad data, access ... no)."
+  },
+  {
+    "control_type": "text",
+    "label": "Send alert by (both / email / slack)",
+    "name": "notify_via",
+    "type": "string",
+    "optional": true,
+    "hint": "Blank = both: email and Slack. email = email only, no Slack post. slack = Slack only, no email (needs a Slack channel ID; without one the email is still sent, so no alert is lost)."
   },
   {
     "control_type": "text",
@@ -500,7 +517,7 @@
     "name": "retry_keywords",
     "type": "string",
     "optional": true,
-    "hint": "Optional. Extra words, comma separated, that make an error worth a re-run, for example: ZZ-BUSY, vendor is warming up. If one is in the error text (any capitals) the error is retried with high confidence, even when the built-in keyword list would not retry it. Used when AI is off; with AI on, Azure decides."
+    "hint": "Optional. Your own words that mean 'safe to re-run', comma separated, e.g. ZZ-BUSY, vendor is warming up. If the error contains one, the job is re-run. Used when AI re-run check is off."
   },
   {
     "control_type": "text-area",
@@ -508,7 +525,7 @@
     "name": "ai_instructions",
     "type": "string",
     "optional": true,
-    "hint": "Extra context for Azure, e.g. how your team reprocesses, owners of each system."
+    "hint": "Optional. Extra notes for the AI, e.g. how your team re-runs jobs or who owns each system. Used only when an AI switch is on."
   },
   {
     "control_type": "select",
@@ -526,7 +543,7 @@
         "no"
       ]
     ],
-    "hint": "Blank = no. Raises one level when it keeps happening.",
+    "hint": "Blank = no. yes = the priority goes up one level when the same error keeps happening (see Escalate after).",
     "toggle_hint": "Select from list",
     "toggle_field": {
       "control_type": "text",
@@ -557,7 +574,7 @@
         "repeat"
       ]
     ],
-    "hint": "Blank = alert: one error, as every recipe calls it today. summary = what 'Email Notification Summary- SCH' did: reads the logged, never-emailed errors, groups them by recipe, and for each group over its error limit or older than its frequency builds ONE summary email per recipient (output Emails) and marks the rows Notified. repeat = what 'Failure Jobs Repeater - SCH' did: reruns the jobs flagged for reprocessing (Reprocess_Flag true, Reprocess Count below 3, logged in the last 3 days) and marks them Reprocessed. summary and repeat log no error row and never call Azure.",
+    "hint": "Blank = alert: send this one error (normal use). summary = the scheduled daily summary of logged errors. repeat = the scheduled re-run of jobs flagged for a retry.",
     "toggle_hint": "Select from list",
     "toggle_field": {
       "control_type": "text",
@@ -574,7 +591,7 @@
     "name": "summary_to",
     "type": "string",
     "optional": true,
-    "hint": "Run mode summary. Blank = each error's own address (the Email column, which is the to_email_address its recipe passed). An address here gets the whole summary, every recipe in one email."
+    "hint": "Only for run mode summary. An email address that gets the whole summary. Blank = each recipe's own address."
   },
   {
     "control_type": "checkbox",
@@ -593,7 +610,7 @@
       "type": "boolean",
       "optional": true
     },
-    "hint": "Run mode summary or repeat. Blank = false. True = build everything and return it, but mark no row and rerun no job (to check a summary before it goes out)."
+    "hint": "Only for run mode summary or repeat. True = build it and show the result, but send nothing, mark nothing and re-run nothing (a test). Blank = false."
   },
   {
     "control_type": "text",
@@ -601,7 +618,7 @@
     "name": "slack_channel_id",
     "type": "string",
     "optional": true,
-    "hint": "Fill this to also post the alert in Slack (a channel ID such as C0123ABCD, or a user ID for a direct message). Blank = no Slack message, the step works exactly as before. It posts when the alert would be emailed: an error that is being retried, or a call with frequency / error_limit, posts nothing. Needs slack_bot_token."
+    "hint": "Optional. The Slack channel ID to post the alert in, e.g. C0123ABCD. Several channels: separate with commas, e.g. C0123ABCD,C0456EFGH (the first one is the main one). A user ID sends a direct message. Blank = no Slack post."
   },
   {
     "control_type": "text",
@@ -609,7 +626,7 @@
     "name": "slack_features",
     "type": "string",
     "optional": true,
-    "hint": "Optional. Which parts of the new look to use, comma-separated: headers, chips, tiles, adaptive, cards, charts, panels, datatables, tables, markdown, rich, feedback. Blank or 'all' = every one; '-charts' takes one away; 'none' = just sections. datatables = the failed-records table with page navigation (falls back to tables, then to text); adaptive = a desktop layout with a compact one for phones; chips = the row of buttons that only show a fact."
+    "hint": "SLACK, optional. Which parts of the Slack look to use, comma separated: headers, chips, tiles, adaptive, cards, charts, panels, datatables, tables, markdown, rich, feedback. Blank or all = every one; -charts = all but charts; none = plain text."
   },
   {
     "control_type": "text",
@@ -617,7 +634,7 @@
     "name": "slack_buttons",
     "type": "string",
     "optional": true,
-    "hint": "Optional. Which buttons that do something to show, comma-separated: reprocess, acknowledge, resolve, assign. Blank or 'all' = every one; '-reprocess' takes one away; 'none' = only the link buttons (nothing to wire up). A click is sent to the Slack app's Interactivity URL; the error click recipe (error_click.py) handles all of them: every action id starts with error_notification_."
+    "hint": "SLACK, optional. Which action buttons to show, comma separated: reprocess, acknowledge, resolve, assign. Blank or all = every one; -reprocess = all but that one; none = only link buttons."
   },
   {
     "control_type": "checkbox",
@@ -636,7 +653,7 @@
       "type": "boolean",
       "optional": true
     },
-    "hint": "Blank = true: the Slack alert has a Reprocess button. False = no Reprocess button (the other buttons stay)."
+    "hint": "SLACK. Blank = true: the alert has a Reprocess button. false = no Reprocess button."
   },
   {
     "control_type": "checkbox",
@@ -655,7 +672,7 @@
       "type": "boolean",
       "optional": true
     },
-    "hint": "Blank = false. True = the Slack alert has a 'Create Jira ticket' button: a click creates a Jira task (IT Integration) filled in from the alert's analysis (summary, description, business value, impact, priority) and posts the ticket in the alert's thread with who asked."
+    "hint": "SLACK. Blank = false. true = the alert has a Create Jira ticket button."
   },
   {
     "control_type": "checkbox",
@@ -674,7 +691,7 @@
       "type": "boolean",
       "optional": true
     },
-    "hint": "Blank = false. True = a Jira ticket for every error that is notified, with no button (Slack, when posted, links to it). Never for an error being retried automatically or a call with frequency / error limit."
+    "hint": "Blank = false. true = a Jira ticket is created for every emailed error, no click needed. Never for an error being re-run or only logged."
   },
   {
     "control_type": "checkbox",
@@ -693,7 +710,7 @@
       "type": "boolean",
       "optional": true
     },
-    "hint": "Blank = follows 'Allow Jira ticket creation'. True = the Slack alert has the Create Jira ticket button (the same as Allow). False = no Create Jira ticket button on the Slack alert (only the button goes)."
+    "hint": "SLACK. Blank = follows Allow Jira ticket creation. true = show the Create Jira ticket button. false = hide it."
   },
   {
     "control_type": "text",
@@ -701,7 +718,7 @@
     "name": "slack_mention",
     "type": "string",
     "optional": true,
-    "hint": "Optional. Tagged at the top of the message for Critical and High alerts only, e.g. <!subteam^S0123ABCD> (a user group), <!here> or <@U0123ABCD>."
+    "hint": "SLACK, optional. Who to tag for Critical and High alerts, e.g. <!here>, <@U0123ABCD> or <!subteam^S0123ABCD>."
   },
   {
     "control_type": "text",
@@ -709,14 +726,15 @@
     "name": "slack_thread_ts",
     "type": "string",
     "optional": true,
-    "hint": "Optional. Post as a reply in this thread (the ts of the message to reply to)."
+    "hint": "SLACK, optional. Post the alert as a reply in this thread (the message ts)."
   },
   {
     "control_type": "text",
     "label": "Slack trigger payload",
     "name": "slack_trigger_payload",
     "type": "string",
-    "optional": true
+    "optional": true,
+    "hint": "Leave blank. Filled only by the Slack click recipe when someone presses a button."
   },
   {
     "control_type": "text",
@@ -724,7 +742,7 @@
     "name": "email_detail",
     "type": "string",
     "optional": true,
-    "hint": "EMAIL. Blank = full (as today). brief = header, error, failed records, at a glance, buttons. standard = adds what happened, things worth knowing and the failure history. full = everything, including where it broke, number tiles, the Workato job and technical details. Tip: map it from the priority, e.g. Critical = full, Medium = brief. Then fine-tune with Add / Hide email sections. Used by the new look; the calm look always has the same parts (hide them with Hide email sections)."
+    "hint": "EMAIL. How much the email shows. Blank = full. brief = error, failed records, buttons. standard = adds history. full = everything. 'What happened', 'Signals worth knowing' and 'Workato job & recipe' stay hidden at every level unless added in Add email sections."
   },
   {
     "control_type": "text",
@@ -732,7 +750,7 @@
     "name": "email_sections",
     "type": "string",
     "optional": true,
-    "hint": "EMAIL, optional. Replaces the whole list and ignores the detail level: comma-separated, in the order you want. Names: hero = header: priority, recipe name, one-line headline, pills; error = the error message; records = the failed records table; status = at a glance: the pills (priority, retry, kind of error, repeats, records, time); flow = Source > Workato step > Target, with the failing hop marked; kpis = thin number tiles (records processed, failed, success rate, retries); story = what happened: plain words, likely cause, next steps; signals = things worth knowing (reprocessable?, recipe changed recently, same error elsewhere); history = failure history of this recipe: trend, chart, similar failures; job = the Workato job and recipe: status, duration, slowest step; details = technical details: ids, systems, handling; actions = buttons: view job, open recipe, error file, runbook."
+    "hint": "EMAIL, optional. The exact list of sections, in your order, comma separated. Replaces the detail level. Names: hero = top of the email; error = the error message; records = failed records table; status = at a glance pills; flow = source > Workato > target; kpis = number tiles; story = what happened (needs AI write-up on); signals = signals worth knowing; history = past failures of this recipe; job = Workato job & recipe; details = technical details; actions = buttons."
   },
   {
     "control_type": "text",
@@ -740,7 +758,7 @@
     "name": "email_show_sections",
     "type": "string",
     "optional": true,
-    "hint": "EMAIL, optional. Comma-separated sections to ADD to the detail level, e.g. kpis,details. Names: hero = header: priority, recipe name, one-line headline, pills; error = the error message; records = the failed records table; status = at a glance: the pills (priority, retry, kind of error, repeats, records, time); flow = Source > Workato step > Target, with the failing hop marked; kpis = thin number tiles (records processed, failed, success rate, retries); story = what happened: plain words, likely cause, next steps; signals = things worth knowing (reprocessable?, recipe changed recently, same error elsewhere); history = failure history of this recipe: trend, chart, similar failures; job = the Workato job and recipe: status, duration, slowest step; details = technical details: ids, systems, handling; actions = buttons: view job, open recipe, error file, runbook."
+    "hint": "EMAIL, optional. Sections to ADD, comma separated. Hidden by default (add them here to see them): story = What happened, signals = Signals worth knowing, job = Workato job & recipe. Example: job,signals. all = everything of the detail level. Names: hero = top of the email; error = the error message; records = failed records table; status = at a glance pills; flow = source > Workato > target; kpis = number tiles; story = what happened (needs AI write-up on); signals = signals worth knowing; history = past failures of this recipe; job = Workato job & recipe; details = technical details; actions = buttons."
   },
   {
     "control_type": "text",
@@ -748,7 +766,7 @@
     "name": "email_hide_sections",
     "type": "string",
     "optional": true,
-    "hint": "EMAIL, optional. Comma-separated sections to REMOVE, e.g. history,signals. Names: hero = header: priority, recipe name, one-line headline, pills; error = the error message; records = the failed records table; status = at a glance: the pills (priority, retry, kind of error, repeats, records, time); flow = Source > Workato step > Target, with the failing hop marked; kpis = thin number tiles (records processed, failed, success rate, retries); story = what happened: plain words, likely cause, next steps; signals = things worth knowing (reprocessable?, recipe changed recently, same error elsewhere); history = failure history of this recipe: trend, chart, similar failures; job = the Workato job and recipe: status, duration, slowest step; details = technical details: ids, systems, handling; actions = buttons: view job, open recipe, error file, runbook."
+    "hint": "EMAIL, optional. Sections to REMOVE, comma separated, e.g. history,flow. Names: hero = top of the email; error = the error message; records = failed records table; status = at a glance pills; flow = source > Workato > target; kpis = number tiles; story = what happened (needs AI write-up on); signals = signals worth knowing; history = past failures of this recipe; job = Workato job & recipe; details = technical details; actions = buttons."
   },
   {
     "control_type": "text",
@@ -756,7 +774,7 @@
     "name": "email_look",
     "type": "string",
     "optional": true,
-    "hint": "EMAIL. Blank = new (as today): the main error first, then details, failed records, at a glance, what happened, history and buttons. calm = one quiet column: the failure headline, counts, owner and impact first. old = the previous email."
+    "hint": "EMAIL. Blank = new: error first, then the failed records, then the rest. calm = one quiet column with counts, owner and impact first. old = the previous email."
   },
   {
     "control_type": "text",
@@ -764,7 +782,7 @@
     "name": "email_subject_format",
     "type": "string",
     "optional": true,
-    "hint": "EMAIL, optional. Default {emoji} {env} | {subject} (as today). Also: {recipe} {priority} {category} {recurring} {occurrence} {failed} {total} {signature}. The calm look can also use {headline} {state} {owner}."
+    "hint": "EMAIL, optional. Build your own subject. Blank = {emoji} {env} | {subject}. You can use {recipe} {priority} {category} {failed} {total} {occurrence}."
   },
   {
     "control_type": "text",
@@ -772,7 +790,7 @@
     "name": "email_max_table_rows",
     "type": "string",
     "optional": true,
-    "hint": "EMAIL, optional number. Blank = 100 (as today). How many failed records the email table shows."
+    "hint": "EMAIL, optional number. How many failed records the table shows. Blank = 100."
   },
   {
     "control_type": "text",
@@ -780,7 +798,7 @@
     "name": "email_show_developer",
     "type": "string",
     "optional": true,
-    "hint": "EMAIL. Blank = yes (as today). Yes = look up who wrote the recipe and show the name in the technical details. no = leave it out."
+    "hint": "EMAIL. Blank = yes: show who built the recipe. no = hide it."
   },
   {
     "control_type": "text",
@@ -788,7 +806,7 @@
     "name": "email_show_editor",
     "type": "string",
     "optional": true,
-    "hint": "EMAIL. Blank = yes (as today). Yes = show who last changed the recipe. no = leave it out."
+    "hint": "EMAIL. Blank = yes: show who last changed the recipe. no = hide it."
   },
   {
     "control_type": "text",
@@ -796,7 +814,7 @@
     "name": "email_history",
     "type": "string",
     "optional": true,
-    "hint": "EMAIL. Blank = yes. Uses the error log: trend, similar failures, most common errors. no = no history is read or shown."
+    "hint": "EMAIL. Blank = yes: show how often this recipe failed before (from the error log). no = do not read or show history."
   },
   {
     "control_type": "text",
@@ -804,7 +822,7 @@
     "name": "escalate_after",
     "type": "string",
     "optional": true,
-    "hint": "EMAIL, optional number. With Auto-escalate priority = yes: the priority goes up one level once the same error has happened this many times in 7 days. Blank = 5."
+    "hint": "Optional number. With Auto-escalate = yes: raise the priority once the same error happened this many times in 7 days. Blank = 5."
   },
   {
     "control_type": "text",
@@ -812,7 +830,7 @@
     "name": "runbook_url",
     "type": "string",
     "optional": true,
-    "hint": "EMAIL and SLACK, optional. Adds a Runbook button to the email and to the Slack alert."
+    "hint": "Optional. A link to your fix-it guide. Adds a Runbook button to the email and to Slack."
   },
   {
     "control_type": "text",
@@ -820,7 +838,7 @@
     "name": "integration_name",
     "type": "string",
     "optional": true,
-    "hint": "EMAIL (calm look), optional. The short name people know the integration by, e.g. Customer Pulse sync; used in the calm headline."
+    "hint": "EMAIL (calm look), optional. The short name people know this integration by, e.g. Payments sync."
   },
   {
     "control_type": "text",
@@ -828,7 +846,7 @@
     "name": "owner",
     "type": "string",
     "optional": true,
-    "hint": "EMAIL (calm look), optional. Who responds to this alert; shown next to the counts and available as {owner} in the subject. Left out when blank."
+    "hint": "EMAIL (calm look), optional. Who handles this alert. Not shown when blank."
   },
   {
     "control_type": "text",
@@ -836,7 +854,7 @@
     "name": "respond_within",
     "type": "string",
     "optional": true,
-    "hint": "EMAIL (calm look), optional. The response expectation shown after the owner, e.g. 1 business day."
+    "hint": "EMAIL (calm look), optional. How fast someone should respond, e.g. 1 business day."
   },
   {
     "control_type": "text",
@@ -844,6 +862,6 @@
     "name": "business_impact",
     "type": "string",
     "optional": true,
-    "hint": "EMAIL (calm look), optional. What the failure blocks for the business, e.g. Renewal dashboards miss these contracts until fixed."
+    "hint": "EMAIL (calm look), optional. What the failure blocks for the business, in one line."
   }
 ]

@@ -574,6 +574,27 @@ class Slack(object):
             return None
         return body
 
+    def upload_file(self, channel, thread_ts, filename, content, title, comment=""):
+        """Put a file in the thread (Slack's external upload: get a URL, send the bytes, complete it). "" when it
+        is there, else why not (missing_scope = the app needs files:write)."""
+        if self.dry_run:
+            return ""
+        data = content.encode("utf-8") if isinstance(content, str) else content
+        got = self._get("files.getUploadURLExternal", {"filename": filename, "length": len(data)})
+        if not got or not got.get("upload_url") or not got.get("file_id"):
+            return self.errors[-1] if self.errors else "no upload URL"
+        try:
+            request = urllib.request.Request(got["upload_url"], data=data, method="POST",
+                                             headers={"Content-Type": "application/octet-stream"})
+            with urllib.request.urlopen(request, timeout=HTTP_TIMEOUT) as response:
+                response.read()
+        except Exception as error:                                    # noqa: BLE001
+            return "upload: {}: {}".format(type(error).__name__, str(error)[:150])
+        done = self._call("files.completeUploadExternal", {
+            "files": [{"id": got["file_id"], "title": title}], "channel_id": channel,
+            "thread_ts": thread_ts, "initial_comment": comment})
+        return "" if done else (self.errors[-1] if self.errors else "upload not completed")
+
     # No top-level `text` is sent with an attachment: Slack shows it above the
     # card as a plain line ("SNAP is thinking...", or the answer twice). The
     # attachment's `fallback` is what notifications use instead.
@@ -2047,14 +2068,21 @@ def offers_note_mode(value):
 # The genie's job description asks to "lead with the answer in one or two sentences" and to "keep it
 # short", and the model turned that into a bold "Short answer:" label on every reply, even a thank-you.
 # The `length_note` input = on | off, blank = on.
-LENGTH_NOTE_MODES = ("on", "off")
+LENGTH_NOTE_MODES = ("on", "old", "off")
 LENGTH_NOTE_DEFAULT = "on"
-LENGTH_NOTE = ("Lead with the answer. Use one or two sentences or a short list of the requested items. "
-               "For a process overview, use up to five one-sentence steps. "
-               "When a detail cannot be verified, say so once and give the strongest verified fact. "
-               "Keep tool calls, review notes, reasoning, and the investigation history out of the "
-               "reply. Expand only when the user asks for details or a step-by-step explanation. "
-               "Begin directly without a label such as 'Short answer:', 'Answer:', 'TL;DR' or 'Summary:'.")
+LENGTH_NOTE_OLD = ("Lead with the answer. Use one or two sentences or a short list of the requested items. "
+                   "For a process overview, use up to five one-sentence steps. "
+                   "When a detail cannot be verified, say so once and give the strongest verified fact. "
+                   "Keep tool calls, review notes, reasoning, and the investigation history out of the "
+                   "reply. Expand only when the user asks for details or a step-by-step explanation. "
+                   "Begin directly without a label such as 'Short answer:', 'Answer:', 'TL;DR' or 'Summary:'.")
+# 2026-12-08 live: asked for "all field mapping", the genie got every field from the analyst skill and wrote
+# "Mapped fields include Name, ... and more". A request for everything gets everything.
+LENGTH_NOTE = LENGTH_NOTE_OLD + (
+    " Exception: when the user asks for all, every, each, the full or the complete list of something (all field "
+    "mappings, every recipe, all errors), give every item your skills returned, grouped under short headings, "
+    "one item per line. Never shorten such a list with 'and more', 'include', 'such as', 'etc.' or 'related "
+    "fields', and never replace items with a count.")
 
 OVERVIEW_NOTE = (
     "A 360-degree view or deep dive is a structured report. Start with a short summary, then show "
@@ -2075,6 +2103,24 @@ OVERVIEW_LIVE_REQUEST = re.compile(
     r"\b(?:latest|recent|today|current(?:ly)?|how many|last\s+(?:run|\d+\s+days?)|live\s+(?:status|health))\b",
     re.IGNORECASE,
 )
+
+
+# 2026-12-08, the user's rule: an answer that is a set of items with the same details is a table. The reply already
+# turns every markdown table into a native Slack table (long ones continue across messages, and a long one is also
+# attached as a CSV file, see ATTACH_TABLE_ROWS); the genie only has to write one. `table_note` = on | off, blank = on.
+TABLE_NOTE_MODES = ("on", "off")
+TABLE_NOTE_DEFAULT = "on"
+TABLE_NOTE = ("Whenever the answer is a set of items that share the same details - field mappings (source field | "
+              "target field | how it is set), recipes (name | status | last run), jobs, errors, records, connections - "
+              "write it as a markdown table, one row per item, not as prose or bullets. Several groups (one per object "
+              "or per recipe) = one table per group under a short heading. Keep the full field or record names in the "
+              "cells. Prose only around the tables, for what a table cannot say.")
+
+
+def table_note_mode(value):
+    """"on" or "off": the `table_note` input, blank = TABLE_NOTE_DEFAULT."""
+    value = str(value or "").strip().lower()
+    return value if value in TABLE_NOTE_MODES else TABLE_NOTE_DEFAULT
 
 
 def length_note_mode(value):
@@ -2368,7 +2414,8 @@ def published_thread_turn(conversation, asker_id):
 
 
 def task_instructions(row, question, asker=None, kb_note=True, secrets_note=False, format_note=False,
-                      kb_quiet=False, ids_note=False, offers_note=False, length_note=False,
+                      kb_quiet=False, ids_note=False, offers_note=False, length_note=False, length_old=False,
+                      table_note=False,
                       check_note=False, emoji_note=False, visualization_note=False, published_turn=None,
                       file_links_note=False):
     """The task for the master genie, in the shape its job description expects. asker
@@ -2421,7 +2468,9 @@ def task_instructions(row, question, asker=None, kb_note=True, secrets_note=Fals
     if OVERVIEW_REQUEST.search(question):
         lines.append("overview_note: " + OVERVIEW_NOTE)
     elif length_note:
-        lines.append("length_note: " + LENGTH_NOTE)
+        lines.append("length_note: " + (LENGTH_NOTE_OLD if length_old else LENGTH_NOTE))
+    if table_note:
+        lines.append("table_note: " + TABLE_NOTE)
     if check_note:
         lines.append("check_note: " + CHECK_NOTE)
     if emoji_note:
@@ -2627,7 +2676,9 @@ def ask(input, table, slack, result):
             kb_quiet=kb_mention_mode(input.get("kb_mention")) == "hide",
             ids_note=ids_note_mode(input.get("ids_note")) == "auto",
             offers_note=offers_note_mode(input.get("offers_note")) == "on",
-            length_note=length_note_mode(input.get("length_note")) == "on",
+            length_note=length_note_mode(input.get("length_note")) != "off",
+            length_old=length_note_mode(input.get("length_note")) == "old",
+            table_note=table_note_mode(input.get("table_note")) == "on",
             check_note=check_note_mode(input.get("check_note")) == "on",
             emoji_note=emoji_note_mode(input.get("emoji_note")) == "on",
             visualization_note=bool(question), published_turn=published_turn),
@@ -2917,6 +2968,77 @@ def asked_question(input):
     return question_from(text, match)
 
 
+ATTACH_TABLES_MODES = ("auto", "off")
+ATTACH_TABLES_DEFAULT = "auto"
+ATTACH_TABLE_ROWS = 40          # a table longer than this is also put in the thread as a CSV file
+ATTACH_TABLES_MAX = 3
+
+
+def attach_tables_mode(value):
+    """"auto" or "off": the `attach_tables` input, blank = ATTACH_TABLES_DEFAULT."""
+    value = str(value or "").strip().lower()
+    return value if value in ATTACH_TABLES_MODES else ATTACH_TABLES_DEFAULT
+
+
+def markdown_tables(text):
+    """[(heading above it or "", [header cells], [[row cells]])] for every markdown table in `text`."""
+    found, lines, heading = [], str(text or "").splitlines(), ""
+    i = 0
+    while i < len(lines):
+        line = lines[i].strip()
+        if line.startswith("#") or (line.startswith("**") and line.endswith("**") and len(line) < 120):
+            heading = line.strip("#* ").strip()
+        if line.startswith("|") and i + 1 < len(lines) and re.match(r"^\s*\|?\s*:?-{2,}", lines[i + 1]):
+            cells = lambda row: [c.strip().strip("`").strip() for c in row.strip().strip("|").split("|")]
+            header, rows, i = cells(line), [], i + 2
+            while i < len(lines) and lines[i].strip().startswith("|"):
+                rows.append(cells(lines[i]))
+                i += 1
+            found.append((heading, header, rows))
+            continue
+        i += 1
+    return found
+
+
+def table_csv(header, rows):
+    import csv
+    import io
+    out = io.StringIO()
+    writer = csv.writer(out)
+    writer.writerow(header)
+    for row in rows:
+        writer.writerow(row)
+    return out.getvalue()
+
+
+def attach_long_tables(input, slack, result, answer, channel, thread_ts):
+    """Every table over ATTACH_TABLE_ROWS rows also goes in the thread as a CSV file. A failure (the app has no
+    files:write, Slack refuses) is a warning: the native tables in the reply are untouched."""
+    if attach_tables_mode(input.get("attach_tables")) == "off" or not channel or not thread_ts:
+        return 0
+    sent = 0
+    name = re.sub(r"[^A-Za-z0-9]+", "-", str(input.get("genie_name") or "genie")).strip("-").lower() or "genie"
+    for index, (heading, header, rows) in enumerate(markdown_tables(answer)):
+        if len(rows) <= ATTACH_TABLE_ROWS or sent >= ATTACH_TABLES_MAX:
+            continue
+        title = heading or "Table {}".format(index + 1)
+        error = slack.upload_file(channel, thread_ts, "{}-{}.csv".format(name, re.sub(r"[^A-Za-z0-9]+", "-", title).strip("-").lower()[:40] or index + 1),
+                                  table_csv(header, rows), title,
+                                  "The full table ({} rows) as a file: {}".format(len(rows), title))
+        if error:
+            result.setdefault("warnings", [])
+            record_issue(result, "could not attach the table '{}' as a file: {}".format(_text_cut(title, 60), error[:160]))
+            break
+        sent += 1
+    result["tables_attached"] = sent
+    return sent
+
+
+def _text_cut(text, limit):
+    text = str(text or "")
+    return text if len(text) <= limit else text[:limit - 1] + "…"
+
+
 def reply(input, table, slack, result):
     channel = result["channel"]
     thread_ts = result["reply_thread_ts"]
@@ -3074,6 +3196,8 @@ def reply(input, table, slack, result):
         posted_ts.append(ts)
     result["message_ts"] = posted_ts[0] if posted_ts else ""
     result["posted"] = bool(posted_ts)
+    if posted_ts:
+        attach_long_tables(input, slack, result, answer, channel, thread_ts)
     result["answer_sections"] = len([b for cards in all_cards
                                      for b in (cards["blocks"] if isinstance(cards, dict)
                                                else cards[0]["blocks"])
@@ -3909,12 +4033,31 @@ def _overview_source_chart(input, answer):
     return "\n\n```slack-chart\n" + json.dumps(chart, separators=(",", ":")) + "\n```"
 
 
+# 2026-12-08 live: asked for "all field mapping", the genie's answer was first cut to its opening paragraph after
+# review, then, when the review did not reach its pass score, replaced by "I couldn't verify the full answer" -
+# though it held most of what was asked. `keep_answer` = on | off, blank = on: a question that asks for everything
+# keeps the whole answer after review, and an answer with real content that misses the pass score is posted with a
+# short line on what could not be checked (a short or empty one is still replaced). off = as before.
+KEEP_ANSWER_MODES = ("on", "off")
+KEEP_ANSWER_DEFAULT = "on"
+KEEP_ANSWER_MIN_CHARS = 280
+COMPLETE_REQUEST = re.compile(r"\b(?:all|every|each|full|complete|entire|whole|list(?:\s+of)?|everything)\b", re.I)
+
+
+def keep_answer_mode(value):
+    """"on" or "off": the `keep_answer` input, blank = KEEP_ANSWER_DEFAULT."""
+    value = str(value or "").strip().lower()
+    return value if value in KEEP_ANSWER_MODES else KEEP_ANSWER_DEFAULT
+
+
 def _genie_review_result(input, state, continuing):
     overview = bool(OVERVIEW_REQUEST.search(str(input.get("question") or "")))
+    keep = keep_answer_mode(input.get("keep_answer")) == "on"
+    wants_all = keep and bool(COMPLETE_REQUEST.search(str(input.get("question") or "")))
     if overview:
         answer = _overview_answer(state["answer"])
     else:
-        answer = (_short_review_answer(state["answer"]) if continuing or state.get("reviewed")
+        answer = (_short_review_answer(state["answer"]) if (continuing or state.get("reviewed")) and not wants_all
                   else _public_genie_answer(state["answer"]))
     blocked = _review_is_blocked(state["answer"])
     overview_usable = (state.get("overview_once") and state.get("overview_grounded")
@@ -3922,12 +4065,17 @@ def _genie_review_result(input, state, continuing):
                        and not NEEDS_HUMAN.search(state["answer"]))
     if (not continuing and state.get("reviewed") and state["score"] < GENIE_REVIEW_PASS_SCORE
             and not blocked and not overview_usable):
-        if not overview or _overview_detail_count(answer) < 2:
+        finding = state.get("finding", "")
+        table_name = (state.get("table") or {}).get("name") or state.get("matched_table_name")
+        if table_name and not finding:
+            finding = "I found the Workato table `{}`.".format(table_name)
+        full = _public_genie_answer(state["answer"])
+        if keep and (len(_plain(full)) >= KEEP_ANSWER_MIN_CHARS or _overview_detail_count(full) >= 3):
+            # real content: keep all of it, and say plainly what could not be checked
+            answer = full.rstrip() + "\n\n:warning: Not everything here could be checked{}".format(
+                ": " + finding if finding and finding not in full else ".")
+        elif not overview or _overview_detail_count(answer) < 2:
             answer = "I couldn’t verify the full answer."
-            finding = state.get("finding", "")
-            table_name = (state.get("table") or {}).get("name") or state.get("matched_table_name")
-            if table_name and not finding:
-                finding = "I found the Workato table `{}`.".format(table_name)
             if finding:
                 answer += " " + finding
         original_marker = NEEDS_HUMAN.search(state["answer"])

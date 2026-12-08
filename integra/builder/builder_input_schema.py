@@ -445,6 +445,66 @@
   },
   {
     "control_type": "text",
+    "label": "skill_shape",
+    "type": "string",
+    "name": "skill_shape",
+    "optional": true,
+    "extends_schema": false,
+    "details": {
+      "real_name": "skill_shape"
+    },
+    "hint": "Optional. simple (the default; blank = simple) or old. How a skill built by Python (skill_builder = python) looks. simple: six steps (start, a check that at least one input was given, the lookup, one return whose found and message are worked out from whether the lookup gave a record, and an else that asks for an input); the record's own ID (quote_id for a Quote) is always one of the inputs when the plan left it out and the lookup can filter on the record ID. old: nine steps as before (a second if on found, with its own not-found return), and only the plan's inputs. Needed on the forge_next call."
+  },
+  {
+    "control_type": "text",
+    "label": "skill_test",
+    "type": "string",
+    "name": "skill_test",
+    "optional": true,
+    "extends_schema": false,
+    "details": {
+      "real_name": "skill_test"
+    },
+    "hint": "Optional. on (the default; blank = on) or off. on: after Python builds a skill (skill_builder = python) it runs it once like a genie would (Workato's test_recipe): with a real key taken from a recent successful job of the project's recipes on the same object, with a made-up value, and with no input. The building card shows under the skill what came back and which fields were empty for that record, or the real error. The values are only used for the runs, never shown or kept. Adds about 20-40 seconds per skill and a few jobs to the skill's history. off: no test run, as before. Needed on the forge_next call."
+  },
+  {
+    "control_type": "text",
+    "label": "skill_returns",
+    "type": "string",
+    "name": "skill_returns",
+    "optional": true,
+    "extends_schema": false,
+    "details": {
+      "real_name": "skill_returns"
+    },
+    "hint": "Optional. record (the default; blank = record), fields or old. What a skill built by Python (skill_builder = python) returns. record: found, message and response = the whole record the lookup found, as one JSON string, so the genie sees every field whatever the plan listed. fields: one result field per field, for the plan's fields and every field the project's recipes select or set on that record. old: one result field per field the plan listed, as before. Needed on the forge_next call."
+  },
+  {
+    "control_type": "text",
+    "label": "skill_repair",
+    "type": "string",
+    "name": "skill_repair",
+    "optional": true,
+    "extends_schema": false,
+    "details": {
+      "real_name": "skill_repair"
+    },
+    "hint": "Optional. on (the default; blank = on) or off. on: a cycle with every error passed on. When Python cannot build a skill (skill_builder = python), or builds it and its test run goes wrong, Integra gets a text-only fix_skill job with all errors so far and what the connector shows (its read actions, the action tried, its input fields and outputs, the working connections of that app, what the project's recipes do with the record) and answers a corrected plan entry (it may also switch to another working connection); Python builds and tests it again. Up to 3 rounds per skill, then Integra builds it itself, given every error so far. The job needs no tools. off: the skill goes to Integra at once, as before. Needed on the forge_next and forge_result calls."
+  },
+  {
+    "control_type": "text",
+    "label": "part_cleanup",
+    "type": "string",
+    "name": "part_cleanup",
+    "optional": true,
+    "extends_schema": false,
+    "details": {
+      "real_name": "part_cleanup"
+    },
+    "hint": "Optional. on (the default; blank = on) or off. on: when a genie goes live (Confirm), the rows the build wrote only for itself are deleted from the data table (Integra's part rows: the plan of each skill and the project notes), and when an 'add skills' run ends, its part rows and the run's own copy of the genie's row are deleted. The live genie's row, its channel links (genie_channel), its knowledge-base documents (kb_doc) and the audit rows stay. A delete that fails is only a warning. off: every row is kept, as before. Needed on the click call (Confirm) and the forge_result call."
+  },
+  {
+    "control_type": "text",
     "label": "genie_creator",
     "type": "string",
     "name": "genie_creator",
@@ -477,7 +537,7 @@
     "details": {
       "real_name": "connections"
     },
-    "hint": "Optional. auto (the default) or off. auto: the console reads which connections the project's recipes use and tells Integra to build every skill with the most-used connection of each app (one per app). If the recipes use several connections for one app, a 'Which connections?' card asks first. off: nothing is read or sent and Integra picks its own, as before. Needs the API client to be allowed to list connections and recipes."
+    "hint": "Optional. auto (the default), quiet, ask or off. auto: once the skills are known (after they are picked, when you pick them), for each app those skills read the console lists the WORKING connections (a failed one, or one Workato marks lost, is never used): one working connection is used without asking; several = a 'Which connections?' dropdown of all of them, the one most of the project's recipes use first and ticked; none = said in the warnings. quiet: the same apps, but the most-used working connection is taken without asking (a dropdown only on a tie). ask: the older card, asked before the skills for every app the project's recipes use. off: nothing is read or sent and Integra picks its own. Needs the API client to be allowed to list connections and recipes."
   },
   {
     "control_type": "text",

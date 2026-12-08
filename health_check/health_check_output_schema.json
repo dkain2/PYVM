@@ -450,8 +450,36 @@
         "label": "Running",
         "type": "boolean",
         "optional": true
+      },
+      {
+        "name": "owner",
+        "label": "Owner",
+        "type": "string",
+        "optional": true
+      },
+      {
+        "name": "owner_email",
+        "label": "Owner email",
+        "type": "string",
+        "optional": true
       }
     ]
+  },
+  {
+    "control_type": "integer",
+    "label": "Declutter owners cached",
+    "name": "declutter_owners_cached",
+    "type": "integer",
+    "optional": true,
+    "parse_output": "integer_conversion"
+  },
+  {
+    "control_type": "integer",
+    "label": "Declutter owner calls made",
+    "name": "declutter_owner_calls_made",
+    "type": "integer",
+    "optional": true,
+    "parse_output": "integer_conversion"
   },
   {
     "control_type": "integer",
@@ -535,8 +563,8 @@
   },
   {
     "control_type": "checkbox",
-    "label": "Daily totals written",
-    "name": "daily_totals_written",
+    "label": "Daily usage saved",
+    "name": "daily_usage_saved",
     "type": "boolean",
     "optional": true,
     "render_input": "boolean_conversion",

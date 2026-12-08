@@ -35,7 +35,7 @@
     "name": "slack_channel_id",
     "type": "string",
     "optional": true,
-    "hint": "POST: the channel (C0123ABCD, a private channel G..., or a user ID for a direct message). The app must be in a private channel (/invite @app). Blank and no payload = nothing to do."
+    "hint": "Optional. The Slack channel ID to post the alert in, e.g. C0123ABCD. Several channels: separate with commas, e.g. C0123ABCD,C0456EFGH (the first one is the main one). A user ID sends a direct message. Blank = no Slack post."
   },
   {
     "control_type": "text-area",
@@ -616,5 +616,29 @@
     "type": "string",
     "optional": true,
     "hint": "ISO time to act as. Leave blank."
+  },
+  {
+    "control_type": "password",
+    "label": "Azure API key",
+    "name": "azure_api_key",
+    "type": "string",
+    "optional": true,
+    "hint": "Optional. Used only when someone clicks Create Jira ticket and the alert had no AI write-up: Azure writes the ticket. Blank = the ticket uses the built-in text."
+  },
+  {
+    "control_type": "text",
+    "label": "Azure URL",
+    "name": "azure_url",
+    "type": "string",
+    "optional": true,
+    "hint": "Optional. Blank = the same Azure deployment the error notification step uses."
+  },
+  {
+    "control_type": "text",
+    "label": "AI for Jira tickets (yes / no)",
+    "name": "jira_ai",
+    "type": "string",
+    "optional": true,
+    "hint": "Blank = yes: a Create Jira ticket click lets Azure write the ticket when the alert had no AI write-up. no = always the built-in text."
   }
 ]

@@ -180,6 +180,9 @@ TEAM_CHARTER_URL = "https://coursera.atlassian.net/wiki/spaces/MUL/pages/2573336
 
 DEFAULT_SECTIONS = ("hero", "error", "records", "status", "flow", "kpis", "story", "signals",
                     "history", "job", "details", "actions")
+# user, 2026-12-07: these stay out of every detail level unless show_sections (or sections) names them; show_sections = all
+# brings every one back (the old full email). story is also left out whenever ai is off: it is the AI's write-up.
+HIDDEN_BY_DEFAULT = ("story", "signals", "job")
 # How much each email shows (input `detail`). `sections` replaces the list, `show_sections` adds to it, `hide_sections`
 # takes away from it. The recipe can pick a level per call, for example full for Critical and brief for Medium.
 DETAIL_PRESETS = {
@@ -230,7 +233,10 @@ SUBJECT_FORMAT = "{emoji} {env} | {subject}"
 SETTINGS = (
     ("workato_api_token", "secret", ""),
     ("azure_api_key", "secret", ""),
-    ("ai", "bool", True),
+    ("ai", "bool", False),                      # user, 2026-12-07: off by default. On = Azure writes the story (what happened)
+    ("ai_reprocess", "bool", True),             # user, 2026-12-07: on by default. Azure decides only "would a re-run help?" (short call)
+    ("recipe_line", "str", "after_records"),     # user, 2026-12-07: after_records = recipe name + summary under the failed records; top = old
+    ("notify_via", "str", "both"),              # user, 2026-12-07: both (default) | email | slack: where the alert goes
     ("run_mode", "str", "alert"),               # user, 2026-12-01: alert | summary (daily digest) | repeat (rerun sweep)
     ("look", "str", "new"),
     ("integration_name", "str", ""),
@@ -403,6 +409,7 @@ OUTPUT_DEFAULTS = (
     ("recent_jobs_failed", 0),
     ("signals", []), ("html_bytes", 0), ("elapsed_ms", 0),
     ("alert_json", ""),
+    ("email_skipped", ""),                  # why no email html was made on purpose (notify_via = slack), else blank
     ("jira_create", False), ("jira_button", False), ("jira_summary", ""), ("jira_description", ""),
     ("jira_business_value", ""), ("jira_impact", ""), ("jira_priority", ""), ("jira_labels", ""),
     ("run_mode", "alert"), ("run_note", ""), ("emails", []), ("slack_summaries", []),
@@ -428,12 +435,16 @@ SEVERITY = {
                "ink": "#92400E", "line": "#FDE68A"},
     "LOW": {"label": "Low", "emoji": "ℹ️", "color": "#2563EB", "soft": "#EFF6FF",
             "ink": "#1E40AF", "line": "#BFDBFE"},
+    # user, 2026-12-07: a fifth, lowest level, for alerts that are only for information
+    "INFO": {"label": "Info", "emoji": "🟢", "color": "#16A34A", "soft": "#F0FDF4",
+             "ink": "#166534", "line": "#BBF7D0"},
 }
 PRIORITY_ALIASES = {"P1": "CRITICAL", "SEV1": "CRITICAL", "URGENT": "CRITICAL", "BLOCKER": "CRITICAL",
                     "P2": "HIGH", "SEV2": "HIGH", "MAJOR": "HIGH", "P3": "MEDIUM", "SEV3": "MEDIUM",
                     "NORMAL": "MEDIUM", "MODERATE": "MEDIUM", "P4": "LOW", "SEV4": "LOW",
-                    "MINOR": "LOW", "INFO": "LOW"}
-PRIORITY_ORDER = ("LOW", "MEDIUM", "HIGH", "CRITICAL")
+                    "MINOR": "LOW", "INFO": "INFO", "INFORMATION": "INFO", "INFORMATIONAL": "INFO",
+                    "FYI": "INFO", "NOTICE": "INFO", "P5": "INFO", "SEV5": "INFO"}
+PRIORITY_ORDER = ("INFO", "LOW", "MEDIUM", "HIGH", "CRITICAL")
 
 # The frame colours are the current email's env_color values, so both looks match.
 ENVIRONMENTS = {
@@ -737,6 +748,22 @@ AI_SYSTEM = (
     "re-run could create duplicates or write the same records twice. When unsure, say no.\n"
     "reprocess_reason: one sentence, at most 30 words, explaining the reprocessable answer."
 )
+
+# user, 2026-12-07: ai = off but ai_reprocess = on asks Azure only this, with a small answer (fewer tokens than the full story).
+AI_REPROCESS_SYSTEM = (
+    "You decide whether a failed Workato integration job should be re-run unchanged. Use ONLY the facts in the JSON "
+    "you are given.\n"
+    "Return a JSON object with exactly these keys:\n"
+    "reprocessable: yes or no. Workato may re-run this whole job unchanged, with the same trigger data, if you say yes. "
+    "Say yes ONLY when the cause is transient and a re-run is both likely to succeed and safe: a timeout, a rate or "
+    "concurrency limit, a network error, a 5xx from the provider, a record lock, or an outage that has cleared. Say no "
+    "when data, mapping, configuration, permissions or credentials must be fixed first, when the recipe stopped the job "
+    "on purpose, when the same error has already come back after a reprocess, or when a re-run could create duplicates "
+    "or write the same records twice. When unsure, say no.\n"
+    "reprocess_reason: one sentence, at most 30 words, explaining the answer, in plain words.\n"
+    "confidence: low, medium or high."
+)
+AI_REPROCESS_MAX_TOKENS = 150
 
 HISTORY_COLUMNS = ("Date", "Status", "Reprocess Count", "Error TimeStamp", "Recipe Name",
                    "Error Message", "Recipie Id", "Job URL", "Job Id", "Master Job ID",
@@ -1325,6 +1352,16 @@ def settings(inp):
         warnings.append("look '{}' is not new, calm or old, so the new look was used".format(cfg["look"]))
         look = "new"
     cfg["look"] = look
+    via = re.sub(r"[^a-z]", "", text_of(cfg["notify_via"]).lower())
+    via = {"": "both", "all": "both", "emailandslack": "both", "slackandemail": "both", "mail": "email", "emailonly": "email",
+           "mailonly": "email", "slackonly": "slack"}.get(via, via)
+    if via not in ("both", "email", "slack"):
+        warnings.append("notify_via '{}' is not both, email or slack, so both was used".format(cfg["notify_via"]))
+        via = "both"
+    if via == "slack" and not text_of(cfg["slack_channel_id"]).strip():
+        warnings.append("notify_via is slack but there is no slack_channel_id, so the email was sent (an alert is never dropped)")
+        via = "both"
+    cfg["notify_via"] = via
     if 0 < cfg["max_width"] < 480:                      # an explicit width is at least 480; 0 means "fit the table"
         cfg["max_width"] = 480
     layout = cfg["hero_layout"].lower()
@@ -1357,10 +1394,13 @@ def resolve_sections(cfg, warnings):
         warnings.append("detail '{}' is not brief, standard or full, so standard was used".format(detail))
         detail = "standard"
     explicit, added = names(cfg["sections"]), names(cfg["show_sections"])
+    unhide = "all" in added                         # every section of the detail level, the hidden-by-default ones too
+    added = [n for n in added if n != "all"]
     if explicit:
         wanted = explicit + [n for n in added if n not in explicit]
     else:
-        wanted = [n for n in DEFAULT_SECTIONS if n in DETAIL_PRESETS[detail] or n in added]
+        wanted = [n for n in DEFAULT_SECTIONS
+                  if (n in DETAIL_PRESETS[detail] and (unhide or n not in HIDDEN_BY_DEFAULT)) or n in added]
     unknown = [n for n in explicit + added if n not in DEFAULT_SECTIONS]
     if unknown:
         warnings.append("unknown sections ignored: {}".format(", ".join(unknown)))
@@ -1370,6 +1410,10 @@ def resolve_sections(cfg, warnings):
     if bad:
         warnings.append("unknown names in hide_sections ignored: {}".format(", ".join(bad)))
     hidden = set(hide_all)
+    if not cfg["ai"]:                               # user, 2026-12-07: with AI off, the AI's sections go
+        if "story" in wanted and "story" not in hidden and ("story" in explicit or "story" in added):
+            warnings.append("story (what happened) is written by the AI, so it was left out: ai is off")
+        hidden.add("story")
     seen, order = set(), []
     for name in wanted:
         if name in DEFAULT_SECTIONS and name not in hidden and name not in seen:
@@ -1668,6 +1712,7 @@ def build_context(inp, cfg, now):
     ctx.action, ctx.send_email = "notify", True
     ctx.table_row = {}
     ctx.ai_error = ""                     # why Azure gave no answer, when it was asked (see ai_story)
+    ctx.ai_verdict = None                 # the AI's re-run answer from the short reprocess-only call (ai off, ai_reprocess on)
     ctx.row_tried = False
     ctx.signals, ctx.tiles = [], []
     return ctx
@@ -2389,7 +2434,7 @@ def maybe_escalate(ctx):
         reasons.append("the same error in {} other recipes".format(len(ctx.cross)))
     if reasons:
         before = ctx.priority
-        ctx.priority = PRIORITY_ORDER[min(3, PRIORITY_ORDER.index(before) + 1)]
+        ctx.priority = PRIORITY_ORDER[min(len(PRIORITY_ORDER) - 1, PRIORITY_ORDER.index(before) + 1)]
         ctx.sev = severity_for(ctx.priority, ctx.extra)
         ctx.escalation = "Priority raised from {} to <b>{}</b>: {}.".format(
             SEVERITY[before]["label"], ctx.sev["label"], " and ".join(reasons))
@@ -2568,7 +2613,14 @@ def parse_ai_json(content):
     return data if isinstance(data, dict) else None
 
 
-def ai_story(ctx, deadline, warnings):
+def ai_verdict(story):
+    """The AI's re-run answer {reprocessable, reason, confidence} from a full story or a reprocess-only answer, or None."""
+    if not story or story.get("source") not in ("ai", "ai_reprocess") or not story.get("reprocess"):
+        return None
+    return dict(story["reprocess"], confidence=story.get("confidence", ""))
+
+
+def ai_story(ctx, deadline, warnings, reprocess_only=False):
     """Azure's explanation, or None. A failed call (no answer, an HTTP error, a timeout, an answer that is not the JSON
     asked for, or anything raised while building the request) never stops the email: it is written to ctx.ai_error and to
     `warnings`, and explain() falls back to the built-in playbook. The email goes out either way."""
@@ -2577,22 +2629,26 @@ def ai_story(ctx, deadline, warnings):
         warnings.append(ctx.ai_error)
         return None
     try:
-        return ai_story_call(ctx, deadline, fail)
+        return ai_story_call(ctx, deadline, fail, reprocess_only)
     except Exception as exc:  # noqa: BLE001 - Azure must never be the reason an alert is not sent
         return fail("azure: {}: {}".format(type(exc).__name__, clip(str(exc), 200)))
 
 
-def ai_story_call(ctx, deadline, fail):
+def ai_story_call(ctx, deadline, fail, reprocess_only=False):
     cfg = ctx.cfg
     left = remaining(deadline)
     if left < 4:
         return fail("azure skipped: time budget used up")
-    system = AI_SYSTEM
+    system = AI_REPROCESS_SYSTEM if reprocess_only else AI_SYSTEM
     if cfg["ai_instructions"]:
         system += "\nTeam notes (follow them): " + clip(cfg["ai_instructions"], 1500)
+    facts = ai_facts(ctx)
+    if reprocess_only:
+        facts.pop("playbook_hints", None)           # the causes / steps hints only help the full write-up
     payload = {"messages": [{"role": "system", "content": system},
-                            {"role": "user", "content": json.dumps(ai_facts(ctx), default=str, ensure_ascii=False)}],
-               "temperature": cfg["ai_temperature"], "max_tokens": cfg["ai_max_tokens"],
+                            {"role": "user", "content": json.dumps(facts, default=str, ensure_ascii=False)}],
+               "temperature": cfg["ai_temperature"],
+               "max_tokens": AI_REPROCESS_MAX_TOKENS if reprocess_only else cfg["ai_max_tokens"],
                "response_format": {"type": "json_object"}}
     headers = {"api-key": cfg["azure_api_key"], "Content-Type": "application/json"}
     body, err = http_json("POST", cfg["azure_url"], headers, payload, max(3, min(30, left)))
@@ -2605,6 +2661,14 @@ def ai_story_call(ctx, deadline, fail):
     data = parse_ai_json(content)
     if not data:
         return fail("azure: the answer was not JSON")
+    if reprocess_only:
+        answer = text_of(data.get("reprocessable")).strip().lower()
+        if answer not in ("yes", "true", "y", "no", "false", "n"):
+            return fail("azure: the re-run answer was neither yes nor no")
+        confidence = text_of(data.get("confidence")).strip().lower()
+        return {"source": "ai_reprocess", "confidence": confidence if confidence in ("low", "medium", "high") else "",
+                "reprocess": {"reprocessable": answer in ("yes", "true", "y"),
+                              "reason": clip(text_of(data.get("reprocess_reason")).strip(), 300)}}
 
     def items(value, limit):
         if isinstance(value, str):
@@ -3070,20 +3134,18 @@ def decide_reprocess(ctx, warnings):
         return {"reprocessable": False, "source": "off", "reason": "", "confidence": ""}
     rules = rules_decision(ctx)
     policy = cfg["reprocess_policy"].lower()
-    if policy == "rules" or not cfg["ai"]:         # AI off (user, 2026-12-02): the error's own words decide, see rules_decision
+    if policy == "rules" or not cfg["ai_reprocess"]:   # AI re-run check off (user, 2026-12-07; was ai): the error's own words decide
         return rules
-    ai = ctx.story.get("reprocess") if ctx.story.get("source") == "ai" else None
+    ai = getattr(ctx, "ai_verdict", None) or ai_verdict(ctx.story)
     if ai is None:
-        if not cfg["ai"]:
-            why = "AI is switched off (ai = off), so nothing is retried automatically."
-        elif not cfg["azure_api_key"]:
+        if not cfg["azure_api_key"]:
             why = "Azure is not set up (no key), so nothing is retried automatically."
         else:
             why = "Azure gave no answer, so nothing is retried automatically."
             warnings.append("reprocess decision: Azure gave no yes or no, so the job is not retried")
         return {"reprocessable": False, "source": "none", "reason": why, "confidence": ""}
     decision = {"reprocessable": ai["reprocessable"], "source": "ai",
-                "reason": ai["reason"] or rules["reason"], "confidence": ctx.story.get("confidence", "")}
+                "reason": ai["reason"] or rules["reason"], "confidence": ai.get("confidence", "")}
     if policy in ("both", "ai_and_rules", "ai+rules"):
         decision["source"] = "ai+rules"
         if ai["reprocessable"] and not rules["reprocessable"]:
@@ -3308,7 +3370,7 @@ def jira_user_list(raw, channel):
     except ValueError:
         data = None
     if isinstance(data, dict):
-        wanted = ("*", "ALL", text_of(channel).upper())
+        wanted = ("*", "ALL") + tuple(c.upper() for c in re.split(r"[\s,;]+", text_of(channel)) if c)   # one or more channels
         text = ",".join(",".join(map(text_of, v)) if isinstance(v, list) else text_of(v)
                         for k, v in data.items() if text_of(k).strip().upper() in wanted)
     return ",".join(dict.fromkeys(u for u in re.split(r"[\s,;]+", text.upper()) if u))
@@ -3788,10 +3850,7 @@ def hero_error_first(ctx, banner_row, logo, right, intro_row):
     quieter grey text, then the one-line summary. The pills that used to open the email come later, in the status section
     ("At a glance")."""
     sev = ctx.sev
-    summary = plain(ctx.story["headline"])
-    repeats = not summary or summary.rstrip("…").strip().lower() in ctx.error_plain.lower()
-    summary_div = "" if repeats else '<div style="font:15px/1.55 {};color:{};margin:10px 0 0">{}</div>'.format(
-        FONT, TEXT, rich(ctx.story["headline"]))
+    below = getattr(ctx, "recipe_below", False)       # recipe_line = after_records: render_new puts it under the table
     return (
         '<tr><td bgcolor="{c}" style="height:6px;line-height:6px;font-size:0;background:{c}">&nbsp;</td></tr>'
         '{banner}'
@@ -3801,12 +3860,21 @@ def hero_error_first(ctx, banner_row, logo, right, intro_row):
         '<td align="right" valign="middle" style="line-height:1">{right}</td>'
         '</tr></table>'
         '{card}'
-        '<div style="font:14px/1.5 {f};color:{m};word-break:break-word">Recipe: {recipe}</div>'
-        '{summary}'
+        '{recipe}'
         '</td></tr>'
         '{intro_row}'
     ).format(c=sev["color"], banner=banner_row, logos=hero_logos(ctx, logo), right=right, card=error_card(ctx),
-             f=FONT, m=MUTED, recipe=esc(ctx.recipe_name), summary=summary_div, intro_row=intro_row)
+             recipe="" if below else recipe_line(ctx), intro_row=intro_row)
+
+
+def recipe_line(ctx):
+    """'Recipe: <name>' in grey and the one-line summary under it (when it does not just repeat the error)."""
+    summary = plain(ctx.story["headline"])
+    repeats = not summary or summary.rstrip("…").strip().lower() in ctx.error_plain.lower()
+    summary_div = "" if repeats else '<div style="font:15px/1.55 {};color:{};margin:10px 0 0">{}</div>'.format(
+        FONT, TEXT, rich(ctx.story["headline"]))
+    return '<div style="font:14px/1.5 {f};color:{m};word-break:break-word">Recipe: {r}</div>{s}'.format(
+        f=FONT, m=MUTED, r=esc(ctx.recipe_name), s=summary_div)
 
 
 def sec_status(ctx):
@@ -4530,11 +4598,18 @@ def render_new(ctx, max_rows):
                 "error": sec_error, "records": lambda c: sec_records(c, max_rows), "history": sec_history,
                 "job": sec_job, "details": sec_details, "actions": sec_actions}
     parts, rendered = [], []
+    # user, 2026-12-07: the failed records table comes right after the error card, and the recipe name with the one-line
+    # summary after the table (recipe_line = top keeps the old place: under the error card).
+    records = builders["records"](ctx) if "records" in ctx.sections else ""
+    ctx.recipe_below = bool(records and cfg["recipe_line"].lower() != "top" and cfg["hero_layout"] == "error"
+                            and "hero" in ctx.sections)
     for name in ctx.sections:
-        html = builders[name](ctx)
+        html = records if name == "records" else builders[name](ctx)
         if html:
             parts.append(html)
             rendered.append(name)
+        if name == "records" and ctx.recipe_below:
+            parts.append(section(recipe_line(ctx), top=0, bottom=20))
     if "hero" not in rendered:   # keep the coloured bar and the recipe name on top
         parts.insert(0, '<tr><td bgcolor="{0}" style="height:6px;line-height:6px;font-size:0;background:{0}">&nbsp;</td></tr>'
                      '{4}'
@@ -4677,6 +4752,8 @@ def calm_parts(cfg):
         if part:
             head = part.partition(".")[0]
             hidden.add(SECTION_ALIASES.get(head, head))
+    if not cfg["ai"]:                               # user, 2026-12-07: the suggested cause is the AI's, so it goes with AI off
+        hidden.add("story")
     return [p for p in CALM_PARTS if p == "hero" or p not in hidden]
 
 
@@ -5793,8 +5870,10 @@ def build_text(ctx):
     state, _, head, detail = retry_status(ctx)
     lines.append("Retry: {} - {}".format(head, detail))
     lines.append("")
-    lines.append("In plain words: " + s["functional"].replace("`", ""))
-    lines.append("Under the hood: " + s["technical"].replace("`", ""))
+    story_on = "story" in ctx.sections or (ctx.cfg["look"] == "calm" and "story" in getattr(ctx, "calm_parts", []))
+    if story_on:                                    # user, 2026-12-07: the text follows the html (AI off or hidden: left out)
+        lines.append("In plain words: " + s["functional"].replace("`", ""))
+        lines.append("Under the hood: " + s["technical"].replace("`", ""))
     d = ctx.decision
     if d["source"] not in NO_DECISION:
         lines.append("Reprocessable: {} ({}){}".format("yes" if d["reprocessable"] else "no", d["source"],
@@ -5803,15 +5882,15 @@ def build_text(ctx):
         lines.append("Auto-retry: queued{}".format(" as " + ctx.repeat["job_id"] if ctx.repeat["job_id"] else ""))
     elif ctx.repeat["attempted"]:
         lines.append("Auto-retry: failed - " + ctx.repeat["error"])
-    if s["causes"]:
+    if s["causes"] and story_on:
         lines.append("")
         lines.append("Likely cause:")
         lines.extend("  - " + c.replace("`", "") for c in s["causes"])
-    if s["steps"]:
+    if s["steps"] and story_on:
         lines.append("")
         lines.append("Next steps:")
         lines.extend("  {}. {}".format(i + 1, x.replace("`", "")) for i, x in enumerate(s["steps"]))
-    if ctx.signals:
+    if ctx.signals and "signals" in ctx.sections:
         lines.append("")
         lines.append("Signals:")
         lines.extend("  - " + plain(x["html"]) for x in ctx.signals)
@@ -6834,6 +6913,10 @@ def current_time(cfg, tz):
     return datetime.now(timezone.utc).astimezone(tz)
 
 
+def run_mode_is_alert(cfg):
+    return text_of(cfg.get("run_mode")).strip().lower() in ("", "alert", "error", "notify", "notification")
+
+
 def fill_outputs(result, ctx):
     label, _ = category_info(ctx.category, ctx.rules)
     h = ctx.history
@@ -6891,6 +6974,14 @@ def alert_facts(ctx):
     cfg, sev, h = ctx.cfg, ctx.sev, ctx.history
     label, icon = category_info(ctx.category, ctx.rules)
     story = getattr(ctx, "story", None) or playbook_story(ctx)
+    # user, 2026-12-07: Slack shows what the email shows. AI off: no write-up (plain words, under the hood, next steps, thumbs);
+    # the signals and the job & recipe only when their email sections are on (hidden by default, see HIDDEN_BY_DEFAULT).
+    wanted = getattr(ctx, "sections_wanted", None)
+
+    def shown(name):
+        return wanted is None or name in wanted
+    if not cfg["ai"]:
+        story = dict(story, source="off", functional="", technical="", causes=[], steps=[])
     state, ricon, head, detail = retry_status(ctx)
     step = ctx.recipe_info["step"] if ctx.recipe_info and ctx.recipe_info.get("step") else None
     runbook = safe_url((ctx.extra.get("runbooks") or {}).get(ctx.category)) or safe_url(cfg["runbook_url"])
@@ -6926,7 +7017,7 @@ def alert_facts(ctx):
         "story": {"source": story["source"], "functional": story["functional"], "technical": story["technical"],
                   "causes": list(story["causes"]), "steps": list(story["steps"])}, "ai_error": ctx.ai_error,
         "tiles": [{"label": t["label"], "value": t["value"], "sub": t.get("sub", "")} for t in ctx.tiles],
-        "signals": [{"icon": x["icon"], "text": plain(x["html"]), "tone": x["tone"]} for x in ctx.signals],
+        "signals": [{"icon": x["icon"], "text": plain(x["html"]), "tone": x["tone"]} for x in ctx.signals] if shown("signals") else [],
         "cross": len(ctx.cross) if ctx.cross else 0,
         "history": None, "job": None, "recipe": None, "last_jobs": [],
         "links": {"runbook": runbook, "error_file": ctx.error_file_url,
@@ -6946,6 +7037,7 @@ def alert_facts(ctx):
         "logged_status": ctx.table_row.get("status", "") if ctx.table_row else "",
         "developer": (ctx.developer["name"] or ctx.developer["email"]) if ctx.developer else "",
         "reprocess_via_slack": bool(cfg["reprocess_via_slack"]),       # false: error_slack leaves the Reprocess button out
+        "notify_via": cfg["notify_via"],                                 # email: error_slack posts nothing; slack: no email (html blank)
     }
     if h:
         facts["history"] = {
@@ -6956,7 +7048,7 @@ def alert_facts(ctx):
             "chart": [["{} {}".format(day.strftime("%b"), day.day), same, other] for day, same, other, _ in h["chart"]],
             "top": [[category_info(key, ctx.rules)[0], n] for key, n in h["top"]],
             "recent": [{"when": short_day(r["date"]), "status": r["status"], "job": r["job_id"]} for r in h["recent"]]}
-    job, recipe, jobs = ctx.job_info, ctx.recipe_info, ctx.jobs_info
+    job, recipe, jobs = (ctx.job_info, ctx.recipe_info, ctx.jobs_info) if shown("job") else (None, None, None)
     if job:
         fl, sl = job["failed_line"], job["slowest"]
         facts["job"] = {
@@ -6996,7 +7088,8 @@ def alert_facts(ctx):
 # there is no second AI call. The description is in Jira's wiki markup. Emails in it are masked, and no failed-record rows go in
 # (they can hold learner data): the counts and the error codes do.
 
-JIRA_PRIORITIES = {"CRITICAL": "Highest (P0)", "HIGH": "High (P1)", "MEDIUM": "Medium (P2)", "LOW": "Low (P3)"}
+JIRA_PRIORITIES = {"CRITICAL": "Highest (P0)", "HIGH": "High (P1)", "MEDIUM": "Medium (P2)", "LOW": "Low (P3)",
+                   "INFO": "Low (P3)"}       # Info: the lowest Jira priority known to exist (config_json jira_priorities can change it)
 JIRA_SUMMARY_CHARS = 250
 JIRA_SPECIAL_RE = re.compile(r"([\[\]{}|])")
 JIRA_AUTO_FOOTER = "----\n_Created automatically by the Workato error alert (auto_create_jira_ticket)._"
@@ -7124,7 +7217,8 @@ def jira_draft(ctx):
         priorities.update({text_of(k).upper(): text_of(v) for k, v in ctx.extra["jira_priorities"].items() if text_of(v).strip()})
     return {"summary": summary, "description": "\n".join(body).strip(), "description_short": "\n".join(short).strip(),
             "business_value": clip(business, 4000), "impact": impact,
-            "priority": priorities.get(ctx.priority, JIRA_PRIORITIES["MEDIUM"]), "labels": ",".join(dict.fromkeys(labels))}
+            "priority": priorities.get(ctx.priority, JIRA_PRIORITIES["MEDIUM"]), "labels": ",".join(dict.fromkeys(labels)),
+            "source": "ai" if ai else "playbook"}       # playbook: a Create Jira ticket click asks Azure to write it (error_slack)
 
 
 def given_switch(ctx, name):
@@ -7274,11 +7368,13 @@ def main(input):
         hard_deadline = started + cfg["time_budget"]
         deadline = hard_deadline - write_reserve          # the lookups and Azure stop here; the row write has the rest
         need_decision = cfg["auto_reprocess"]
-        need_story = new_look and bool({"story", "hero"} & ctx.sections_wanted)
-        ai_on = cfg["ai"] and bool(cfg["azure_api_key"]) and (
-            need_story or (need_decision and cfg["reprocess_policy"].lower() != "rules"))
-        if cfg["ai"] and not cfg["azure_api_key"] and (need_story or need_decision):
-            warnings.append("AI explanation skipped: no azure_api_key")
+        # user, 2026-12-07: two switches. ai = the AI's write-up (one full Azure call, which also answers the re-run question);
+        # ai_reprocess = only "would a re-run help?" (a short call when ai is off). Both off: Azure is never called.
+        need_story = cfg["ai"] and new_look and bool({"story", "hero"} & ctx.sections_wanted)
+        ai_decides = need_decision and cfg["ai_reprocess"] and cfg["reprocess_policy"].lower() != "rules"
+        ai_on = bool(cfg["azure_api_key"]) and (need_story or ai_decides)
+        if not cfg["azure_api_key"] and (need_story or ai_decides):
+            warnings.append("AI skipped: no azure_api_key")
         repeat_reserve = min(8, cfg["http_timeout"]) if cfg["auto_reprocess"] else 0
         ai_reserve = min(20, cfg["time_budget"] * 0.45) if ai_on else 0
         need_history = cfg["history"] and (bool({"history", "signals", "kpis", "hero"} & ctx.sections_wanted)
@@ -7294,7 +7390,12 @@ def main(input):
         if ctx.category == "unknown" and ctx.job_info and "stop" in ctx.job_info["error_type"].lower():
             ctx.category = STOP_JOB[0]
         maybe_escalate(ctx)
-        ctx.story = explain(ctx, deadline - repeat_reserve, warnings) if ai_on else playbook_story(ctx)
+        if ai_on and need_story:
+            ctx.story = explain(ctx, deadline - repeat_reserve, warnings)
+        else:
+            ctx.story = playbook_story(ctx)
+            if ai_on:                                   # only the re-run question goes to Azure
+                ctx.ai_verdict = ai_verdict(ai_story(ctx, deadline - repeat_reserve, warnings, reprocess_only=True))
 
         # The old recipe's logic: decide, (repeat), route, log row.
         ctx.decision = decide_reprocess(ctx, warnings)
@@ -7317,6 +7418,10 @@ def main(input):
             result["alert_json"] = deferred_marker(ctx)
         else:
             build_email(ctx, result, warnings, look)
+            if cfg["notify_via"] == "slack" and run_mode_is_alert(cfg):
+                # user, 2026-12-07: Slack only. The html stays out, so the recipe's "if html is present -> send email" skips the
+                # email; everything else (the row, the retry, alert_json for Slack, Jira) is as before.
+                result.update({"html": "", "email_skipped": "notify_via is slack: Slack only, no email"})
     except Exception as exc:  # noqa: BLE001 - the alert must still go out
         result["error"] = "{}: {}".format(type(exc).__name__, clip(str(exc), 300))
         try:

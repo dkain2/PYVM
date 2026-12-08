@@ -1,0 +1,266 @@
+[
+  {
+    "control_type": "text",
+    "label": "Mode",
+    "name": "mode",
+    "type": "string",
+    "optional": true,
+    "hint": "Blank = automatic: a payload means a Slack click, otherwise the daily run. run or click to force"
+  },
+  {
+    "control_type": "text-area",
+    "label": "Slack click payload",
+    "name": "payload",
+    "type": "string",
+    "optional": true,
+    "hint": "The click recipe's whole trigger output (the Workbot block_actions:button event), e.g. the trigger datapill .to_json. Blank for the daily run"
+  },
+  {
+    "control_type": "password",
+    "label": "Workato API token",
+    "name": "workato_api_token",
+    "type": "string",
+    "optional": true,
+    "hint": "Development workspace API client token: lists, stops and starts recipes, reads jobs and versions, and reads/writes the records table"
+  },
+  {
+    "control_type": "password",
+    "label": "Slack bot token",
+    "name": "slack_bot_token",
+    "type": "string",
+    "optional": true,
+    "hint": "xoxb token of the Workbot app the click recipe listens to (chat:write, users:read.email)"
+  },
+  {
+    "control_type": "text",
+    "label": "Records table id",
+    "name": "records_table_id",
+    "type": "string",
+    "optional": true,
+    "hint": "Workato Ops Records (default). Rules, stops and owners are kept there"
+  },
+  {
+    "control_type": "text",
+    "label": "Environment name",
+    "name": "env_label",
+    "type": "string",
+    "optional": true,
+    "hint": "Shown in the messages. Default Development"
+  },
+  {
+    "control_type": "text",
+    "label": "Idle days",
+    "name": "idle_days",
+    "type": "string",
+    "optional": true,
+    "hint": "Stop a running recipe that has not run for this many days. Default 7 (1 to 365)"
+  },
+  {
+    "control_type": "text",
+    "label": "Run on",
+    "name": "run_days",
+    "type": "string",
+    "optional": true,
+    "hint": "Weekdays the run stops recipes, in timezone. Default mon,tue,wed,thu,fri. daily = every day"
+  },
+  {
+    "control_type": "text",
+    "label": "Timezone",
+    "name": "timezone",
+    "type": "string",
+    "optional": true,
+    "hint": "Decides today and the weekday. Default Asia/Kolkata"
+  },
+  {
+    "control_type": "text",
+    "label": "Dry run",
+    "name": "dry_run",
+    "type": "string",
+    "optional": true,
+    "hint": "yes = stop nothing and message no owner; the outputs list what would be stopped (and summary_channel gets a preview). Default no"
+  },
+  {
+    "control_type": "text",
+    "label": "Most stops per run",
+    "name": "max_stops",
+    "type": "string",
+    "optional": true,
+    "hint": "The most idle go first; the rest wait for the next run. Default 25 (0 to 200)"
+  },
+  {
+    "control_type": "text",
+    "label": "Only these recipes",
+    "name": "recipe_ids",
+    "type": "string",
+    "optional": true,
+    "hint": "Comma separated ids, for a test. Blank = every running recipe"
+  },
+  {
+    "control_type": "text",
+    "label": "Test: stop these now",
+    "name": "test_recipe_ids",
+    "type": "string",
+    "optional": true,
+    "hint": "Comma separated ids for a TEST: each is stopped straight away (if it is running) and its message is sent, on any day, whatever its idle days or rules. The message says it is a test. Blank = the normal run"
+  },
+  {
+    "control_type": "text",
+    "label": "Test: send to",
+    "name": "test_send_to",
+    "type": "string",
+    "optional": true,
+    "hint": "Optional, with test_recipe_ids: where the test messages go instead of the owner: a Slack user id (U...), an email, or a channel id (C...)"
+  },
+  {
+    "control_type": "text",
+    "label": "Never stop",
+    "name": "exclude_recipe_ids",
+    "type": "string",
+    "optional": true,
+    "hint": "Comma separated ids never stopped (on top of the never rules in the table)"
+  },
+  {
+    "control_type": "text",
+    "label": "Check the newest job",
+    "name": "check_jobs",
+    "type": "string",
+    "optional": true,
+    "hint": "yes (default): read each idle recipe's newest job first, because Workato's last-run date misses runs started by a Slack button or an event"
+  },
+  {
+    "control_type": "text",
+    "label": "Stop recipes that never ran",
+    "name": "stop_never_ran",
+    "type": "string",
+    "optional": true,
+    "hint": "yes = a running recipe with no run at all counts as idle from its creation. Default no (as before)"
+  },
+  {
+    "control_type": "text",
+    "label": "Owner email domain",
+    "name": "owner_email_domain",
+    "type": "string",
+    "optional": true,
+    "hint": "The owner is the author of the first version written by this domain. Default coursera.org. none = the author of version 1"
+  },
+  {
+    "control_type": "text",
+    "label": "Owner lookups",
+    "name": "owner_calls",
+    "type": "string",
+    "optional": true,
+    "hint": "Most API calls spent finding owners not remembered yet. Default 150 (0 to 1000)"
+  },
+  {
+    "control_type": "text",
+    "label": "Message the owner",
+    "name": "dm_owner",
+    "type": "string",
+    "optional": true,
+    "hint": "yes (default): a direct message to the owner; no = everything to fallback_channel"
+  },
+  {
+    "control_type": "text",
+    "label": "Fallback channel",
+    "name": "fallback_channel",
+    "type": "string",
+    "optional": true,
+    "hint": "Gets the message when the owner is unknown or not in Slack. Default C02BT3TAWJY"
+  },
+  {
+    "control_type": "text",
+    "label": "Summary channel",
+    "name": "summary_channel",
+    "type": "string",
+    "optional": true,
+    "hint": "Optional: one summary of each run (what was stopped, whose). Blank = none"
+  },
+  {
+    "control_type": "text",
+    "label": "Run again for (days)",
+    "name": "keep_days",
+    "type": "string",
+    "optional": true,
+    "hint": "'Run again' keeps the recipe running this many days (a weekend end moves to Monday). Default 7 (1 to 90)"
+  },
+  {
+    "control_type": "text",
+    "label": "Furthest date",
+    "name": "max_until_days",
+    "type": "string",
+    "optional": true,
+    "hint": "'Keep running until' accepts dates up to this many days ahead. Default 365 (7 to 3650)"
+  },
+  {
+    "control_type": "text",
+    "label": "Reason length",
+    "name": "min_reason_chars",
+    "type": "string",
+    "optional": true,
+    "hint": "'Never stop' needs a reason at least this long. Default 50. 0 = none (0 to 500)"
+  },
+  {
+    "control_type": "text",
+    "label": "Time budget (s)",
+    "name": "time_budget",
+    "type": "string",
+    "optional": true,
+    "hint": "All calls share it. Default 75 (15 to 85)"
+  },
+  {
+    "control_type": "text",
+    "label": "HTTP timeout (s)",
+    "name": "http_timeout",
+    "type": "string",
+    "optional": true,
+    "hint": "Default 20 (3 to 60)"
+  },
+  {
+    "control_type": "text",
+    "label": "Parallel calls",
+    "name": "parallel",
+    "type": "string",
+    "optional": true,
+    "hint": "Default 6 (1 to 8)"
+  },
+  {
+    "control_type": "text",
+    "label": "Now (testing)",
+    "name": "now",
+    "type": "string",
+    "optional": true,
+    "hint": "ISO time to run as. Leave blank"
+  },
+  {
+    "control_type": "text",
+    "label": "Workato API base",
+    "name": "workato_api_base",
+    "type": "string",
+    "optional": true,
+    "hint": "Default https://www.workato.com/api"
+  },
+  {
+    "control_type": "text",
+    "label": "Data tables API base",
+    "name": "data_tables_base",
+    "type": "string",
+    "optional": true,
+    "hint": "Default https://data-tables.workato.com/api/v1/tables"
+  },
+  {
+    "control_type": "text",
+    "label": "Slack API base",
+    "name": "slack_api_base",
+    "type": "string",
+    "optional": true,
+    "hint": "Default https://slack.com/api/"
+  },
+  {
+    "control_type": "text",
+    "label": "Workato app host",
+    "name": "app_host",
+    "type": "string",
+    "optional": true,
+    "hint": "For links. Default https://app.workato.com"
+  }
+]

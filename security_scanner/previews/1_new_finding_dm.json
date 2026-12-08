@@ -1,0 +1,137 @@
+{
+ "attachments": [
+  {
+   "color": "#DC2626",
+   "blocks": [
+    {
+     "type": "header",
+     "block_id": "ss_header",
+     "text": {
+      "type": "plain_text",
+      "emoji": true,
+      "text": ":shield: Hardcoded secret in recipe \u00b7 Test recipe"
+     }
+    },
+    {
+     "type": "context",
+     "block_id": "ss_meta",
+     "elements": [
+      {
+       "type": "mrkdwn",
+       "text": ":test_tube: *Test*  \u00b7  *Critical*  \u00b7  1 step  \u00b7  :bust_in_silhouette: Ahandoo  \u00b7  DEVELOPMENT"
+      }
+     ]
+    },
+    {
+     "type": "section",
+     "block_id": "ss_lead",
+     "text": {
+      "type": "mrkdwn",
+      "text": "Hi <@U038ZCDAY6P>, the weekly security review found a hardcoded secret in <https://app.workato.com/recipes/45076515|Test recipe>."
+     }
+    },
+    {
+     "type": "section",
+     "block_id": "ss_steps",
+     "text": {
+      "type": "mrkdwn",
+      "text": "\u2022 *Step 3* \u00b7 rest \u00b7 make_request_v2 \u2014 hardcoded secret in `consumerKey`, `consumerSecret`, `tokenId`, `tokenSecret`"
+     }
+    },
+    {
+     "type": "context",
+     "block_id": "ss_ask_tip",
+     "elements": [
+      {
+       "type": "mrkdwn",
+       "text": "*Mask* hides these values in the job data. A hardcoded secret must also move to a connection or project property, and be rotated."
+      }
+     ]
+    },
+    {
+     "type": "actions",
+     "block_id": "ss_ask_main",
+     "elements": [
+      {
+       "type": "button",
+       "action_id": "security_scanner_mask",
+       "text": {
+        "type": "plain_text",
+        "text": ":lock: Mask step 3",
+        "emoji": true
+       },
+       "value": "{\"v\":1,\"r\":\"45076515\",\"n\":\"Test recipe\",\"s\":[\"2\"]}",
+       "style": "primary",
+       "confirm": {
+        "title": {
+         "type": "plain_text",
+         "text": "Mask these steps?"
+        },
+        "text": {
+         "type": "mrkdwn",
+         "text": "I'll turn on *Mask data* for step 3 of *Test recipe* in Development. If it runs, it is stopped and started again."
+        },
+        "confirm": {
+         "type": "plain_text",
+         "text": "Mask"
+        },
+        "deny": {
+         "type": "plain_text",
+         "text": "Cancel"
+        }
+       }
+      },
+      {
+       "type": "button",
+       "action_id": "security_scanner_mine",
+       "text": {
+        "type": "plain_text",
+        "text": ":hammer_and_wrench: I'll fix it",
+        "emoji": true
+       },
+       "value": "{\"v\":1,\"r\":\"45076515\",\"n\":\"Test recipe\",\"s\":[\"2\"]}"
+      },
+      {
+       "type": "button",
+       "action_id": "security_scanner_fp",
+       "text": {
+        "type": "plain_text",
+        "text": "False positive",
+        "emoji": true
+       },
+       "value": "{\"v\":1,\"r\":\"45076515\",\"n\":\"Test recipe\",\"s\":[\"2\"]}",
+       "confirm": {
+        "title": {
+         "type": "plain_text",
+         "text": "Not a real secret?"
+        },
+        "text": {
+         "type": "mrkdwn",
+         "text": "I won't flag step 3 of this recipe again."
+        },
+        "confirm": {
+         "type": "plain_text",
+         "text": "Yes, false positive"
+        },
+        "deny": {
+         "type": "plain_text",
+         "text": "Cancel"
+        }
+       }
+      },
+      {
+       "type": "button",
+       "action_id": "ss_link_open",
+       "url": "https://app.workato.com/recipes/45076515",
+       "text": {
+        "type": "plain_text",
+        "text": "Open",
+        "emoji": true
+       }
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}

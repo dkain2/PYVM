@@ -24,10 +24,13 @@ every recipe's counters (and of the genies, and the day's totals) in a data tabl
 the store_env token. The next run subtracts. Columns, by name: snapshot_date (date), env, kind, part (integer),
 parts (integer), payload (long text), taken_at (date time). A snapshot longer than one text cell is split into
 parts. Same-day reruns replace that day's rows. Rows older than keep_days are pruned a few at a time.
-Until the table has history, the old lookup tables fill the gap: 3970630 (daily totals since June 2026) for the
-90-day charts, 4936309 (each recipe's counters from the last run) for the day-on-day comparison.
-Each run (with save_snapshot = yes) also adds the day's row to 3970630 itself, the row recipe step 4 used to add:
-`totals_lookup_table_id`, none = leave it to the recipe.
+The table is "Workato Ops Records" (194515), shared with other uses: each row carries record_type --
+recipe_task_snapshot (kind recipes), genie_snapshot (genies), env_health_totals (totals), and daily_task_usage
+(env all: date, daily and lifetime tasks per env, recipe counts; the history of lookup table 3970630 was copied in on
+2026-12-07, and the step reads no lookup table since). Reads go by kind, so other record types never get in the way.
+payload is a long-text column (since 2026-12-07; the old short-text one cut long payloads off). Long text holds
+10,000 characters at most and a longer value is refused, so payloads are written in parts of payload_chars (9,500),
+ASCII only (other characters as JSON unicode escapes), so a character is never more than one byte.
 
 LAYOUT. The account-wide part comes first (header, tiles, credits, credits per week). Then one block per
 environment, each opened by a coloured banner with its own tiles: everything about Production, then the
@@ -57,7 +60,10 @@ exact order, `show_sections` / `hide_sections` add and take away.
     declutter    last, development only, on declutter_on weekday(s) (default Monday): STOPPED recipes with no twin
                  in production (same project, same folder, same name) that were not run, stopped, edited or created
                  for declutter_days. Running recipes are never listed (Workato's last-run date misses button and
-                 event runs). A suggestion list: nothing is deleted or stopped; other days cost no API calls
+                 event runs). A suggestion list: nothing is deleted or stopped; other days cost no API calls.
+                 Columns: project, folder, recipe, owner, last run. The owner is the author of the recipe's first
+                 version by an owner_email_domain address (error_notification.py's rule), about one call a recipe,
+                 capped by declutter_owner_calls; declutter_owner = no drops the column and the calls
 
 NEVER FAILS THE RECIPE. A lookup that fails only adds a line to `warnings`; an exception still returns a small html
 saying what went wrong, with ok = false.
@@ -93,20 +99,28 @@ DATA_TABLES_API = "https://data-tables.workato.com/api/v1/tables"
 APP_HOST = "https://app.workato.com"
 TEAM_CHARTER_URL = "https://coursera.atlassian.net/wiki/spaces/MUL/pages/2573336865/Team+Charter"
 DASHBOARD_URL = "https://app.workato.com/dashboard/main?sort=failed_job_count&range=7.days"
-SNAPSHOT_TABLE = "5645ddef-70bc-47d4-8405-f8abcbf4afe0"   # Workato Health Snapshots (data table 194515, dev)
-LEGACY_TOTALS_TABLE = "3970630"      # Daily Workato Task Usage (lookup table, dev)
-# The old daily totals lookup table's columns, as the API names them, and the output each one is filled from.
-# Recipe step 4 used to add this row; write_daily_totals does it now (totals_lookup_table_id = none turns it off).
-TOTALS_COLUMNS = (("Date", "report_date"), ("Dev Daily Task Usage", "dev_daily_task_usage"),
-                  ("Prod Daily Task Usage", "prod_daily_task_usage"),
-                  ("Dev Total Task Usage", "dev_lifetime_task_count"),
-                  ("Prod Total Task Usage", "prod_lifetime_task_count"),
-                  ("dev_recipe_count", "dev_recipe_count"), ("prod_recipe_count", "prod_recipe_count"))
-LEGACY_RECIPES_TABLE = "4936309"     # Recipe Task Usage 2 (lookup table, dev): each recipe's counters, last run
+SNAPSHOT_TABLE = "5645ddef-70bc-47d4-8405-f8abcbf4afe0"   # Workato Ops Records (data table 194515, dev)
+# The day's account-wide usage row (record_type daily_task_usage): the outputs it is filled from, which are also its
+# payload keys. Lookup table 3970630 used to get this row (recipe step 4); its history was copied in on 2026-12-07.
+USAGE_KEYS = ("dev_daily_task_usage", "prod_daily_task_usage", "dev_lifetime_task_count", "prod_lifetime_task_count",
+              "dev_recipe_count", "prod_recipe_count")
 ENVS = ("prod", "dev")
 ENV_LABELS = {"prod": "Production", "dev": "Development"}
 STORE_COLUMNS = ("snapshot_date", "env", "kind", "part", "parts", "payload", "taken_at")
-CELL = 9500                          # characters per payload cell: 500 under the 10,000 limit
+# The table is shared ("Workato Ops Records"): every row says what it is in record_type, so other recipes can keep their
+# own rows beside these. The column is optional: a table without it still works, its rows are just not labelled.
+# Reads still go by kind, so rows written before record_type existed keep counting.
+RECORD_TYPE_COLUMN = "record_type"
+# A unique key per row, when the table has the column: <record_type>:<env>:<YYYY-MM-DD>:<part>. recipe_stopper.py keys its
+# rows the same way (recipe_stop_rule:dev:<recipe id>, recipe_stop:dev:<recipe id>:<date>).
+RECORD_ID_COLUMNS = ("record_id", "record_key")
+RECORD_TYPES = {
+    "recipes": "recipe_task_snapshot",       # per env: every recipe's lifetime task / job counters, state, version
+    "genies": "genie_snapshot",              # per env: every genie's state, skills, calls and tasks today
+    "totals": "env_health_totals",           # per env: the day's tasks, jobs, failures, recipe counts, credits
+    "daily_task_usage": "daily_task_usage",  # env "all": the day's tasks per env (once lookup table 3970630)
+    "recipe_owners": "recipe_owner",         # per env, ONE row kept: each recipe's owner, so it is looked up once
+}
 USAGE_METRICS = ("tasks", "agent_actions", "events_processed", "api_calls", "business_actions",
                  "idp_pages_processed", "rows_consumed", "mcp_tool_calls")
 METRIC_LABELS = {"tasks": "Tasks", "agent_actions": "Genie actions", "events_processed": "Events",
@@ -166,12 +180,9 @@ SETTINGS = (
     ("store_env", "str", "dev"),
     ("save_snapshot", "bool", True),
     ("keep_days", "int", 120, 14, 1000),
+    ("payload_chars", "int", 9500, 1000, 10000),
     ("prune_max", "int", 40, 0, 500),
-    ("use_legacy", "bool", True),
-    ("legacy_env", "str", "dev"),
-    ("legacy_totals_table_id", "str", LEGACY_TOTALS_TABLE),
-    ("legacy_recipes_table_id", "str", LEGACY_RECIPES_TABLE),
-    ("totals_lookup_table_id", "str", LEGACY_TOTALS_TABLE),
+    ("daily_usage_record", "bool", True),
     ("usage_api", "bool", True),
     ("usage_env", "str", "prod"),
     ("usage_asset_days", "int", 8, 1, 31),
@@ -188,6 +199,9 @@ SETTINGS = (
     ("declutter_days", "int", 30, 1, 730),
     ("declutter_n", "int", 60, 5, 500),
     ("declutter_max_calls", "int", 120, 0, 1000),
+    ("declutter_owner", "bool", True),
+    ("owner_email_domain", "str", "coursera.org"),
+    ("declutter_owner_calls", "int", 150, 0, 1000),
     ("error_samples", "int", 5, 0, 15),
     ("title", "str", "Workato Task & Recipes Insights"),
     ("subtitle", "str", ""),
@@ -250,7 +264,7 @@ SETTINGS = (
     ("app_host", "str", APP_HOST),
 )
 CONFIG_ONLY = {"workato_api_base", "data_tables_base", "app_host"}
-CHOICES = {"detail": ("brief", "standard", "full"), "banner_style": ("light", "dark"), "store_env": ENVS, "legacy_env": ENVS, "usage_env": ENVS}
+CHOICES = {"detail": ("brief", "standard", "full"), "banner_style": ("light", "dark"), "store_env": ENVS, "usage_env": ENVS}
 # Old input names (step 36 of the old recipe) that still work.
 INPUT_ALIASES = {"workato_dev_api_token": ("devToken", "dev_api_token"),
                  "workato_prod_api_token": ("prodToken", "prod_api_token")}
@@ -259,25 +273,18 @@ INPUT_HELP = {
     "workato_dev_api_token": ("Workato DEV API token", "API client token of the development workspace"),
     "workato_prod_api_token": ("Workato PROD API token", "API client token of the production workspace"),
     "envs": ("Environments", "prod, dev or prod,dev (default): which workspaces to report on"),
-    "snapshot_table_id": ("Snapshot table id", "The data table that keeps each day's counters (columns: snapshot_date, "
-                                               "env, kind, part, parts, payload, taken_at). Default: Workato Health "
-                                               "Snapshots (dev). none = keep no history"),
+    "snapshot_table_id": ("Records table id", "The data table that keeps each day's counters (columns: snapshot_date, "
+                                              "env, kind, part, parts, payload, taken_at, and optional record_type). "
+                                              "Default: Workato Ops Records (dev, 194515). none = keep no history"),
     "store_env": ("Snapshot table lives in", "dev (default) or prod: whose token reads and writes the table"),
     "save_snapshot": ("Save today's snapshot", "yes (default) or no. no = read only, e.g. for a test run"),
+    "payload_chars": ("Payload part (characters)", "Characters per row in the long-text payload column, which holds "
+                                                   "10,000 at most (a longer value is refused, the row is not saved). "
+                                                   "Default 9500. A longer payload is split into parts (part / parts)"),
     "keep_days": ("Keep snapshots (days)", "Recipe snapshots older than this are pruned. Totals are kept. Default 120"),
     "prune_max": ("Prune per run", "Most old rows deleted in one run. Default 40. 0 = never prune"),
-    "use_legacy": ("Use old lookup tables", "yes (default): fill missing history from lookup tables 3970630 and "
-                                            "4936309. no = the snapshot table only"),
-    "legacy_env": ("Old lookup tables live in", "dev (default) or prod"),
-    "legacy_totals_table_id": ("Old daily totals table", "Lookup table with Date, Dev/Prod Total Task Usage. "
-                                                         "Default 3970630. Blank = none"),
-    "legacy_recipes_table_id": ("Old recipe counters table", "Lookup table with each recipe's counters from the last "
-                                                             "run. Default 4936309. Blank = none"),
-    "totals_lookup_table_id": ("Daily totals lookup table", "Each run adds one row (date, daily and lifetime "
-                                                            "tasks, recipe counts) to this lookup table, what "
-                                                            "recipe step 4 used to do. Default 3970630. none = "
-                                                            "don't (keep the recipe's own step). Only when "
-                                                            "save_snapshot is yes"),
+    "daily_usage_record": ("Daily usage record", "yes (default): save the day's account-wide task usage in the "
+                                                 "records table as record_type daily_task_usage (env all). no = don't"),
     "usage_api": ("Read credits", "yes (default): use the Usage API (needs the usage privilege on the API client)"),
     "usage_env": ("Credits from", "prod (default) or dev: whose token reads the Usage API; the other is tried next"),
     "usage_asset_days": ("Credit history per asset (days)", "Days of per-recipe / per-genie credits read. Default 8"),
@@ -308,6 +315,14 @@ INPUT_HELP = {
     "declutter_max_calls": ("Declutter folder lookups", "Most API calls spent reading folder names to compare "
                                                       "folders. Default 120. Over it, the rest are compared by "
                                                       "project and recipe name only"),
+    "declutter_owner": ("Declutter owners", "yes (default) or no: show the owner of each listed recipe. The owner is "
+                                           "the author of the recipe's first version written by an owner_email_domain "
+                                           "address (versions by contractors or service accounts are skipped), the "
+                                           "same rule as the error alerts. Blank when no such version is found"),
+    "owner_email_domain": ("Owner email domain", "The email domain an owner must have. Default coursera.org. none = "
+                                                 "anyone: the author of version 1"),
+    "declutter_owner_calls": ("Declutter owner lookups", "Most API calls spent finding owners (usually one a recipe). "
+                                                        "Default 150. Over it, the rest are left blank"),
     "include_connections": ("Connections", "yes (default) or no"),
     "error_samples": ("Error samples", "How many failing recipes get their latest error read. Default 5. 0 = none"),
     "title": ("Title", "Default: Workato Task & Recipes Insights"),
@@ -384,11 +399,12 @@ OUTPUT_DEFAULTS = (
     ("credits_used", None), ("credits_purchased", None), ("credits_used_pct", None), ("credits_projected", None),
     ("credits_yesterday", None), ("credits_available", False),
     ("genie_calls_today", None), ("top_recipes", []), ("genies", []), ("declutter_count", 0), ("declutter", []),
+    ("declutter_owners_cached", 0), ("declutter_owner_calls_made", 0),
     ("genie_conversations_24h", None),
     # the old step 36 outputs, kept so the old lookup-table step still maps
     ("report_date", ""), ("dev_lifetime_task_count", 0), ("prod_lifetime_task_count", 0), ("dev_recipe_count", 0),
     ("prod_recipe_count", 0), ("dev_daily_task_usage", 0), ("prod_daily_task_usage", 0),
-    ("snapshot_saved", False), ("snapshot_rows_written", 0), ("daily_totals_written", False), ("history_days", 0), ("baseline_source", ""),
+    ("snapshot_saved", False), ("snapshot_rows_written", 0), ("daily_usage_saved", False), ("history_days", 0), ("baseline_source", ""),
     ("api_calls", 0), ("data_complete", True), ("sections_rendered", []), ("html_bytes", 0), ("elapsed_ms", 0),
     ("summary_json", ""),
 )
@@ -567,10 +583,6 @@ SECRET_RE = re.compile(r"(?i)(bearer\s+|(?:token|api[_-]?key|password|secret)[\"
 def scrub(text, mask=True):
     text = SECRET_RE.sub(r"\1•••", text_of(text))
     return EMAIL_RE.sub("[email]", text) if mask else text
-
-
-def norm_key(name):
-    return re.sub(r"[^a-z0-9]", "", text_of(name).lower())
 
 
 # --------------------------------------------------------------------------- time
@@ -824,6 +836,7 @@ def norm_recipe(item, env):
         "last_run": parse_dt(item.get("last_run_at")), "created": parse_dt(item.get("created_at")),
         "updated": parse_dt(item.get("updated_at")), "version": to_int(item.get("version_no"), 0),
         "author": text_of(item.get("version_author_name")), "comment": text_of(item.get("version_comment")),
+        "author_email": text_of(item.get("version_author_email")).strip().lower(),
         "stop_cause": text_of(item.get("stop_cause")), "stopped_at": parse_dt(item.get("stopped_at")),
         "project_id": to_int(item.get("project_id")), "folder_id": to_int(item.get("folder_id")),
         "trigger": text_of(item.get("trigger_application")),
@@ -940,6 +953,7 @@ class Store:
         schema = (data or {}).get("schema") or []
         self.fields = {text_of(f.get("name")): text_of(f.get("field_id") or f.get("id")) for f in schema
                        if isinstance(f, dict)}
+        self.cell = self.ctx.cfg["payload_chars"]
         missing = [c for c in STORE_COLUMNS if not self.fields.get(c)]
         if missing:
             self.ctx.warn("snapshot table {} has no column {}, so no history is kept".format(
@@ -999,23 +1013,39 @@ class Store:
         """Replace the day's rows of this env and kind with the payload, in parts. True when every part is saved."""
         old = self.query({"$and": [{"kind": {"$eq": kind}}, {"env": {"$eq": env}},
                                    {"snapshot_date": {"$eq": iso_day(day)}}]}, cap=400)
-        text = json.dumps(payload, separators=(",", ":"), ensure_ascii=False, default=str)
-        chunks = [text[i:i + CELL] for i in range(0, len(text), CELL)] or [""]
+        text = json.dumps(payload, separators=(",", ":"), ensure_ascii=True, default=str)
+        chunks = [text[i:i + self.cell] for i in range(0, len(text), self.cell)] or [""]
         f = self.fields
-        documents = [{"$" + f["snapshot_date"]: iso_day(day), "$" + f["env"]: env, "$" + f["kind"]: kind,
-                      "$" + f["part"]: n, "$" + f["parts"]: len(chunks), "$" + f["payload"]: chunk,
-                      "$" + f["taken_at"]: taken_at} for n, chunk in enumerate(chunks, 1)]
-
-        def post(doc):
-            return self.api.call("POST", self.records_url, {"document": doc})[1]
-        with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, self.ctx.cfg["parallel"])) as pool:
-            errors = [e for e in pool.map(post, documents) if e]
-        self.written += len(documents) - len(errors)
+        documents = [self.document(day, env, kind, n, len(chunks), chunk, taken_at)
+                     for n, chunk in enumerate(chunks, 1)]
+        errors = self.insert(documents)
         if errors:
             self.ctx.warn("{} {} snapshot not fully saved: {}".format(env, kind, clip(errors[0], 200)))
             return False
         self.delete_rows(old)
         return True
+
+    def document(self, day, env, kind, part, parts, chunk, taken_at):
+        """One row, keyed by field id. record_type is filled when the table has that column."""
+        f = self.fields
+        doc = {"$" + f["snapshot_date"]: iso_day(day), "$" + f["env"]: env, "$" + f["kind"]: kind,
+               "$" + f["part"]: part, "$" + f["parts"]: parts, "$" + f["payload"]: chunk,
+               "$" + f["taken_at"]: taken_at}
+        if f.get(RECORD_TYPE_COLUMN):
+            doc["$" + f[RECORD_TYPE_COLUMN]] = RECORD_TYPES.get(kind, kind)
+        key_col = next((c for c in RECORD_ID_COLUMNS if f.get(c)), "")
+        if key_col:
+            doc["$" + f[key_col]] = "{}:{}:{}:{}".format(RECORD_TYPES.get(kind, kind), env, iso_day(day), part)
+        return doc
+
+    def insert(self, documents):
+        """Add rows, a few at a time. The errors (empty when every row was saved)."""
+        def post(doc):
+            return self.api.call("POST", self.records_url, {"document": doc})[1]
+        with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, self.ctx.cfg["parallel"])) as pool:
+            errors = [e for e in pool.map(post, documents) if e]
+        self.written += len(documents) - len(errors)
+        return errors
 
     def delete_rows(self, rows):
         ids = [text_of(r.get("$record_id") or r.get("record_id")) for r in rows]
@@ -1031,6 +1061,20 @@ class Store:
         if errors:
             self.ctx.warn("old snapshot rows not deleted: " + clip(errors[0], 200))
 
+    def latest(self, env, kind):
+        """The newest payload of one env and kind, or None."""
+        snaps = self.snapshots(kind, date(2000, 1, 1))
+        days = [d for (e, d) in snaps if e == env]
+        return snaps[(env, max(days))] if days else None
+
+    def replace_all(self, day, env, kind, payload, taken_at):
+        """Write today's payload of this env and kind, then delete every older one: one row set is kept."""
+        if not self.write(day, env, kind, payload, taken_at):
+            return False
+        self.delete_rows(self.query({"$and": [{"kind": {"$eq": kind}}, {"env": {"$eq": env}},
+                                              {"snapshot_date": {"$lt": iso_day(day)}}]}, cap=400))
+        return True
+
     def prune(self, before, limit):
         """Delete up to `limit` recipe / genie snapshot rows dated before `before`. Totals rows are kept."""
         if limit <= 0:
@@ -1042,54 +1086,24 @@ class Store:
         self.delete_rows(rows[:limit])
 
 
-# ------------------------------------------------------------ the old lookup tables
+# ------------------------------------------------------------ the day's usage rows
 
 
-def lookup_rows(api, table_id, max_pages=20):
-    """The rows of a lookup table as {normalised column name: value} (col1.. keys too)."""
-    rows = []
-    for page in range(1, max_pages + 1):
-        body, err, _ = api.get("/lookup_tables/{}/rows".format(urllib_parse.quote(table_id)),
-                               {"page": page, "per_page": 1000})
-        if err:
-            if page == 1:
-                raise FetchError(err)
-            break
-        got = items_of(body)
-        for row in got:
-            if not isinstance(row, dict):
-                continue
-            data = row.get("data") or row.get("entry") or row
-            rows.append({norm_key(k): v for k, v in data.items()} if isinstance(data, dict) else {})
-        if len(got) < 1000:
-            break
-    return rows
-
-
-def pick(row, *keys):
-    for key in keys:
-        for name, value in row.items():
-            if name == key or (key.endswith("*") and name.startswith(key[:-1])):
-                if value not in (None, ""):
-                    return value
-    return None
-
-
-def legacy_daily(rows):
-    """{env: {date: tasks that day}} from the old daily totals table. The recorded "Dev/Prod Daily Task Usage" of a
-    date wins (a recorded 0 included). A date without one falls back to its last lifetime total minus the last total
-    of the day before (only for back-to-back dates; a drop from deleted recipes counts as 0)."""
+def usage_daily(payloads):
+    """{env: {date: tasks that day}} from daily_task_usage payloads. The recorded dev/prod_daily_task_usage of a date
+    wins (a recorded 0 included). A date without one falls back to its lifetime total minus the day before's (only
+    for back-to-back dates; a drop from deleted recipes counts as 0)."""
     totals = {"dev": {}, "prod": {}}
     recorded = {"dev": {}, "prod": {}}
-    for row in rows:
-        day = parse_date(pick(row, "date", "col1"))
+    for p in payloads:
+        day = parse_date(p.get("date"))
         if day is None:
             continue
-        for env, keys in (("dev", ("devtotaltaskusage", "col5")), ("prod", ("prodtotaltaskusage", "col6"))):
-            value = to_int(pick(row, *keys))
+        for env in ("dev", "prod"):
+            value = to_int(p.get(env + "_lifetime_task_count"))
             if value:
                 totals[env][day] = max(value, totals[env].get(day, 0))
-            daily = to_int(pick(row, env + "dailytaskusage"))
+            daily = to_int(p.get(env + "_daily_task_usage"))
             if daily is not None and daily >= 0:
                 recorded[env][day] = max(daily, recorded[env].get(day, 0))
     out = {"dev": {}, "prod": {}}
@@ -1099,21 +1113,6 @@ def legacy_daily(rows):
             if before is not None:
                 out[env][day] = max(0, series[day] - before)
         out[env].update(recorded[env])
-    return out
-
-
-def legacy_counters(rows):
-    """{env: {recipe id: [tasks, ok, fail, running, version, name, tasks the day before]}} from the old per-recipe
-    table. ok, running and version are unknown there (None)."""
-    out = {"dev": {}, "prod": {}}
-    for row in rows:
-        rid = to_int(pick(row, "recipeid", "col1"))
-        env = text_of(pick(row, "env", "col5")).strip().lower()
-        if rid is None or env not in out:
-            continue
-        out[env][str(rid)] = [to_int(pick(row, "currenttaskusage", "col3"), 0), None,
-                              to_int(pick(row, "failedjobcount", "col6"), 0), None, None,
-                              text_of(pick(row, "recipename", "col2")), to_int(pick(row, "difference*", "col4"))]
     return out
 
 
@@ -1208,6 +1207,7 @@ class Ctx:
         self.warnings, self.api_calls, self.data_complete = [], 0, True
         self.deadline = time.time() + cfg["time_budget"]
         self.usage_error = ""
+        self.owner_stats = None
         self.app = cfg["app_host"].rstrip("/")
 
     def warn(self, text):
@@ -1247,12 +1247,11 @@ def per_day_deltas(snaps, field=0):
     return out
 
 
-def gather_history(ctx, workspaces, store, legacy_api):
+def gather_history(ctx, workspaces, store):
     """What the past says: snapshots per env and date, daily totals per env, where the baseline came from."""
     cfg = ctx.cfg
     hist = SimpleNamespace(recipes={e: {} for e in ENVS}, month={e: None for e in ENVS}, genies={e: {} for e in ENVS},
-                           daily={e: {} for e in ENVS}, source="none", legacy_recipes=None,
-                           last_totals={e: None for e in ENVS}, legacy_last_day=None)
+                           daily={e: {} for e in ENVS}, source="none", last_totals={e: None for e in ENVS})
     since = ctx.today - timedelta(days=cfg["baseline_days"] + 2)
     month_start = ctx.today.replace(day=1)
     if store is not None and store.ok:
@@ -1273,28 +1272,14 @@ def gather_history(ctx, workspaces, store, legacy_api):
                 hist.last_totals[env] = (day, payload)
         if any(hist.recipes.values()):
             hist.source = "snapshot table"
-    if cfg["use_legacy"] and legacy_api is not None:
-        if cfg["legacy_totals_table_id"]:
-            try:
-                raw = lookup_rows(legacy_api, cfg["legacy_totals_table_id"])
-                old = legacy_daily(raw)
-                days = [parse_date(pick(r, "date", "col1")) for r in raw]
-                hist.legacy_last_day = max([d for d in days if d] or [None]) if any(days) else None
-                start = ctx.today - timedelta(days=cfg["trend_days"] + 1)
-                for env in ENVS:
-                    for day, value in old[env].items():
-                        if start <= day <= ctx.today and day not in hist.daily[env]:
-                            hist.daily[env][day] = value
-            except FetchError as exc:
-                ctx.warn("old daily totals table {}: {}".format(cfg["legacy_totals_table_id"], clip(str(exc), 200)))
-        needs = [e for e in ENVS if e in workspaces and not hist.recipes[e]]
-        if needs and cfg["legacy_recipes_table_id"]:
-            try:
-                hist.legacy_recipes = legacy_counters(lookup_rows(legacy_api, cfg["legacy_recipes_table_id"], 5))
-                if any(hist.legacy_recipes[e] for e in needs):
-                    hist.source = "old lookup table" if hist.source == "none" else hist.source + " + old lookup table"
-            except FetchError as exc:
-                ctx.warn("old recipe counters table {}: {}".format(cfg["legacy_recipes_table_id"], clip(str(exc), 200)))
+        # daily_task_usage rows fill the days the env totals do not have (all of them before 2026-12-04)
+        start = ctx.today - timedelta(days=cfg["trend_days"] + 1)
+        usage = store.snapshots("daily_task_usage", start, ctx.today - timedelta(days=1))
+        days = usage_daily(usage.values())
+        for env in ENVS:
+            for day, value in days[env].items():
+                if day not in hist.daily[env]:
+                    hist.daily[env][day] = value
     return hist
 
 
@@ -1309,13 +1294,6 @@ def env_analysis(ctx, ws, hist):
     prev = (snaps[prev_day].get("r") or {}) if prev_day else {}
     prev_taken = parse_dt(snaps[prev_day].get("taken_at")) if prev_day else None
     source = "snapshot" if prev_day else ""
-    if not prev and hist.legacy_recipes and hist.legacy_recipes.get(env):
-        prev, source = hist.legacy_recipes[env], "old lookup table"
-        if hist.legacy_last_day and hist.legacy_last_day < ctx.today:
-            span = max(1, (ctx.today - hist.legacy_last_day).days)
-            if span > 2:
-                ctx.warn("{}: the old lookup table was last filled {} days ago, so 'today' covers {} days".format(
-                    env, span, span))
     span = max(1, (ctx.today - prev_day).days) if prev_day else 1
     deltas = per_day_deltas(snaps)
     fail_deltas = per_day_deltas(snaps, 2)
@@ -1636,7 +1614,7 @@ def declutter_due(ctx):
     return WEEKDAYS[ctx.today.weekday()] in {w[:3] for w in words}
 
 
-def declutter_scan(ctx, workspaces):
+def declutter_scan(ctx, workspaces, store=None):
     """Stopped development recipes with no twin in production that have been idle for declutter_days.
     A twin = the same project name, the same folder path inside it, the same recipe name (all compared ignoring case).
     Returns [{project, folder, name, id, url, last_run, running}], oldest first within a project, or None when it
@@ -1714,7 +1692,114 @@ def declutter_scan(ctx, workspaces):
                     if path and r["folder_id"] is not None else ""})
     out.sort(key=lambda x: (x["project"].lower(), x["folder"].lower(), x["last_run"] or datetime(1970, 1, 1,
                                                                                                   tzinfo=timezone.utc)))
+    if cfg["declutter_owner"]:
+        declutter_owners(ctx, dev, out, cfg["declutter_n"], store)
     return out
+
+
+
+
+def owner_domain(ctx):
+    domain = text_of(ctx.cfg["owner_email_domain"]).strip().lower().lstrip("@")
+    return "" if domain in ("none", "any", "anyone", "*", "-") else domain
+
+
+def find_owner(ctx, api, rec, budget, start=1):
+    """(owner, checked). The owner is the author of the recipe's FIRST version written by an owner_email_domain address
+    (error_notification.py's find_developer rule; Workato has no owner field): versions are read from `start` (1, or
+    where an earlier run stopped) upward until one is found or the newest is reached. The newest version's author comes
+    free with the recipe list; a missing version (404) is skipped.
+    checked = the newest version decided on: the newest one when nobody was found, or the last one read when the call
+    limit (budget) or an error stopped the walk, so the next run carries on from there instead of starting again.
+    None = nothing was read at all."""
+    domain = owner_domain(ctx)
+    newest = rec.get("version") or 1
+    first = max(1, start)
+    for version_no in range(first, newest + 1):
+        if version_no == newest and rec.get("author_email"):
+            name, email = rec.get("author") or "", rec["author_email"]
+        else:
+            with ctx.lock:
+                if budget["left"] <= 0:
+                    budget["short"] = True
+                    return None, (version_no - 1 if version_no > first else None)
+                budget["left"] -= 1
+                budget["used"] += 1
+            body, err, status = api.get("/recipes/{}".format(rec["id"]), {"exclude_code": "yes",
+                                                                         "version_no": version_no})
+            if err:
+                if status == 404:            # a gap in the version history
+                    continue
+                return None, (version_no - 1 if version_no > first else None)
+            if isinstance(body, dict) and isinstance(body.get("result"), dict):
+                body = body["result"]
+            body = body if isinstance(body, dict) else {}
+            name = text_of(body.get("version_author_name")).strip()
+            email = text_of(body.get("version_author_email")).strip().lower()
+        if email and (not domain or email.endswith("@" + domain)):
+            return {"name": name, "email": email}, version_no
+    return None, newest                      # none of them: look again only when the recipe gets new versions
+
+
+def declutter_owners(ctx, dev, rows, limit, store=None):
+    """Fills owner / owner_email on the declutter rows. Owners are remembered in the records table (record_type
+    recipe_owner, one row per env, {recipe id: [name, email, version checked]}): a known owner costs nothing, a recipe
+    with no owner yet is looked at again only from its next new version. The first `limit` rows (the shown ones) may be
+    looked up, within declutter_owner_calls; the rest only get what is remembered."""
+    by_id = {r["id"]: r for r in dev.recipes}
+    budget = {"left": ctx.cfg["declutter_owner_calls"], "short": False, "used": 0}
+    domain = owner_domain(ctx)
+    cache = {}
+    saved = store.latest("dev", "recipe_owners") if store is not None else None
+    if saved and saved.get("domain", "") == domain:       # another domain: the old answers do not hold
+        cache = {str(k): v for k, v in (saved.get("o") or {}).items() if isinstance(v, list) and len(v) == 3}
+    hits = 0
+
+    def known(row):
+        entry = cache.get(str(row["id"]))
+        rec = by_id.get(row["id"])
+        if not entry or rec is None:
+            return None
+        if entry[1] or (to_int(entry[2], 0) >= (rec.get("version") or 1)):
+            return entry                     # an owner, or no owner and no version since
+        return None
+
+    todo = []
+    for n, row in enumerate(rows):
+        entry = known(row)
+        if entry:
+            row["owner"], row["owner_email"] = entry[0], entry[1]
+            hits += 1
+        else:
+            row["owner"], row["owner_email"] = "", ""
+            if n < limit and by_id.get(row["id"]):
+                todo.append(row)
+
+    def one(row):
+        entry = cache.get(str(row["id"]))
+        start = to_int(entry[2], 0) + 1 if entry and not entry[1] else 1
+        return find_owner(ctx, dev.api, by_id[row["id"]], budget, start)
+    with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, ctx.cfg["parallel"])) as pool:
+        found = list(pool.map(one, todo))
+    changed = False
+    for row, (owner, checked) in zip(todo, found):
+        if owner:
+            row["owner"], row["owner_email"] = owner["name"], owner["email"]
+        if checked is not None:
+            cache[str(row["id"])] = [row["owner"], row["owner_email"], checked]
+            changed = True
+    alive = {str(r["id"]) for r in dev.recipes}
+    gone = [k for k in cache if k not in alive]          # deleted recipes leave the cache
+    for k in gone:
+        cache.pop(k)
+    ctx.owner_stats = {"cached": hits, "looked_up": len(todo), "calls": budget["used"]}
+    if budget["short"]:
+        ctx.warn("declutter: the owner lookup limit ({}) was reached, so some owners are blank".format(
+            ctx.cfg["declutter_owner_calls"]))
+    if store is not None and ctx.cfg["save_snapshot"] and (changed or gone or not saved):
+        taken = ctx.now.astimezone(timezone.utc).isoformat()
+        if not store.replace_all(ctx.today, "dev", "recipe_owners", {"v": 1, "domain": domain, "o": cache}, taken):
+            ctx.warn("declutter: the owners could not be remembered, so they are looked up again next time")
 
 
 def spike(today, usual, series, ratio, minimum, z):
@@ -2847,33 +2932,40 @@ def sec_assets(ctx, m, lim, env=None):
 
 def sec_declutter(ctx, m, lim, env=None):
     """The end of the report: development recipes that nothing in production matches and that have sat idle. One row
-    per project and folder, the recipes as small links with their last run. Only a suggestion: nothing is changed."""
+    per recipe: project, folder, recipe, owner, last run. The project and folder are written once for a run of rows
+    that share them. Only a suggestion: nothing is changed."""
     if env != "dev" or not ctx.cfg["declutter"] or not m.declutter:
         return ""
     color = "#64748B"
     limit = lim or ctx.cfg["declutter_n"]
     shown = m.declutter[:limit]
-    groups = {}
+    owners = ctx.cfg["declutter_owner"]
+    rows, before = [], None
     for x in shown:
-        groups.setdefault((x["project"], x["folder"]), []).append(x)
-    rows = []
-    for (project, folder), items in groups.items():
-        lines = "".join('<tr><td style="padding:1px 0;font-size:11px;line-height:14px">{}</td><td class="mut" '
-                        'style="padding:1px 0 1px 8px;white-space:nowrap;text-align:right">{}</td></tr>'.format(
-                            link(clip(x["name"], 100), x["url"]),
-                            "never ran" if x["last_run"] is None else
-                            x["last_run"].astimezone(ctx.tz).strftime("%Y-%m-%d")) for x in items)
-        small = '<table role="presentation" cellpadding="0" cellspacing="0" width="100%">{}</table>'.format(lines)
-        where = link(project, items[0]["project_url"]) + (
-            '<div class="mut">{}</div>'.format(link(folder, items[0]["folder_url"])) if folder else "")
-        rows.append([td(where, "", "vertical-align:top"), td(fmt_int(len(items)), "n", "vertical-align:top"),
-                     td(small, "", "vertical-align:top")])
+        same_project = before is not None and before["project"] == x["project"]
+        same_place = same_project and before["folder"] == x["folder"]
+        project = "" if same_project else link(x["project"], x["project_url"])
+        folder = "" if same_place else (link(x["folder"], x["folder_url"]) if x["folder"] else
+                                        '<span class="mut">top level</span>')
+        row = [td(project, "", "vertical-align:top"), td(folder, "", "vertical-align:top"),
+               td(link(clip(x["name"], 100), x["url"]))]
+        if owners:
+            who = x.get("owner") or x.get("owner_email") or ""
+            row.append(td(esc(who) if who else '<span class="mut">unknown</span>'))
+        row.append(td("never ran" if x["last_run"] is None else x["last_run"].astimezone(ctx.tz).strftime("%Y-%m-%d"),
+                      "mut", "white-space:nowrap;text-align:right"))
+        rows.append(row)
+        before = x
     more = len(m.declutter) - len(shown)
     right = "{} stopped, no production twin, idle {}+ days{}".format(
         plural(len(m.declutter), "recipe"), ctx.cfg["declutter_days"],
         " · {} more not shown".format(more) if more > 0 else "")
+    if owners:
+        heads, widths = ["Project", "Folder", "Recipe", "Owner", "Last run"], ["18", "16", "34", "18", "14"]
+    else:
+        heads, widths = ["Project", "Folder", "Recipe", "Last run"], ["20", "18", "48", "14"]
     return section("Declutter · stopped development recipes to consider deleting",
-                   grid(["Project / folder", "Count", "Recipes"], rows, ["26", "8", ""], color), right, color, env)
+                   grid(heads, rows, widths, color), right, color, env)
 
 
 BUILDERS = {"hero": sec_hero, "kpis": sec_kpis, "anomalies": sec_anomalies, "credits": sec_credits,
@@ -3077,9 +3169,13 @@ def outputs(result, ctx, m):
     counted = [g["conv_now"] for g in m.genies if g["conv_now"] is not None]
     result["genie_conversations_24h"] = sum(counted) if counted else None
     result["declutter_count"] = len(m.declutter)
+    if ctx.owner_stats:
+        result["declutter_owners_cached"] = ctx.owner_stats["cached"]
+        result["declutter_owner_calls_made"] = ctx.owner_stats["calls"]
     result["declutter"] = [{"project": x["project"], "folder": x["folder"], "name": x["name"], "id": str(x["id"]),
                             "url": x["url"], "last_run": stamp(x["last_run"], ctx.tz) if x["last_run"] else "never",
-                            "running": bool(x["running"])} for x in m.declutter[:200]]
+                            "running": bool(x["running"]), "owner": x.get("owner", ""),
+                            "owner_email": x.get("owner_email", "")} for x in m.declutter[:200]]
     result["report_date"] = iso_day(ctx.today)
     result["history_days"] = max([len(a.daily) for a in m.analyses.values()] + [0])
     result["baseline_source"] = ", ".join(sorted({a.source for a in m.analyses.values() if a.source})) or "none"
@@ -3111,18 +3207,13 @@ def save_snapshots(ctx, store, m):
     return ok
 
 
-def write_daily_totals(ctx, api, table_id, result, last_day):
-    """Add today's row to the old daily totals lookup table (what recipe step 4 did), from the outputs. Not twice
-    for the same date: a re-run on the same day leaves the row the first run wrote. True when written."""
-    if last_day is not None and last_day >= ctx.today:
-        ctx.warn("lookup table {} already has a row for {}: not added again".format(table_id, iso_day(ctx.today)))
-        return False
-    data = {col: str(result[key]) for col, key in TOTALS_COLUMNS if result.get(key) not in (None, "")}
-    _body, err, _status = api.post("/lookup_tables/{}/rows".format(urllib_parse.quote(table_id)), {"data": data})
-    if err:
-        ctx.warn("daily totals row not added to lookup table {}: {}".format(table_id, clip(err, 200)))
-        return False
-    return True
+def save_daily_usage(ctx, store, result):
+    """The day's account-wide task usage as one record_type daily_task_usage row (env "all") in the records table
+    (the row lookup table 3970630 used to get). A re-run on the same day replaces it. True when saved."""
+    payload = {"v": 1, "date": result.get("report_date")}
+    payload.update({key: result.get(key) for key in USAGE_KEYS})
+    taken = ctx.now.astimezone(timezone.utc).isoformat()
+    return store.write(ctx.today, "all", "daily_task_usage", payload, taken)
 
 
 def error_html(title, message):
@@ -3169,12 +3260,10 @@ def main(input):
         store = Store(ctx, store_api, table_id) if (store_api and table_id) else None
         if table_id and store is None:
             ctx.warn("no {} token for the snapshot table, so no history is kept".format(cfg["store_env"]))
-        legacy_api = Api(ctx, cfg["legacy_env"], tokens[cfg["legacy_env"]]) if tokens[cfg["legacy_env"]] else None
         light = {e: SimpleNamespace(api=Api(ctx, e, tokens[e])) for e in ENVS if tokens[e]}
         with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
             ws_f = {e: pool.submit(fetch_env, ctx, e, tokens[e]) for e in envs}
-            hist_f = pool.submit(lambda: gather_history(ctx, light, store if store and store.open() else None,
-                                                        legacy_api))
+            hist_f = pool.submit(lambda: gather_history(ctx, light, store if store and store.open() else None))
             usage_f = pool.submit(fetch_usage, ctx, light) if cfg["usage_api"] else None
             workspaces = {e: f.result() for e, f in ws_f.items()}
             hist = hist_f.result()
@@ -3214,7 +3303,7 @@ def main(input):
         declutter = []
         if cfg["declutter"] and "declutter" in sections and declutter_due(ctx):
             try:
-                declutter = declutter_scan(ctx, workspaces) or []
+                declutter = declutter_scan(ctx, workspaces, store if store is not None and store.ok else None) or []
             except Exception as exc:  # noqa: BLE001 - a side list must not lose the report
                 ctx.warn("declutter could not be built: {}: {}".format(type(exc).__name__, clip(str(exc), 120)))
         life = {e: lifecycle(ctx, a) for e, a in analyses.items()}
@@ -3235,14 +3324,10 @@ def main(input):
                        "subject": build_subject(ctx, m), "preheader": m.preheader, "text_body": build_text(ctx, m),
                        "slack_text": build_slack(ctx, m), "ok": True})
         outputs(result, ctx, m)
-        totals_table = cfg["totals_lookup_table_id"].strip()
-        if cfg["save_snapshot"] and totals_table.lower() not in ("", "none", "off", "no"):
-            if legacy_api is None:
-                ctx.warn("no {} token, so no row was added to lookup table {}".format(cfg["legacy_env"], totals_table))
-            else:
-                ctx.deadline = max(ctx.deadline, time.time() + 5)
-                last = hist.legacy_last_day if totals_table == cfg["legacy_totals_table_id"] else None
-                result["daily_totals_written"] = write_daily_totals(ctx, legacy_api, totals_table, result, last)
+        if store is not None and store.ok and cfg["save_snapshot"] and cfg["daily_usage_record"]:
+            ctx.deadline = max(ctx.deadline, time.time() + 5)
+            result["daily_usage_saved"] = save_daily_usage(ctx, store, result)
+            result["snapshot_rows_written"] = store.written
         result["send_email"] = not (cfg["skip_if_clear"] and not m.anomalies)
     except Exception as exc:  # noqa: BLE001 - the recipe gets an answer it can branch on
         result["ok"] = False
@@ -3269,7 +3354,8 @@ INT_OUTPUTS = {"anomaly_count", "critical_count", "warning_count", "prod_tasks_t
                "credits_used", "credits_purchased", "credits_projected", "credits_yesterday", "genie_calls_today",
                "dev_lifetime_task_count", "prod_lifetime_task_count", "dev_recipe_count", "prod_recipe_count",
                "dev_daily_task_usage", "prod_daily_task_usage", "snapshot_rows_written", "history_days", "api_calls",
-               "html_bytes", "elapsed_ms", "declutter_count", "genie_conversations_24h"}
+               "html_bytes", "elapsed_ms", "declutter_count",
+               "declutter_owners_cached", "declutter_owner_calls_made", "genie_conversations_24h"}
 
 
 def input_schema():
@@ -3324,7 +3410,8 @@ def output_schema():
                             ("skills", "integer"), ("calls_today", "integer"), ("tasks_today", "integer"),
                             ("credits_yesterday", "number"), ("conversations_24h", "integer")],
                  "declutter": [("project", "string"), ("folder", "string"), ("name", "string"), ("id", "string"),
-                               ("url", "string"), ("last_run", "string"), ("running", "boolean")]}.get(name)
+                               ("url", "string"), ("last_run", "string"), ("running", "boolean"),
+                               ("owner", "string"), ("owner_email", "string")]}.get(name)
         if props:
             return {"name": name, "label": label(name), "type": "array", "of": "object", "optional": True,
                     "properties": [{"name": n, "label": label(n), "type": t, "optional": True} for n, t in props]}

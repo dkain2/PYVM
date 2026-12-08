@@ -120,6 +120,14 @@
     "optional": true
   },
   {
+    "name": "channels_posted",
+    "type": "string",
+    "control_type": "text",
+    "optional": true,
+    "label": "Channels posted",
+    "hint": "The channel IDs the alert was posted to, comma separated."
+  },
+  {
     "control_type": "text",
     "label": "Action",
     "name": "action",
@@ -263,6 +271,14 @@
     "optional": true,
     "render_input": "boolean_conversion",
     "parse_output": "boolean_conversion"
+  },
+  {
+    "name": "jira_ai",
+    "type": "string",
+    "control_type": "text",
+    "optional": true,
+    "label": "Jira AI",
+    "hint": "How the Jira ticket's words were written: written by AI, already written by AI, failed, no azure_api_key, off."
   },
   {
     "control_type": "text",

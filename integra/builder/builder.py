@@ -1274,8 +1274,10 @@ def integra_progress(state, stopped=False):
     """One line per Integra job, ticked off as the loop goes."""
     job, plan = state.get("job"), wanted(state)
     marker = ":x:" if stopped else LOADING_EMOJI
-    lines = [(":white_check_mark: Read the project: {} skill{} to build".format(
-                 len(plan), "" if len(plan) == 1 else "s") if plan and job != JOB_PLAN
+    lines = [(":white_check_mark: Read the project: {} skill{} to build{}".format(
+                 len(plan), "" if len(plan) == 1 else "s",
+                 " (planned by the console from the recipes: Integra gave no usable plan)"
+                 if state.get("plan_by") == "console" else "") if plan and job != JOB_PLAN
               else ":white_check_mark: No skills to build" if job != JOB_PLAN
               else "{} Reading the project and planning skills".format(marker))]
     for index, skill in enumerate(state.get("plan") or []):
@@ -1286,8 +1288,12 @@ def integra_progress(state, stopped=False):
             lines.append(":white_check_mark: " + name)
         elif skill.get("state") == "failed":
             lines.append(":x: {} (not built: {})".format(name, _text(skill.get("reason") or "", 80)))
+        elif job == JOB_SKILL and index == state.get("next", 0) and state.get("fixing"):
+            lines.append("{} Building {}: Integra is correcting its plan (round {})".format(
+                marker, name, state["fixing"].get("round", 1)))
         elif job == JOB_SKILL and index == state.get("next", 0):
-            lines.append("{} Building {}".format(marker, name))
+            lines.append("{} Building {}{}".format(marker, name, " (corrected plan, round {})".format(skill["fixed"])
+                                                   if skill.get("fixed") else ""))
         else:
             lines.append(":white_small_square: " + name)
     if plan or job in (JOB_GENIE, JOB_DONE):
@@ -1317,15 +1323,32 @@ def fail_detail_mode(value):
 # plain next step; old keeps the ten retries for everything, as before.
 RETRY_MODES = ("old", "smart")
 RETRY_DEFAULT = "old"
+# How Integra says its tools are missing varies with every run ("toolset", "session does not expose",
+# "genie management tools are unavailable"...): TOOLS_ABSENT covers the wordings of 69 real messages
+# (testdata/integra_errors_2026-12-08.json, each marked), and none of the real build errors there.
+_ABSENT = (r"(not available|unavailable|not exposed|(did|does|do)n[o']?t expose|(did|does|do) not expose|"
+           r"(did|does|do) not (include|provide|have)|(did|does|do)n'?t (include|provide|have)|\blacks?\b|"
+           r"(is|are) missing|missing required|only exposed)")
+_TOOL_KIND = r"(tools?|toolset|tool set|operations|actions|methods|calls|capabilities|edit flow)"
+_TOOL_OWNER = (r"(genie_\w+|recipe_builder_\w+|builder|genie|editing|edit|mutation|write|management|recipe-builder|"
+               r"creation|initialization)")
+TOOLS_ABSENT = (r"\b" + _TOOL_OWNER + r"\b[^.]{0,80}?\b" + _TOOL_KIND + r"\b[^.]{0,140}?" + _ABSENT +
+                r"|" + _ABSENT + r"[^.]{0,100}?\b(recipe[ -]builder|builder|editing|genie management|genie create|"
+                r"genie_\w+|recipe_builder_\w+)" +
+                r"|\bno genie management tool" +
+                r"|\b(session|toolset|runtime|environment)\b[^.]{0,30}" + _ABSENT + r"[^.]{0,100}?\b(builder|genie)")
 # (kind, retries allowed, what the error looks like, what to do next)
 FAILURE_KINDS = (
     ("tools_missing", 0,
      re.compile(r"not available in this runtime|"
                 r"tools?\b[^.]{0,60}in this runtime[^.]{0,40}(do|does) not include|"
                 r"(builder|editing|edit)\b[^.]{0,40}\btools?\b[^.]{0,60}(not available|unavailable|do not include|"
-                r"does not include|missing)", re.I),
+                r"does not include|missing)|" + TOOLS_ABSENT, re.I),
      "Integra's runtime has no recipe-editing tools, so asking again cannot help. Check the "
      "Integra genie's model and tool settings in Workato, then click Try again."),
+    ("genie_gone", 0,
+     re.compile(r"genie not found|no longer exists in Workato", re.I),
+     "The genie was deleted in Workato. Delete it from the console (Manage > Delete genie) or set it up again."),
     ("name_taken", 1,
      re.compile(r"name has already been taken|already (been taken|exists)", re.I),
      "A genie with this name already exists in Workato. Delete it or choose another name, then "
@@ -1384,13 +1407,23 @@ def integra_progress_blocks(state):
                            "text": {"type": "mrkdwn", "text": "\n".join(lines)}})
             del lines[:]
 
-    failed = {}
+    failed, tested = {}, {}
     plan = state.get("plan") or []
     for index, skill in enumerate(plan):
         if skill.get("state") == "failed":
             failed[_text(skill.get("name") or "skill {}".format(index + 1), 60)] = skill.get("reason")
+        elif skill.get("state") == "built" and isinstance(skill.get("tested"), dict) and skill["tested"].get("text"):
+            tested[_text(skill.get("name") or "skill {}".format(index + 1), 60)] = skill["tested"]
     for line in integra_progress(state).split("\n"):
         name = next((n for n in failed if line.startswith(":x: {} (not built:".format(n))), None)
+        done = next((n for n in tested if line == ":white_check_mark: " + n), None)
+        if done is not None:                         # what the test run of a built skill showed, on a grey line
+            lines.append(line)
+            flush()
+            blocks.append({"type": "context", "elements": [{"type": "mrkdwn", "text": "{} {}".format(
+                ":test_tube:" if tested[done].get("ok") else ":warning:",
+                _text(tested[done]["text"], FAIL_DETAIL_CHARS + 120))}]})
+            continue
         if name is None:
             lines.append(line)
             continue
@@ -1407,10 +1440,13 @@ def integra_progress_blocks(state):
 # The skills Integra builds each need a connection to the app they read (Salesforce, NetSuite...).
 # Left alone Integra picks one itself. With the `connections` input = auto | off (blank = auto) the
 # console reads which connections the project's own recipes use, and tells Integra to use the same ones:
-# the most-used connection of each app, one per app for every skill. Only when the recipes use SEVERAL
-# connections for one app (a sandbox and production, say) is the person asked, once, before any skill is
-# built. off = nothing is read or sent, as before.
-CONNECTIONS_MODES = ("auto", "off")
+# the most-used CONNECTED connection of each app, one per app for every skill (a disconnected one is never
+# used). auto asks the person only when two connected ones are used by equally many recipes; ask = the
+# older behaviour: ask, once, before any skill is built, whenever the recipes use SEVERAL connections for
+# one app (a sandbox and production, say). off = nothing is read or sent, as before.
+# The recipes are those in the project folders; when those folders hold none directly (recipes kept in
+# subfolders), the setup's own recipe list (row "recipes", which covers subfolders) is read instead.
+CONNECTIONS_MODES = ("auto", "quiet", "ask", "off")
 CONNECTIONS_DEFAULT = "auto"
 CONNECTIONS_ASK_MAX = 100          # options in one Slack select
 CONFIG_RECIPES_MAX = 15            # recipes read one by one when the recipe list carries no connections
@@ -1418,7 +1454,7 @@ NOT_APP_PROVIDERS = ("logger", "clock", "scheduler", "callable", "utilities", "e
 
 
 def connections_mode(value):
-    """"auto" or "off": the `connections` input, blank = CONNECTIONS_DEFAULT."""
+    """"auto", "quiet", "ask" or "off": the `connections` input, blank = CONNECTIONS_DEFAULT."""
     value = str(value or "").strip().lower()
     return value if value in CONNECTIONS_MODES else CONNECTIONS_DEFAULT
 
@@ -1428,9 +1464,10 @@ def provider_label(provider):
 
 
 def connections_line(state):
-    """The connections chosen, as a context line for the building card ([] when none)."""
+    """The connections chosen, as a context line for the building card ([] when none). Only with
+    connections = ask (the earlier card): auto shows nothing, the person was told when they picked."""
     chosen = (state or {}).get("connections") or {}
-    if not chosen:
+    if not chosen or (state or {}).get("conn_mode") in ("auto", "quiet"):
         return []
     text = "  ·  ".join("{} → {}".format(provider_label(p), _text(c.get("name") or c.get("id") or "?", 40))
                         for p, c in sorted(chosen.items()))
@@ -1481,10 +1518,12 @@ def _config_connections(recipe):
     return found
 
 
-def recipe_connections(token, folder_ids, warnings):
+def recipe_connections(token, folder_ids, warnings, recipe_ids=None):
     """{provider: {(id, name): number of recipes using it}} for the recipes in these folders. The
     recipe list is read first; if it carries no connections the recipes are read one by one (at
-    most CONFIG_RECIPES_MAX). Never raises: a failure is a warning."""
+    most CONFIG_RECIPES_MAX). When the folders hold no recipe directly (a project that keeps its
+    recipes in subfolders), the recipes in recipe_ids are read one by one instead (same limit).
+    Never raises: a failure is a warning."""
     headers = _workato_headers(token)
     recipes, any_config = [], False
     for folder in folder_ids:
@@ -1497,6 +1536,8 @@ def recipe_connections(token, folder_ids, warnings):
             recipes.extend(batch)
             if len(batch) < 100:
                 break
+    if not recipes and recipe_ids:
+        recipes = [{"id": rid} for rid in recipe_ids]
     any_config = any(r.get("config") for r in recipes)
     if recipes and not any_config:
         recipes = [dict(r, **(recipe_version(token, r.get("id"))[0] or {}))
@@ -1523,7 +1564,14 @@ def list_connections(token, warnings):
         seen.update(c.get("id") for c in fresh)
         for conn in fresh:
             provider = str(conn.get("provider") or conn.get("application") or "").strip().lower()
-            status = str(conn.get("authorization_status") or "success").strip().lower()
+            # No field at all = Workato did not say: taken as fine. The field present but empty (null)
+            # = a disconnected connection (Workato lists those with authorization_status null): not ok.
+            raw = conn.get("authorization_status", "success")
+            status = "disconnected" if raw is None else str(raw).strip().lower()
+            if conn.get("connection_lost_at"):
+                # 2026-12-08 live: a connection whose login dropped stays "success" here, with connection_lost_at set
+                # (the recipe builder calls it "lost"); it cannot be used
+                status = "lost"
             if provider and conn.get("id") is not None:
                 by_provider.setdefault(provider, []).append(
                     {"id": str(conn["id"]), "name": str(conn.get("name") or ""),
@@ -1533,10 +1581,57 @@ def list_connections(token, warnings):
     return by_provider
 
 
-def choose_connections(used, listed):
+NO_CONNECTION_APPS = ("workato_db_table",)     # skills on these need no connection
+
+
+def plan_app(spec):
+    """The app (connector key) a planned skill reads, lower case; "" when the plan does not say."""
+    return str((spec or {}).get("connector") or (spec or {}).get("connection_provider") or "").strip().lower()
+
+
+def plan_apps(entries):
+    """{app} the planned skills read that need a connection; None (= every app, as before) when one of them does
+    not say which app it reads (a plan from before the app was kept)."""
+    apps = set()
+    for entry in entries or []:
+        app = str(entry.get("app") or "").strip().lower()
+        if not app:
+            return None
+        if app not in NO_CONNECTION_APPS:
+            apps.add(app)
+    return apps
+
+
+def choose_for_apps(apps, used, listed):
+    """connections = auto (2026-12-08, the user's rule): for each app the chosen skills read, only WORKING connections
+    (not failed, not lost). One = used without asking; several = the person picks from a dropdown of them all, the
+    one most of the project's recipes use first and ticked; none = nothing sent for that app (a warning says so).
+    Returns (chosen, ask, none)."""
+    chosen, ask, none = {}, [], []
+    for app in sorted(apps):
+        working = [c for c in listed.get(app, []) if c.get("ok")]
+        if not working:
+            none.append(app)
+            continue
+        counts = {}
+        for (cid, name), n in (used.get(app) or {}).items():
+            match = next((c for c in working if c["id"] == cid or (name and c["name"].strip().lower() == name.strip().lower())), None)
+            if match:
+                counts[match["id"]] = counts.get(match["id"], 0) + n
+        ranked = sorted(working, key=lambda c: (-counts.get(c["id"], 0), c["name"].lower()))
+        if len(ranked) == 1:
+            chosen[app] = {"id": ranked[0]["id"], "name": ranked[0]["name"]}
+        else:
+            ask.append({"provider": app, "options": [{"id": c["id"], "name": c["name"]} for c in ranked],
+                        "default": ranked[0]["id"]})
+    return chosen, ask, none
+
+
+def choose_connections(used, listed, ask_when="several"):
     """(chosen, ask). chosen = {provider: {id, name}}: the most-used healthy connection of each app.
-    ask = [{provider, options, default}] for the apps whose recipes use more than one healthy
-    connection: the person decides those."""
+    ask = [{provider, options, default}] for the apps the person decides: with ask_when "several"
+    (connections = ask) every app whose recipes use more than one healthy connection; with "tie"
+    (connections = auto) only an app whose two most-used healthy connections are used equally often."""
     chosen, ask = {}, []
     for provider, counts in sorted(used.items()):
         known = listed.get(provider, [])
@@ -1555,7 +1650,8 @@ def choose_connections(used, listed):
         ranked = sorted(candidates.values(), key=lambda c: -c["n"])
         top = ranked[0]
         chosen[provider] = {k: v for k, v in (("id", top["id"]), ("name", top["name"])) if v}
-        if len(ranked) > 1 and all(c["id"] for c in ranked):
+        undecided = len(ranked) > 1 and (ask_when != "tie" or ranked[0]["n"] == ranked[1]["n"])
+        if undecided and all(c["id"] for c in ranked):
             options = [{"id": c["id"], "name": c["name"]} for c in ranked]
             options += [{"id": c["id"], "name": c["name"]} for c in known
                         if c["ok"] and c["id"] not in {o["id"] for o in options}]
@@ -1895,12 +1991,19 @@ def done_blocks(text):
     return [{"type": "section", "text": {"type": "mrkdwn", "text": text}}]
 
 
+def is_loading_line(block):
+    """A "please wait" line that loading_blocks added."""
+    elements = block.get("elements") or [] if isinstance(block, dict) and block.get("type") == "context" else []
+    return bool(elements) and str((elements[0] or {}).get("text") or "").startswith(LOADING_EMOJI)
+
+
 def loading_blocks(blocks, text):
     """The clicked message with every input and button taken out and a loading
-    line in their place: it shows the click landed and cannot be clicked twice."""
+    line in their place: it shows the click landed and cannot be clicked twice. A loading line already there (the
+    same click delivered again) is replaced, never added to (2026-12-08 live: three 'Skipping the knowledge base...')."""
     kept = [b for b in blocks
             if b.get("type") in ("section", "context", "header", "divider")
-            and "accessory" not in b]
+            and "accessory" not in b and not is_loading_line(b)]
     return kept + [{"type": "context", "elements": [
         {"type": "mrkdwn", "text": "{} {}".format(LOADING_EMOJI, text)}]}]
 
@@ -2736,6 +2839,23 @@ def digest_recipe(recipe, names=None, facts=None):
             if keyword == "action" and provider not in DIGEST_NOT_APPS:       # the fields the step sets (what it writes)
                 keys = {x.split("=", 1)[0] for x in settings if "=" in x and not x.endswith("=(hidden)")}
                 facts["set"].setdefault((provider, obj), set()).update(k for k in keys if k not in DIGEST_NOT_FIELDS)
+            if provider not in DIGEST_NOT_APPS and obj and "_dp(" not in obj and recipe.get("id"):
+                facts.setdefault("touch", {}).setdefault((provider, obj.strip().lower()), set()).add(recipe["id"])
+                filters = facts.setdefault("filters", {}).setdefault((provider, obj.strip().lower()), set())
+                for skey, sval in data.items():          # search_fields: {fldX: <pill>} = the project searches on fldX
+                    if isinstance(sval, dict):
+                        filters.update("{}.{}".format(skey, ck) for ck, cv in sval.items() if "_dp(" in str(cv))
+                plain = facts.setdefault("settings", {}).setdefault((provider, obj.strip().lower()), {})
+                for skey, sval in data.items():         # the step's own fixed choices (a base, a workspace...)
+                    if isinstance(sval, (str, int)) and str(sval).strip() and "_dp(" not in str(sval) \
+                            and len(str(sval)) <= 100 and "\n" not in str(sval) and not looks_secret(str(skey)):
+                        plain.setdefault(str(skey), set()).add(str(sval).strip())
+                facts.setdefault("names", {}).setdefault((provider, obj.strip().lower()), obj.strip())
+            if keyword == "action" and provider not in DIGEST_NOT_APPS and obj and "_dp(" not in obj:
+                words = action.replace("_", " ")                 # the read actions, for project_read_actions
+                if READ_ONLY_WORDS.search(words) and not NOT_READ_ONLY.search(words):
+                    counts = facts.setdefault("reads", {}).setdefault((provider, obj.strip().lower()), {})
+                    counts[action] = counts.get(action, 0) + 1
             if provider == "workato_recipe_function" and str(data.get("flow_id") or "") in (names or {}):
                 settings.insert(0, "calls=" + str(names[str(data["flow_id"])]))
             lines.append("{}{} {}.{} {}".format("  " * depth, keyword, provider, action, "; ".join(settings)).rstrip())
@@ -2778,9 +2898,11 @@ def digest_fields(facts, total=DIGEST_FIELDS_TOTAL):
     return "\n".join(line(label, fields, room) for label, fields in groups)
 
 
-def recipe_digest(token, recipes, warnings, seconds=DIGEST_SECONDS, clock=None):
+def recipe_digest(token, recipes, warnings, seconds=DIGEST_SECONDS, clock=None, reads=None, touch=None, fields_used=None,
+                  object_names=None, settings=None):
     """The digest of these recipes ([{id, name}]) for the plan job, or "" when none could be read (a warning says
-    why; the plan then goes as before). Recipes are read in parallel, each by its own API call."""
+    why; the plan then goes as before). Recipes are read in parallel, each by its own API call. `reads`, when
+    given (a dict), is filled with {(app, object): {read action: number of steps}} from the same recipes."""
     clock = clock or time.time
     started = clock()
     headers = _workato_headers(token)
@@ -2813,6 +2935,30 @@ def recipe_digest(token, recipes, warnings, seconds=DIGEST_SECONDS, clock=None):
             used += len(text) + 1
         elif text:
             left.append(str(item.get("name")))
+    if fields_used is not None:              # {(app, object): {fields the recipes select or set on it}}
+        for part in ("selected", "set"):
+            for (app, obj), names in (facts.get(part) or {}).items():
+                if obj:
+                    fields_used.setdefault((app, obj.strip().lower()), set()).update(
+                        n for n in names if re.match(r"^[A-Za-z][A-Za-z0-9_]*$", str(n)))
+    if settings is not None:                 # plus "__filters__": nested fields the steps fill from a datapill
+        for key, nested in (facts.get("filters") or {}).items():
+            settings.setdefault(key, {}).setdefault("__filters__", set()).update(nested)
+    if settings is not None:                 # {(app, object): {setting: {values the recipes give it}}}
+        for key, plain in (facts.get("settings") or {}).items():
+            mine = settings.setdefault(key, {})
+            for skey, values in plain.items():
+                mine.setdefault(skey, set()).update(values)
+    if object_names is not None:             # {(app, object lower case): the object as the recipes write it}
+        object_names.update(facts.get("names") or {})
+    if touch is not None:                    # {(app, object): {recipe ids whose steps work on it}}
+        for key, ids in (facts.get("touch") or {}).items():
+            touch.setdefault(key, set()).update(ids)
+    if reads is not None:
+        for key, counts in (facts.get("reads") or {}).items():
+            merged = reads.setdefault(key, {})
+            for action, n in counts.items():
+                merged[action] = merged.get(action, 0) + n
     if failed:
         warnings.append("recipe digest: could not read {} recipe(s): {}".format(
             len(failed), "; ".join("{} ({})".format(*f) for f in failed[:3])))
@@ -2840,8 +2986,362 @@ def plan_digest_for(ctx, row, state):
         return ""
 
 
+# A plan entry often names no `action` (Integra is asked to copy one from a recipe, and often does not). For many
+# connectors several read actions then score the same (Salesforce: search_sobjects, search_sobjects_soql...) and
+# choose_operation would give up. The project's own recipes already show which read action each app and object is
+# looked up with: that settles a tie. Read once per setup (the same reads as the digest), kept in the state as
+# {"app|object": action}. Nothing is typed per connector.
+PROJECT_READS_SECONDS = 10      # the read happens inside a skill's Python call (cut at 90 s)
+PROJECT_READS_MAX = 60
+
+
+def project_read_actions(ctx, row, state):
+    """{"app|object": the read action the project's recipes use most for it}, read once and kept in
+    state["project_reads"] (possibly {}). Never raises: a failure is a warning and {}."""
+    if isinstance(state.get("project_reads"), dict):
+        return state["project_reads"]
+    found, best, touch, used, names, plain = {}, {}, {}, {}, {}, {}
+    try:
+        recipe_digest(ctx.workato_token, _load_list(row.get("recipes")), ctx.warnings,
+                      seconds=PROJECT_READS_SECONDS, reads=found, touch=touch, fields_used=used, object_names=names,
+                      settings=plain)
+    except Exception as exc:                                                  # noqa: BLE001
+        ctx.warnings.append("project read actions: " + _text(repr(exc), 120))
+    for (app, obj), counts in sorted(found.items()):
+        if len(best) >= PROJECT_READS_MAX:
+            break
+        best["{}|{}".format(app, obj)] = sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))[0][0]
+    state["project_reads"] = best
+    state["project_touch"] = {"{}|{}".format(app, obj): sorted(ids)[:10]
+                              for (app, obj), ids in sorted(touch.items())[:PROJECT_READS_MAX]}
+    state["project_fields"] = {"{}|{}".format(app, obj): sorted(fields)[:PROJECT_FIELDS_MAX]
+                               for (app, obj), fields in sorted(used.items())[:PROJECT_READS_MAX] if fields}
+    state["project_objects"] = {"{}|{}".format(app, obj): name for (app, obj), name in sorted(names.items())[:PROJECT_READS_MAX]}
+    # a setting every recipe gives the same value on this record (Airtable's base_id): Python may use it when the
+    # lookup requires it and the plan does not give it
+    state["project_filters"] = {"{}|{}".format(app, obj): sorted(vals.get("__filters__") or [])[:10]
+                                for (app, obj), vals in sorted(plain.items())[:PROJECT_READS_MAX] if vals.get("__filters__")}
+    state["project_settings"] = {"{}|{}".format(app, obj): {k: next(iter(v)) for k, v in sorted(vals.items())
+                                                            if len(v) == 1 and k != "__filters__"}
+                                 for (app, obj), vals in sorted(plain.items())[:PROJECT_READS_MAX]}
+    state["project_settings"] = {k: dict(list(v.items())[:30]) for k, v in state["project_settings"].items() if v}
+    return best
+
+
+# There is always a fallback for the plan: when Integra's plan answer is bad twice (blank, an error, unreadable, or no
+# skill for a new genie), the console plans from what the project's recipes do (the same reads as the digest): one
+# lookup skill per record the recipes work with, most-used first, keyed by the record's ID and, when the recipes use
+# one, its number / name / email; the fields the recipes use as returns. Skills the genie already has are left out.
+# The build, the test runs and the AI repair then go on as for Integra's plan. Data tables are left to Integra.
+PLAN_FALLBACK_AFTER = 2          # bad plan answers before the console plans itself
+HUMAN_KEYS = ("name", "number", "email", "tranid", "entityid", "documentnumber", "externalid", "key", "code", "title")
+
+
+def _snake(field):
+    return "_".join(re.findall(r"[a-z0-9]+", re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", str(field)).lower()))
+
+
+def python_plan(ctx, row, state):
+    """(plan entries, project notes) made from the project's recipes, for when Integra gives no usable plan."""
+    project_read_actions(ctx, row, state)
+    touch = state.get("project_touch") or {}
+    objects = state.get("project_objects") or {}
+    fields_by = state.get("project_fields") or {}
+    have = {norm(n) for n in (state.get("existing") or [])}
+    entries, notes = [], []
+    for key, ids in sorted(touch.items(), key=lambda kv: (-len(kv[1]), kv[0])):
+        app, low = key.split("|", 1)
+        if app in NOT_APP_PROVIDERS or app.startswith("workato") or app in NO_CONNECTION_APPS:
+            continue
+        obj = objects.get(key) or low
+        word = record_word(obj) or "record"
+        label = provider_label(app)
+        fields = list(fields_by.get(key) or [])
+        notes.append("- {} {} ({}): used by {} recipe{}{}".format(
+            label, obj, word.replace("_", " "), len(ids), "" if len(ids) == 1 else "s",
+            "; fields: " + ", ".join(fields[:25]) if fields else ""))
+        name = "Get {} from {}".format(word.replace("_", " "), label)
+        if norm(name) in have or len(entries) >= MAX_SKILLS:
+            continue
+        inputs = [{"name": word + "_id", "description": "The {}'s record ID".format(word.replace("_", " "))}]
+        human = next((f for f in fields if norm(f) in HUMAN_KEYS or norm(f) in (norm(word) + "number", norm(word) + "name")), None)
+        if human:
+            snake = _snake(human)
+            snake = word + "_" + snake if snake in ("name", "number", "key", "code", "title") else snake
+            if re.match(r"^[a-z][a-z0-9_]*$", snake) and snake != word + "_id":
+                inputs.insert(0, {"name": snake, "field": human,
+                                  "description": "The {}'s {}".format(word.replace("_", " "), human)})
+        entries.append({"name": name, "system": label, "connector": app, "object": obj,
+                        "description": "Looks up a {} in {} by its {}.".format(
+                            word.replace("_", " "), label, " or ".join([human] if human else []) + (" or ID" if human else "ID")),
+                        "inputs": inputs, "returns": [{"name": f} for f in fields[:PROJECT_FIELDS_MAX]],
+                        "notes": "planned by the console from the project's recipes"})
+    return entries, "\n".join(notes[:20])
+
+
+def with_project_fields(ctx, row, state, spec):
+    """spec with every field the project's recipes select or set on its app and object added to its returns
+    (skill_returns = fields), the plan's own first. spec unchanged when the recipes show none."""
+    project_read_actions(ctx, row, state)
+    app = str(spec.get("connector") or spec.get("connection_provider") or "").strip().lower()
+    obj = str(spec.get("object") or "").strip().lower()
+    extra = (state.get("project_fields") or {}).get("{}|{}".format(app, obj)) or []
+    have = [r for r in spec.get("returns") or [] if isinstance(r, dict) and r.get("name")]
+    names = {str(r["name"]) for r in have}
+    more = [{"name": n} for n in extra if n not in names]
+    return dict(spec, returns=(have + more)[:PROJECT_FIELDS_MAX]) if more else spec
+
+
+def with_project_action(ctx, row, state, spec):
+    """spec with `project_action` (the read action the project's recipes use for its app and object) when the
+    plan names no action of its own; spec unchanged otherwise."""
+    app = str(spec.get("connector") or spec.get("connection_provider") or "").strip().lower()
+    if str(spec.get("action") or (spec.get("lookup") or {}).get("action") or "").strip():
+        obj_named = str(spec.get("object") or "").strip().lower()
+        project_read_actions(ctx, row, state)
+        given = (state.get("project_settings") or {}).get("{}|{}".format(app, obj_named)) if app and obj_named else None
+        return dict(spec, project_settings=given) if given else spec
+    obj = str(spec.get("object") or "").strip().lower()
+    hint = project_read_actions(ctx, row, state).get("{}|{}".format(app, obj)) if app and obj else None
+    given = (state.get("project_settings") or {}).get("{}|{}".format(app, obj)) if app and obj else None
+    spec = dict(spec, project_settings=given) if given else spec
+    filters = (state.get("project_filters") or {}).get("{}|{}".format(app, obj)) if app and obj else None
+    spec = dict(spec, project_filters=filters) if filters else spec
+    return dict(spec, project_action=hint) if hint else spec
+
+
+# After Python pushes a skill it runs it, as a genie would, with test_recipe (Workato's own MCP tool): with a real key
+# taken from a recent job of the project (a record of the same app and object), with a made-up value (on a field that
+# is not an ID: a made-up ID is an error in some apps) and with no input. The card then says what came back, which of
+# the fields were empty for that record, or the real error. Values are only used for the runs: never shown or kept.
+# The `skill_test` input = on | off, blank = on; off = no test run, as before.
+SKILL_TEST_MODES = ("on", "off")
+SKILL_TEST_DEFAULT = "on"
+SAMPLE_RECIPES_MAX = 60         # recipes whose recent jobs are searched for a real record
+SAMPLE_JOBS = 2                 # newest successful jobs listed per recipe
+SAMPLE_DETAILS = 60             # job details read (old jobs have lost their step details); 16 missed an account
+SAMPLE_SECONDS = 45
+SAMPLE_WORKERS = 6
+TEST_CONTEXT = {"genie_id": "skill-test", "genie_name": "skill test", "conversation_id": "skill-test",
+                "call_id": "skill-test", "app_type": "skill_test", "app_user_id": "skill-test", "user_id": "skill-test",
+                "user_name": "Genie console skill test", "user_email": "skill-test@example.com", "user_group_ids": []}
+MADE_UP_VALUE = "zz-no-such-record-skill-test"
+TEST_POLLS = 8                  # get_recipe_test_status calls after an IN_PROGRESS answer
+TEST_POLL_SECONDS = 3
+
+
+def skill_test_mode(value):
+    """"on" or "off": the `skill_test` input, blank = SKILL_TEST_DEFAULT."""
+    value = str(value or "").strip().lower()
+    return value if value in SKILL_TEST_MODES else SKILL_TEST_DEFAULT
+
+
+def _filled(value):
+    return value not in (None, "", [], {}) and not (isinstance(value, str) and not value.strip())
+
+
+def _sample_from(value, fields, prefer=(), depth=0):
+    """((filter fields found, preferred fields filled), {field: value}) of the best record in a step's output: the one
+    with the most of `fields` (what the skill filters on), then the most of `prefer` (what it returns) filled, so the
+    test shows the fields at work. ((0, 0), {}) when there is none."""
+    best = ((0, 0), {})
+    if depth > 5:
+        return best
+    if isinstance(value, dict):
+        # the filter field and the record's field may differ in case ('id' in a get-by-ID's input, 'Id' on the record)
+        by_norm = {norm(k): v for k, v in value.items()}
+        here = {f: by_norm[norm(f)] for f in fields
+                if isinstance(by_norm.get(norm(f)), (str, int)) and str(by_norm.get(norm(f))).strip()}
+        if here:
+            best = ((len(here), sum(1 for f in prefer if _filled(value.get(f)))), here)
+        children = value.values()
+    elif isinstance(value, list):
+        children = value[:20]
+    else:
+        children = ()
+    for inner in children:
+        found = _sample_from(inner, fields, prefer, depth + 1)
+        if found[0] > best[0]:
+            best = found
+    return best
+
+
+def find_sample(token, recipe_ids, app, obj, fields, seconds=SAMPLE_SECONDS, clock=None, prefer=()):
+    """{field: value} of one real record of this app and object, from the newest successful jobs of these recipes:
+    a step of the same app whose settings name the object, and in its output a record that has the fields the
+    skill filters on. First the newest jobs of every recipe are listed (in parallel), then the newest of them all
+    are read: Workato drops the step details of old jobs, so a recent one is where a record still is. Of the records
+    found, the one with the most of `prefer` (the fields the skill returns) filled wins; a tie goes to the newest.
+    {} when none is found in time."""
+    clock = clock or time.time
+    started, headers, obj_norm = clock(), _workato_headers(token), norm(obj)
+    ids = [i for i in dict.fromkeys(recipe_ids) if i][:SAMPLE_RECIPES_MAX]
+
+    def newest(recipe_id):
+        if clock() - started > seconds:
+            return []
+        body, error = _request(WORKATO_API + "/recipes/{}/jobs?per_page={}&status=succeeded".format(
+            recipe_id, SAMPLE_JOBS), headers)
+        return [] if error else [(str(j.get("started_at") or ""), recipe_id, j.get("id"))
+                                 for j in _items(body, "items", "data")[:SAMPLE_JOBS] if j.get("id")]
+
+    def sample_of(job):
+        best = ((0, 0), {})
+        if clock() - started > seconds:
+            return best
+        _when, recipe_id, job_id = job
+        detail, error = _request(WORKATO_API + "/recipes/{}/jobs/{}".format(recipe_id, job_id), headers)
+        for line in ((detail or {}).get("lines") or []) if not error else []:
+            settings = line.get("input") if isinstance(line.get("input"), dict) else {}
+            if str(line.get("adapter_name") or "") != app or not any(
+                    norm(settings.get(k)) == obj_norm for k in DIGEST_OBJECT_KEYS if isinstance(settings.get(k), (str, int))):
+                continue
+            found = _sample_from(line.get("output"), fields, prefer)
+            if found[0] > best[0]:
+                best = found
+        return best
+    with concurrent.futures.ThreadPoolExecutor(max_workers=SAMPLE_WORKERS) as pool:
+        jobs = sorted((job for listed in pool.map(newest, ids) for job in listed), reverse=True)[:SAMPLE_DETAILS]
+        best = ((0, 0), {})
+        for found in pool.map(sample_of, jobs):           # newest first: a later one must be strictly better
+            if found[0] > best[0]:
+                best = found
+    return best[1]
+
+
+def parse_test_run(text):
+    """(status, error, result) of a test_recipe answer: the job's status, its error, and what its last
+    workflow_return_result step returned ({} when it never got there)."""
+    status = (re.search(r"Status:\s*(\w+)", text or "") or [None, ""])[1].upper()
+    block = re.search(r"```json\s*(\{.*\})\s*```", text or "", re.S)
+    try:
+        job = json.loads(block.group(1)) if block else {}
+    except ValueError:
+        job = {}
+    result = {}
+    for line in job.get("lines") or []:
+        if line.get("adapter_operation") == "workflow_return_result":
+            result = ((line.get("input") or {}).get("result") or {}) if isinstance(line.get("input"), dict) else {}
+    error = job.get("error") or ("" if status in ("SUCCEEDED", "") else "the test job " + status.lower())
+    if job.get("status") and str(job.get("status")).lower() not in ("succeeded", "success"):
+        status = "FAILED"
+    return status, " ".join(str(error or "").split()), result
+
+
+def _yes(value):
+    return value is True or str(value).strip().lower() == "true"
+
+
+def test_skill(mcp, recipe_id, mapped, sample, record="record", clock=None, deadline=None):
+    """Run the pushed skill: with each real key in `sample` ({field: value}, at most two), a made-up value on a field
+    that is not an ID, and no input. Returns {"text": one line for the card, "ok": False when a run errored or
+    answered wrongly}. Never raises."""
+    clock = clock or time.time
+    runs = []
+    for name, field in list(mapped.items()):
+        if field in sample and len([r for r in runs if r[0] == "real"]) < 2:
+            runs.append(("real", name, {name: str(sample[field])}))
+    plain = [n for n, f in mapped.items() if norm(f) not in RECORD_ID_NORMAL]
+    if plain:
+        runs.append(("made-up", plain[0], {plain[0]: MADE_UP_VALUE}))
+    runs.append(("none", "", {}))
+    real, problems, checked, filled_all, whole_json = [], [], [], None, False
+    for kind, name, params in runs:
+        if deadline is not None and clock() > deadline - 10:
+            problems.append("not every test run finished in time")
+            break
+        try:
+            status, error, result = parse_test_run(mcp.call("test_recipe", recipe_id=int(recipe_id),
+                                                            trigger_event={"context": TEST_CONTEXT, "parameters": params}))
+            for _poll in range(TEST_POLLS):            # a slow run answers IN_PROGRESS: ask again until it has finished
+                if status not in ("IN_PROGRESS", "PENDING", "RUNNING") or (deadline is not None and clock() > deadline - 8):
+                    break
+                time.sleep(TEST_POLL_SECONDS)
+                status, error, result = parse_test_run(mcp.call("get_recipe_test_status", recipe_id=int(recipe_id)))
+        except SkillFailed as exc:
+            status, error, result = "FAILED", str(exc), {}
+        if status != "SUCCEEDED":
+            problems.append("the run {} failed: {}".format(
+                "with a real {}".format(name) if kind == "real" else "with a made-up value" if kind == "made-up"
+                else "with no input", _text(error or status or "no answer", 160)))
+            continue
+        fields = {k: v for k, v in result.items() if k not in ("found", "message")}
+        if set(fields) == {"response"}:                  # returns_mode record: the whole record as one JSON string
+            raw = str(fields["response"] or "")
+            try:
+                record_ = json.loads(raw) if raw.strip() else {}
+            except (TypeError, ValueError):
+                # the test tool shows a value's first 1,000 characters only ('...(truncated here)'): a cut-off JSON
+                # object is the record, too long to show whole
+                record_ = "cut" if raw.lstrip().startswith("{") and raw.rstrip().endswith("(truncated here)") else None
+            if kind == "real" and _yes(result.get("found")):
+                if record_ is None or record_ == {}:
+                    problems.append("the record in `response` is not readable JSON")
+                    continue
+                if not any(str(v) in raw for v in params.values()):
+                    problems.append("`response` does not hold the {} asked for by {}".format(record, name))
+                    continue
+                if record_ == "cut":
+                    real.append(name)
+                    whole_json = True
+                    continue
+            fields = {k: v for k, v in (record_ if isinstance(record_, dict) else {}).items() if k != "attributes"}
+        if kind == "real":
+            if _yes(result.get("found")):
+                empty = sorted(k for k, v in fields.items() if v in (None, ""))
+                real.append(name)
+                filled_all = (len(fields) - len(empty), len(fields), empty)
+            else:
+                problems.append("a real {} from a recent job was not found by {}".format(record, name))
+        elif kind == "made-up":
+            (checked.append("not found") if not _yes(result.get("found"))
+             else problems.append("a made-up {} was reported as found".format(name)))
+        else:
+            (checked.append("no input") if not _yes(result.get("found"))
+             else problems.append("a call with no input was reported as found"))
+    parts = []
+    if real and whole_json and not filled_all:
+        parts.append("Tested with a real {} (by {}): found; `response` holds that whole {} as JSON.".format(
+            record, " and by ".join(real), record))
+    elif real and filled_all:
+        n, total, empty = filled_all
+        parts.append("Tested with a real {} (by {}): found, {} of {} fields filled{}.".format(
+            record, " and by ".join(real), n, total,
+            "; empty for that {}: {}".format(record, _text(", ".join(empty), 160)) if empty and len(empty) <= 12 else
+            " (the whole record came back)" if empty else ""))
+    elif not sample:
+        parts.append("Not tested with a real {}: no recent job shows one.".format(record))
+    if checked:
+        parts.append("{} answer{} right.".format(" and ".join(c.capitalize() if i == 0 else c for i, c in enumerate(checked)),
+                                                 "s" if len(checked) > 1 else ""))
+    if problems:
+        parts.append("Check: " + "; ".join(problems) + ".")
+    ok = not any("failed" in p or "reported as found" in p for p in problems)
+    return {"ok": ok, "text": _text(" ".join(parts), 400)}
+
+
+def skill_tester(ctx, row, state, spec, deadline=None):
+    """The verify callable for build_skill: finds a real record (project_read_actions' list of the recipes that work
+    on the object first, then every recipe of the setup) and runs test_skill. Never raises."""
+    def verify(mcp, recipe_id, mapped):
+        try:
+            app = str(spec.get("connector") or spec.get("connection_provider") or "").strip().lower()
+            obj = str(spec.get("object") or "").strip()
+            project_read_actions(ctx, row, state)
+            ids = list((state.get("project_touch") or {}).get("{}|{}".format(app, obj.lower())) or [])
+            ids += [r.get("id") for r in _load_list(row.get("recipes")) if isinstance(r, dict) and r.get("id")]
+            prefer = [str(r.get("name")) for r in spec.get("returns") or [] if isinstance(r, dict) and r.get("name")]
+            sample = find_sample(ctx.workato_token, ids, app, obj, list(dict.fromkeys(mapped.values())),
+                                 prefer=prefer) if mapped else {}
+            record = (record_word(obj) or "record").replace("_", " ")
+            return test_skill(mcp, recipe_id, mapped, sample, record, deadline=deadline)
+        except Exception as exc:                                                  # noqa: BLE001
+            return {"ok": True, "text": "Not tested: " + _text("{}: {}".format(type(exc).__name__, exc), 200)}
+    return verify
+
+
 def integra_task(row, key, state, shared_skills=(), spec=None, attach=(), notes="", naming=False,
-                 connections=None, fields=False, digest=""):
+                 connections=None, fields=False, digest="", history=()):
     """The task for Integra's current job, in the shape its job description
     expects (forge_genie_job_description.md). Change one, change the other.
 
@@ -2932,6 +3432,11 @@ def integra_task(row, key, state, shared_skills=(), spec=None, attach=(), notes=
         "",
         "<forge_job>",
         *job_lines,
+        # 2026-12-08, the user's rule: every new attempt sees what went wrong before, so it can fix more
+        *(["previous_attempt_error: " + " ".join(str(state["retry_error"]).split())[:600]]
+          if state.get("retry_count") and state.get("retry_error") else []),
+        *(["previous_errors: " + json.dumps(list(history)[-8:], ensure_ascii=False, separators=(",", ":"))]
+          if history else []),
         "</forge_job>",
         *(["", "<recipe_digest>", digest, "</recipe_digest>"] if digest else []),
     ])
@@ -3176,6 +3681,86 @@ def skill_builder_mode(value):
     return value if value in SKILL_BUILDER_MODES else SKILL_BUILDER_DEFAULT
 
 
+# How a skill Python builds looks. `skill_shape` input = simple | old, blank = simple (2026-12-08, the user found
+# the old one heavy and missing the record ID):
+#   simple: 1 trigger -> 2 if any input is given -> 3 lookup -> 4 return (found = the lookup gave a record ID,
+#           every field) / 5 else -> 6 return "give one of ...". The record's own ID is always one of the inputs
+#           (`quote_id` for a Quote) when the plan left it out and the lookup has a record ID field to filter on.
+#   old:    the nine steps as before (a second if on "found" with its own not-found return), the plan's inputs only.
+SKILL_SHAPES = ("simple", "old")
+SKILL_SHAPE_DEFAULT = "simple"
+
+
+def skill_shape_mode(value):
+    """"simple" or "old": the `skill_shape` input, blank = SKILL_SHAPE_DEFAULT."""
+    value = str(value or "").strip().lower()
+    return value if value in SKILL_SHAPES else SKILL_SHAPE_DEFAULT
+
+
+# What a skill Python builds returns. `skill_returns` input = record | fields | old, blank = record (2026-12-08, the
+# user's hard rule: skills returned only the few fields Integra's plan listed):
+#   record: found, message and `response` = the whole record the lookup found, as one JSON string (a formula on the
+#           record's own node), so the genie sees every field, whatever the plan said.
+#   fields: one result field per field, for the plan's fields AND every field the project's recipes use for that
+#           record (from the recipe digest), so nothing the sync relies on is missing.
+#   old:    one result field per field the plan listed, as before.
+SKILL_RETURNS = ("record", "fields", "old")
+SKILL_RETURNS_DEFAULT = "record"
+PROJECT_FIELDS_MAX = 120
+
+
+def skill_returns_mode(value):
+    """"record", "fields" or "old": the `skill_returns` input, blank = SKILL_RETURNS_DEFAULT."""
+    value = str(value or "").strip().lower()
+    return value if value in SKILL_RETURNS else SKILL_RETURNS_DEFAULT
+
+
+def record_node(key):
+    """(datapill, is_list) of the whole record, from the datapill of its ID. Workato takes a datapill that ends on a
+    field or on a whole list, never on one item of a list ('Unknown data field "First"', 2026-12-08 live): so for
+    search_3['Quote'][0]['Id'] it is the list search_3['Quote'] (the formula takes its first record), and for
+    get_3['record']['Id'] the object get_3['record']. ("", False) when the ID is the step's own top field."""
+    node = re.sub(r"\['[^']*'\]$", "", str(key or ""))
+    if node == key or "[" not in node:
+        return "", False
+    item = re.match(r"^(.*\])\[\d+\]$", node)
+    return (item.group(1), True) if item else (node, False)
+
+
+RECORD_FIELDS_MAX = 400
+
+
+def record_formula(key, pills):
+    """For a lookup whose record IS its output (a get-by-ID: get_3['Id']), where Workato takes no datapill for the whole
+    output ("path '' doesn't exist", 2026-12-08 live): a formula that puts every top-level output of the record (fields,
+    objects and lists, each a valid datapill) into one JSON object. "" when there are none."""
+    step = (re.match(r"^(\w+)\[", str(key or "")) or [None, ""])[1]
+    seen, parts, binds = set(), [], {}
+    for path, _label, _kind in pills:
+        keys = re.findall(r"\['([^']+)'\]", path)
+        if not step or not path.startswith(step + "[") or len(keys) != 1 or re.search(r"\]\[\d+\]", path) \
+                or keys[0] in seen or "'" in keys[0] or "\\" in keys[0] or '"' in keys[0]:
+            continue
+        seen.add(keys[0])
+        name = "f{}".format(len(binds))
+        binds[name] = path
+        parts.append("'{}' => bindings.{}".format(keys[0], name))
+        if len(binds) >= RECORD_FIELDS_MAX:
+            break
+    if not parts:
+        return ""
+    binds["found_id"] = key
+    return 'ruby("bindings.found_id.present? ? {{{}}}.to_json : \'\'", bindings={{{}}})'.format(
+        ", ".join(parts), ", ".join('"{}": {}'.format(n, p) for n, p in binds.items()))
+
+
+def record_word(obj):
+    """The record's own name as a snake_case word: SBQQ__Quote__c -> quote, Bill_to_Account__c -> bill_to_account."""
+    base = re.sub(r"__c$", "", str(obj or "").strip()).split("__")[-1]
+    spaced = re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", base)
+    return "_".join(re.findall(r"[a-z0-9]+", spaced.lower()))
+
+
 MCP_URL = "https://app.workato.com/airo_mcp"
 SKILL_TIME_BUDGET = 58          # seconds: a Workato Python step is cut at 90
 SKILL_YIELD_AFTER = 22          # a stage that ends after this many seconds hands over to the next round of the loop
@@ -3272,6 +3857,11 @@ def parse_operations(text):
 
 TITLE_FILLER = {"get", "search", "find", "query", "lookup", "look", "up", "retrieve", "fetch", "read", "list", "select",
                 "details", "detail", "by", "id", "specific", "records", "record", "a", "an", "the", "for", "of"}
+# words that say nothing about WHICH thing an action reads: an action whose title has any other word that is not the
+# record's own name reads something else ('Download attachment', 'Get object schema', 'Get report by ID')
+TITLE_GENERIC = TITLE_FILLER | {"object", "objects", "sobject", "sobjects", "item", "items", "entry", "entries", "entity",
+                                "using", "soql", "sql", "where", "clause", "v2", "custom", "standard", "single", "one",
+                                "multiple", "many", "all", "with", "in", "from", "ids", "data", "information", "info"}
 READ_ONLY_WORDS = re.compile(r"\b(get|search|find|query|lookup|look up|retrieve|fetch|read|list|select)\b", re.I)
 NOT_READ_ONLY = re.compile(r"\b(create|update|upsert|delete|insert|add|remove|post|send|bulk|scheduled|trigger|"
                            r"merge|convert|close|cancel|approve|reject|assign|upload|export|import|run|execute|"
@@ -3281,7 +3871,9 @@ NOT_READ_ONLY = re.compile(r"\b(create|update|upsert|delete|insert|add|remove|po
 def choose_operation(operations, spec):
     """The read-only action to look the record up with. spec["action"] wins when the connector has it.
     Otherwise score titles: search/find/query for a skill that filters, get/details for an ID lookup,
-    and the object's own name. Unsure (a tie, or nothing read-only) = SkillUnsupported."""
+    and the object's own name. A tie is settled by spec["project_action"] (the action the project's own
+    recipes use for this app and object) when it is one of the tied. Still unsure (a tie, or nothing
+    read-only) = SkillUnsupported."""
     names = {name for name, _title in operations}
     wanted = str(spec.get("action") or "").strip()
     if wanted:
@@ -3289,8 +3881,11 @@ def choose_operation(operations, spec):
             return wanted
         raise SkillUnsupported("the connector has no action {!r}".format(wanted))
     obj = re.sub(r"[^a-z0-9]+", " ", str(spec.get("object") or "").lower().replace("__c", "")).strip()
-    only_id = all(re.search(r"(^|_)id$", str(i.get("name") or "")) for i in spec.get("inputs") or []) \
-        and bool(spec.get("inputs"))
+    # a lookup by the record's OWN id only (id, record_id, <record>_id): an `opportunity_id` on a Program is another
+    # record's ID stored on it, which needs a search (2026-12-08 live, Airtable)
+    own_id = {"id", "recordid", norm(record_word(spec.get("object") or "")) + "id"} if spec.get("object") else {"id", "recordid"}
+    only_id = all(norm(i.get("name")) in own_id or (not spec.get("object") and re.search(r"(^|_)id$", str(i.get("name") or "")))
+                  for i in spec.get("inputs") or []) and bool(spec.get("inputs"))
     scored = []
     one = lambda word: word[:-1] if word.endswith("s") and not word.endswith("ss") else word
     obj_words = [one(w) for w in obj.split()]
@@ -3307,10 +3902,29 @@ def choose_operation(operations, spec):
             rest = [one(w) for w in re.findall(r"[a-z0-9]+", title.lower()) if w not in TITLE_FILLER]
             if rest == obj_words:
                 score += 3              # "Search Project" for a Project, not "Search Project Financials Budget"
+        other = {one(w) for w in re.findall(r"[a-z0-9]+", title.lower())} - {one(w) for w in TITLE_GENERIC} - set(obj_words)
+        if other:
+            score -= 2                  # the title names something else ('Download attachment' for an Account)
         scored.append((score, name))
     scored.sort(key=lambda item: (-item[0], item[1]))
     if not scored:
         raise SkillUnsupported("no read-only action found")
+    top = [name for score, name in scored if score == scored[0][0]]
+    if len(top) > 1 and spec.get("project_action") in top:
+        return spec["project_action"]       # a tie: the action the project's own recipes use for this object
+    if len(top) > 1:
+        # still a tie: the plainest one ('Search records' before 'Search records using SOQL query WHERE clause'), and
+        # not one for custom records when this record is not a custom one. The test run after the build checks it.
+        titles = dict(operations)
+        obj_name = str(spec.get("object") or "")
+        custom_obj = bool(re.search(r"__c$", obj_name) or re.match(r"custom(record|object)|custom_", obj_name, re.I)
+                          or re.search(r"\bcustom\b", obj_name, re.I))           # 'customer' is not custom
+        rank = lambda n: (0 if bool(re.search(r"\bcustom\b", titles.get(n, ""), re.I)) == custom_obj
+                          or (custom_obj and obj_name.endswith("__c")) else 1,      # Salesforce __c: any object action
+                          len(re.findall(r"[a-z0-9]+", titles.get(n, "").lower())))
+        ranked = sorted(top, key=rank)
+        if rank(ranked[0]) != rank(ranked[1]):
+            return ranked[0]
     if len(scored) > 1 and scored[0][0] == scored[1][0]:
         raise SkillUnsupported("{} actions fit equally well ({}, {}...): the plan should name one".format(
             len([s for s in scored if s[0] == scored[0][0]]), scored[0][1], scored[1][1]))
@@ -3318,17 +3932,32 @@ def choose_operation(operations, spec):
 
 
 def parse_schema(text):
-    """{field: {"label", "control"}} for the top-level fields of a get_input_schema answer (YAML)."""
+    """{field: {"label", "control"}} for the fields of a get_input_schema answer (YAML): the top-level ones, and one
+    level of an object's `properties` as "parent.child" (2026-12-08 live: Airtable's search columns sit under
+    search_fields, keyed by field ID with the column name as label)."""
     block = str(text or "")
     if "```yaml" in block:
         block = block.split("```yaml", 1)[1].split("```", 1)[0]
-    fields, current = {}, None
+    fields, current, top_name, in_props = {}, None, None, False
     for line in block.splitlines():
         top = re.match(r"^([^\s#][^:]*):\s*$", line)
         if top:
-            current = top.group(1).strip().strip("'\"")
+            top_name = current = top.group(1).strip().strip("'\"")
             fields[current] = {"label": "", "control": "", "type": ""}
-        elif current:
+            in_props = False
+            continue
+        if top_name and re.match(r"^  properties:\s*$", line):
+            in_props, current = True, None
+            continue
+        if in_props:
+            child = re.match(r"^    ([^\s#][^:]*):\s*$", line)
+            if child:
+                current = "{}.{}".format(top_name, child.group(1).strip().strip("'\""))
+                fields[current] = {"label": "", "control": "", "type": ""}
+                continue
+            if re.match(r"^  \S", line):              # back to the parent's own settings
+                in_props, current = False, top_name
+        if current:
             label = re.match(r"^\s+label:\s*(.*)$", line)
             control = re.match(r"^\s+control_type:\s*(\S+)", line)
             kind = re.match(r"^\s+type:\s*(\S+)", line)
@@ -3354,13 +3983,38 @@ def read_schema(mcp, step, tick=lambda where: None):
         tick("reading the input schema")
 
 
+PILL_LINE = re.compile(r"^\s*-\s*(\S.*?\])\s+—\s+(.*)$")
+PILL_TYPE = re.compile(r"\s*\(type:\s*\"?([^\")]*)\"?\)\s*$")
+
+
 def parse_pills(text):
-    """[(path, label, type)] and the page numbers from a get_datapills answer."""
-    pills = []
+    """[(path, label, type)] and the page numbers from a get_datapills answer. A pill's line is
+    `- <path> — <label>: <description> (type: "x")`; a long description runs over several lines and the type is then
+    at the end of the last one, and some pills have no type at all (2026-12-08: 28 of 465 Salesforce Quote fields,
+    Start Date among them, were missed): the type is looked for up to the next pill, else it is "string"."""
+    pills, current = [], None
     for line in str(text or "").splitlines():
-        match = re.match(r"^\s*-\s*(.+?)\s+—\s+(.*?)\s+\(type:\s*\"?([^\")]*)\"?\)\s*$", line)
+        match = PILL_LINE.match(line)
         if match:
-            pills.append((match.group(1), match.group(2), match.group(3)))
+            if current:
+                pills.append(tuple(current))
+            label, kind = match.group(2), PILL_TYPE.search(match.group(2))
+            current = [match.group(1), PILL_TYPE.sub("", label).strip(), kind.group(1) if kind else "string"]
+            if kind:
+                pills.append(tuple(current))
+                current = None
+        elif current is not None:
+            if not line.strip() or line.lstrip().startswith(("#", "(page", "```")):
+                pills.append(tuple(current))          # the pill ends: no type was given
+                current = None
+            else:
+                kind = PILL_TYPE.search(line)
+                if kind:                              # the end of a long description: its type
+                    current[2] = kind.group(1)
+                    pills.append(tuple(current))
+                    current = None
+    if current:
+        pills.append(tuple(current))
     page = re.search(r"\(page (\d+)/(\d+)", str(text or ""))
     return pills, (int(page.group(1)), int(page.group(2))) if page else (1, 1)
 
@@ -3379,11 +4033,27 @@ def words(text):
     return {w for w in re.findall(r"[a-z0-9]+", spaced.lower()) if w not in STOP_WORDS}
 
 
+def ranked_fields(fields, inputs, spec, limit=150):
+    """["path (label)"] of a lookup's input fields for the AI repair, the ones that share a word with the skill's
+    inputs or description first (a connector can have hundreds: Airtable lists every column)."""
+    wanted = set()
+    for item in inputs or []:
+        wanted |= words(item.get("name")) | words(item.get("description") or item.get("example") or "")
+    wanted -= OVERLAP_NOISE | STOP_WORDS
+    project = set((spec or {}).get("project_filters") or [])
+    def rank(item):
+        path, info = item
+        shared = len(wanted & (words(path.split(".")[-1]) | words((info or {}).get("label"))))
+        return (0 if path in project else 1, -shared, path.count("."), path)
+    return ["{} ({})".format(k, (v or {}).get("label") or "") for k, v in sorted(fields.items(), key=rank)][:limit]
+
+
 def match_field(name, fields, obj=""):
     """The lookup step's field for a skill input: the same name (ignoring case and punctuation), the same label,
     the record's own id for an input called `id` or `<object>_id` (an `account_id` on a Contact is NOT the
     Contact's id: the plan has to say which field it filters on), or the ONE field whose name or label holds
-    every word of the input (`issue_key` -> 'Issue ID or key'). Two candidates = no match. "" = none."""
+    every word of the input (`issue_key` -> 'Issue ID or key'). Two candidates = no match. Failing all that, the
+    same again without the record's own name in front (`quote_name` on a Quote -> Name). "" = none."""
     for candidate in fields:
         if norm(candidate) == norm(name):
             return candidate
@@ -3403,6 +4073,15 @@ def match_field(name, fields, obj=""):
                 if any(want <= w and not (w - want - OVERLAP_NOISE) for w in (words(c), words(info.get("label"))))]
         if len(hits) == 1:
             return hits[0]
+    # The record's own name in front of the input says nothing about the field: `quote_name` on a Quote is its
+    # `name`, `account_status` on an Account its `status` (the plan names inputs that way). Only the record's
+    # own name is dropped: `account_name` on a Quote stays unmatched (it is the Account's name).
+    own_words = words(re.sub(r"__c$", "", str(obj or "")).split("__")[-1])
+    if own_words and want and own_words < want:
+        rest = "_".join(w for w in re.findall(r"[a-z0-9]+", re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", str(name)).lower())
+                        if w not in own_words)
+        if rest:
+            return match_field(rest, fields)
     return ""
 
 
@@ -3585,7 +4264,8 @@ def plain_inputs(raw):
 
 
 def build_skill(mcp, spec, genie_name, folder_id, connections=None, clock=None, budget=SKILL_TIME_BUDGET,
-                existing_recipe=None, checkpoint=None, yield_after=None):
+                existing_recipe=None, checkpoint=None, yield_after=None, shape="old", verify=None, returns_mode="fields",
+                facts=None):
     """Build one lookup skill through the MCP, or raise SkillUnsupported / SkillFailed.
     Returns {"recipe_id", "handle", "save_status", "summary", "left_out"}.
 
@@ -3600,11 +4280,26 @@ def build_skill(mcp, spec, genie_name, folder_id, connections=None, clock=None, 
     connector is read from the MCP, never typed here: the operation (list_connector_operations), its input
     fields (get_input_schema) and the datapills it returns (get_datapills). The tool's own 'Inconsistencies
     detected' list must be empty before the push.
-    Steps: 1 trigger, 2 if given, 3 lookup, 4 if found, 5 return, 6 else, 7 return none, 8 else, 9 return ask."""
+    Steps: 1 trigger, 2 if given, 3 lookup, 4 if found, 5 return, 6 else, 7 return none, 8 else, 9 return ask.
+    shape "simple" (see SKILL_SHAPES): 1 trigger, 2 if given, 3 lookup, 4 return (found worked out by a formula),
+    5 else, 6 return ask; and the record's own ID is added as an input when the plan has none. A checkpoint keeps
+    the shape it was started with. verify(mcp, recipe_id, {input: field it filters on}), when given, runs after the
+    push (in a call of its own when the push ends late) and its answer comes back as "tested". returns_mode "record":
+    the skill returns found, message and `response`, the whole record as JSON (see SKILL_RETURNS). `facts` (a dict),
+    when given, is filled with what the connector showed on the way (its read actions, the action tried, its input
+    fields, its outputs): if the build fails, the AI repair gets them (see SKILL_REPAIR)."""
     clock = clock or time.time
     started = clock()
     ck = dict(checkpoint or {})
+    facts = facts if facts is not None else {}
+    if ck.get("action"):
+        facts["action"] = ck["action"]
+    shape = ck.get("shape") or (shape if not ck.get("stage") else "old")     # a build keeps the shape it began with
+    ck["shape"] = shape
     GUARD, LOOK, FOUND_IF, FOUND_RET, FOUND_ELSE, NONE_RET, GUARD_ELSE, ASK_RET = 2, 3, 4, 5, 6, 7, 8, 9
+    if shape == "simple":
+        FOUND_IF = FOUND_ELSE = NONE_RET = None
+        FOUND_RET, GUARD_ELSE, ASK_RET = 4, 5, 6
 
     def tick(where):
         if clock() - started > budget:
@@ -3621,6 +4316,13 @@ def build_skill(mcp, spec, genie_name, folder_id, connections=None, clock=None, 
     inputs = plain_inputs(spec.get("inputs"))
     if not inputs:
         raise SkillUnsupported("the plan has no inputs, or an input with a name that is not a plain word")
+    own = record_word(spec.get("object"))
+    if shape == "simple" and own and connector not in NO_CONNECTION_APPS and len(inputs) < 3 \
+            and not any(norm(i["name"]) in ("id", norm(own) + "id") for i in inputs) \
+            and own + "_id" not in (ck.get("dropped") or []) and re.match(r"^[a-z][a-z0-9_]*$", own + "_id"):
+        # the record's own ID: a key every record has, so the skill takes it even when the plan forgot it
+        inputs.append({"name": own + "_id", "auto": True,
+                       "description": "The {}'s record ID".format(own.replace("_", " "))})
     left_out, returns = [], []
     for item in spec.get("returns") or []:
         name = str(item.get("name") or "").strip()
@@ -3629,7 +4331,7 @@ def build_skill(mcp, spec, genie_name, folder_id, connections=None, clock=None, 
             left_out.append(name or "?")      # not a plain name, would overwrite the status, or looks like a secret
         elif name not in returns:
             returns.append(name)
-    if not returns:
+    if not returns and returns_mode != "record":
         raise SkillUnsupported("the plan has no fields to return that can be returned")
     lookup = spec.get("lookup") or {}
     stage = int(ck.get("stage") or 0)
@@ -3656,7 +4358,11 @@ def build_skill(mcp, spec, genie_name, folder_id, connections=None, clock=None, 
             if not more:
                 break
             ops += more
+        facts["actions"] = ["{}: {}".format(n, t) for n, t in ops
+                            if READ_ONLY_WORDS.search("{} {}".format(n.replace("_", " "), t))
+                            and not NOT_READ_ONLY.search("{} {}".format(n.replace("_", " "), t))][:60]
         action = choose_operation(ops, dict(spec, action=lookup.get("action") or spec.get("action")))
+        facts["action"] = action
         stage_end("choosing the operation")
 
         # 1. the skill and its trigger inputs (a datapill can only point at an input the trigger declares)
@@ -3694,6 +4400,12 @@ def build_skill(mcp, spec, genie_name, folder_id, connections=None, clock=None, 
                     len(active), connector))
             connection_id = active[0]["id"] if active else None     # none listed: a connector with no connection
         if connection_id:
+            listing = mcp.call("recipe_builder_list_connections", providers=[connector])
+            body = re.search(r"```json\s*(\[.*?\])\s*```", listing, re.S)
+            mine = [c for c in (json.loads(body.group(1)) if body else []) if str(c.get("id")) == str(connection_id)]
+            if mine and str(mine[0].get("status") or "active") != "active":
+                raise SkillUnsupported("the {} connection '{}' is {} in Workato: reconnect it, or pick another one".format(
+                    connector, mine[0].get("name") or connection_id, mine[0].get("status")))
             mcp.call("recipe_builder_select_connections", connections={connector: int(connection_id)})
         mcp.call("recipe_builder_add_step", type="if", position=GUARD, parent=1, comment="At least one input was given")
         mcp.call("recipe_builder_set_condition", step=GUARD, operand="or",
@@ -3709,6 +4421,7 @@ def build_skill(mcp, spec, genie_name, folder_id, connections=None, clock=None, 
     if stage < 3:
         # 3. the lookup's fields: fixed values from the plan, the skill's inputs, then whatever it still requires
         fields = read_schema(mcp, LOOK, tick)
+        facts["input_fields"] = ranked_fields(fields, inputs, spec)
         fixed = dict(lookup.get("fields") or {})
         if spec.get("object_field") and spec.get("object"):
             fixed.setdefault(spec["object_field"], spec["object"])
@@ -3739,7 +4452,7 @@ def build_skill(mcp, spec, genie_name, folder_id, connections=None, clock=None, 
 
         def inputs_map():
             for item in inputs:
-                if item["name"] in referenced:
+                if item["name"] in referenced or item.get("auto"):
                     continue
                 target = str(item.get("field") or "").strip()
                 if not (target in fields if target else match_field(item["name"], fields, spec.get("object"))):
@@ -3773,6 +4486,14 @@ def build_skill(mcp, spec, genie_name, folder_id, connections=None, clock=None, 
                     raise SkillUnsupported("an input matches no field of {} {!r}: the plan has to say which field it filters on".format(
                         gate.replace("_", " "), obj))
                 continue
+            project_value = (spec.get("project_settings") or {}).get(gate)
+            if project_value not in (None, "") and not put(gate, project_value):
+                # the project's own recipes always give this setting the same value on this record (2026-12-08 live:
+                # Airtable's base_id): that is the project's choice, not a guess
+                fields.clear()
+                fields.update(read_schema(mcp, LOOK, tick))
+                fixed[gate] = project_value
+                continue
             if inputs_map():
                 raise SkillUnsupported("{} requires {!r}, which the plan does not give (the inputs map without it, so it is "
                                        "not a choice Python can make for you)".format(action, gate))
@@ -3791,8 +4512,17 @@ def build_skill(mcp, spec, genie_name, folder_id, connections=None, clock=None, 
                 raise SkillUnsupported("no option of {!r} gives a field for every input of the skill: the plan can name one in "
                                        "lookup.fields".format(gate))
             tick("choosing {}".format(gate))
+        facts["input_fields"] = ranked_fields(fields, inputs, spec)
+        dropped = []
         for item in inputs:
             if item["name"] in referenced:                   # the plan already wired this input into a setting
+                continue
+            if item.get("auto"):                             # the record ID Python added: only if the lookup has one
+                target = match_field(item["name"], fields, spec.get("object"))
+                if not target or target in mapped or target in fixed:
+                    dropped.append(item["name"])
+                else:
+                    mapped[target] = item["name"]
                 continue
             target = str(item.get("field") or "").strip()
             if target and target not in fields:
@@ -3809,13 +4539,18 @@ def build_skill(mcp, spec, genie_name, folder_id, connections=None, clock=None, 
             bad = put(path, pill(name), True)
             if bad:
                 raise SkillUnsupported("input {} cannot be mapped to {}: {}".format(name, path, bad[0][2][:120]))
+        if dropped:                                          # no record ID to filter on: the skill goes without it
+            inputs[:] = [i for i in inputs if i["name"] not in dropped]
+            ck["dropped"] = list(ck.get("dropped") or []) + dropped
+            mcp.call("recipe_builder_set_condition", step=GUARD, operand="or",
+                     conditions=[{"lhs": pill(i["name"]), "operand": "present"} for i in inputs])
         typed = {}
         for path, name in mapped.items():
             kind = (fields.get(path) or {}).get("type") or ""
             control = (fields.get(path) or {}).get("control") or ""
             if kind in ("integer", "number") or control in ("integer", "number"):
                 typed[name] = "integer" if "integer" in (kind, control) else "number"
-        if typed:
+        if typed or dropped:
             declare(typed)                                   # a number field is given a number, not text
         for _round in range(4):                              # what the connector still requires
             missing = [i for i in inconsistencies(mcp.call("recipe_builder_show"))
@@ -3823,13 +4558,14 @@ def build_skill(mcp, spec, genie_name, folder_id, connections=None, clock=None, 
             if not missing:
                 break
             path = missing[0][3]
-            value = {"limit": "1"}.get(path) or fixed.get(path) or (
+            value = {"limit": "1"}.get(path) or fixed.get(path) or (spec.get("project_settings") or {}).get(path) or (
                 spec.get("object") if re.search(r"(sobject|object|table)", str(path), re.I) else None)
             if not value:
                 raise SkillUnsupported("{} requires {!r}, which the plan does not give".format(action, path))
             put(path, value)
         stage_end("configuring the lookup")
 
+        ck["mapped"] = {name: path for path, name in mapped.items()}      # what each input filters on, for the test
         ck["stage"] = 3
         if yield_after is not None and clock() - started > yield_after:
             return {"continue": True, "checkpoint": ck}
@@ -3837,13 +4573,26 @@ def build_skill(mcp, spec, genie_name, folder_id, connections=None, clock=None, 
     if stage < 4:
         # 4. what the lookup returns, matched to the fields the plan wants (the `if` that will test it is
         # added first: datapills are listed for the step that uses them)
-        mcp.call("recipe_builder_add_step", type="if", position=FOUND_IF, parent=GUARD, comment="The record was found")
-        pills = read_pills(mcp, FOUND_IF, LOOK, tick)
+        if shape == "simple":                            # one return; found and message are worked out from the lookup
+            mcp.call("recipe_builder_add_step", type="action", position=FOUND_RET, parent=GUARD, connector="workato_skill",
+                     action="workflow_return_result", comment="Return what the lookup found")
+            pills = read_pills(mcp, FOUND_RET, LOOK, tick)
+        else:
+            mcp.call("recipe_builder_add_step", type="if", position=FOUND_IF, parent=GUARD, comment="The record was found")
+            pills = read_pills(mcp, FOUND_IF, LOOK, tick)
+        facts["outputs"] = list(dict.fromkeys(
+            (re.findall(r"\['([^']+)'\]", p[0]) or [""])[-1] for p in pills if not p[0].startswith("job_context")))[:200]
         key = find_record_id(pills, str(spec.get("found_field") or ""), spec.get("object") or "")
+        if not key and not any(not p[0].startswith("job_context") and p[2] not in ("array", "object") for p in pills):
+            # 2026-12-08 live (NetSuite REST, a lost connection): only Workato's job details, no field of the record
+            raise SkillUnsupported("{} shows no output fields at all: its connection is probably not working".format(action))
         if not key:
             raise SkillUnsupported("{} returns no record ID to test for 'found'; the plan can name one in found_field".format(action))
+        node, node_list = record_node(key) if returns_mode == "record" else ("", False)
+        whole = record_formula(key, pills) if returns_mode == "record" and not node else ""
+        node = node or ("whole" if whole else "")
         wiring, taken = [], set()
-        for name in returns:
+        for name in (returns if not node else []):
             path, kind = match_pill(name, pills)
             rkey = result_key(name, taken)
             if path and kind not in ("array", "object") and rkey:
@@ -3851,7 +4600,7 @@ def build_skill(mcp, spec, genie_name, folder_id, connections=None, clock=None, 
                 wiring.append((rkey, path, kind))
             else:
                 left_out.append(name)
-        if not wiring:
+        if not wiring and not node:
             raise SkillFailed("none of the fields to return is in the lookup's output")
 
         # 5. trigger result fields and the result branches
@@ -3860,6 +4609,8 @@ def build_skill(mcp, spec, genie_name, folder_id, connections=None, clock=None, 
         for name, _path, kind in wiring:
             t, c = PILL_TYPES.get(kind, ("string", "text"))
             results.append({"name": name, "type": t, "optional": True, "control_type": c})
+        if node:                                         # the whole record, as one JSON string
+            results.append({"name": "response", "type": "string", "optional": True, "control_type": "text"})
         description = "Use when someone asks about a {}. {} Pass {}.".format(
             spec.get("object") or "record", " ".join(str(spec.get("description") or "").split()),
             "{}; one of them is enough".format(", ".join(i["name"] for i in inputs)) if len(inputs) > 1 else inputs[0]["name"])
@@ -3868,13 +4619,26 @@ def build_skill(mcp, spec, genie_name, folder_id, connections=None, clock=None, 
             {"path": "result_schema_json", "value": json.dumps(results), "mode": "json"}])) if i[0] == 1]
         if bad:
             raise SkillFailed("the trigger was refused: " + bad[0][2][:150])
-        mcp.call("recipe_builder_set_condition", step=FOUND_IF, operand="and", conditions=[{"lhs": key, "operand": "present"}])
-        mcp.call("recipe_builder_add_step", type="action", position=FOUND_RET, parent=FOUND_IF, connector="workato_skill",
-                 action="workflow_return_result", comment="Return the record that was found")
-        found_values = {"found": True, "message": "Found."}
-        found_modes = {"found": "boolean", "message": "plaintext"}
+        if shape == "simple":
+            found_values = {"found": 'ruby("bindings.id.present?", bindings={{"id": {}}})'.format(key),
+                            "message": 'ruby("bindings.id.present? ? \'Found.\' : \'No record matched.\'", '
+                                       'bindings={{"id": {}}})'.format(key)}
+            found_modes = {"found": "ruby", "message": "ruby"}
+        else:
+            mcp.call("recipe_builder_set_condition", step=FOUND_IF, operand="and", conditions=[{"lhs": key, "operand": "present"}])
+            mcp.call("recipe_builder_add_step", type="action", position=FOUND_RET, parent=FOUND_IF, connector="workato_skill",
+                     action="workflow_return_result", comment="Return the record that was found")
+            found_values = {"found": True, "message": "Found."}
+            found_modes = {"found": "boolean", "message": "plaintext"}
         for name, path, _kind in wiring:
             found_values[name], found_modes[name] = path, "datapill"
+        if node == "whole":                              # a get-by-ID: the record's top-level outputs, as one JSON
+            found_values["response"], found_modes["response"] = whole, "ruby"
+        elif node:
+            pick = "bindings.record.first" if node_list else "bindings.record"
+            found_values["response"] = 'ruby("bindings.record.present? ? {}.to_json : \'\'", ' \
+                                       'bindings={{"record": {}}})'.format(pick, node)
+            found_modes["response"] = "ruby"
 
         def give_result(step, values, modes):           # a new step's fields load on first read
             mcp.call("recipe_builder_get_input_schema", step=step, limit=5)
@@ -3883,10 +4647,11 @@ def build_skill(mcp, spec, genie_name, folder_id, connections=None, clock=None, 
             if bad:
                 raise SkillFailed("the result of step {} was refused: {}".format(step, bad[0][2][:150]))
         give_result(FOUND_RET, found_values, found_modes)
-        mcp.call("recipe_builder_add_step", type="else", position=FOUND_ELSE, parent=FOUND_IF, comment="Nothing matched")
-        mcp.call("recipe_builder_add_step", type="action", position=NONE_RET, parent=FOUND_ELSE, connector="workato_skill",
-                 action="workflow_return_result", comment="Say nothing matched")
-        give_result(NONE_RET, {"found": False, "message": "No record matched."}, {"found": "boolean", "message": "plaintext"})
+        if shape != "simple":
+            mcp.call("recipe_builder_add_step", type="else", position=FOUND_ELSE, parent=FOUND_IF, comment="Nothing matched")
+            mcp.call("recipe_builder_add_step", type="action", position=NONE_RET, parent=FOUND_ELSE, connector="workato_skill",
+                     action="workflow_return_result", comment="Say nothing matched")
+            give_result(NONE_RET, {"found": False, "message": "No record matched."}, {"found": "boolean", "message": "plaintext"})
         mcp.call("recipe_builder_add_step", type="else", position=GUARD_ELSE, parent=GUARD, comment="No input was given")
         mcp.call("recipe_builder_add_step", type="action", position=ASK_RET, parent=GUARD_ELSE, connector="workato_skill",
                  action="workflow_return_result", comment="Ask for an input")
@@ -3894,27 +4659,36 @@ def build_skill(mcp, spec, genie_name, folder_id, connections=None, clock=None, 
                     {"found": "boolean", "message": "plaintext"})
         stage_end("building the branches")
 
-        ck.update(fields=len(wiring), left_out=list(left_out))
+        ck.update(fields=len(wiring), left_out=list(left_out), record=bool(node))
         ck["stage"] = 4
         if yield_after is not None and clock() - started > yield_after:
             return {"continue": True, "checkpoint": ck}
 
-    # 6. the tool's own checks, then push
-    problems = inconsistencies(mcp.call("recipe_builder_show"))
-    if problems:
-        raise SkillFailed("the recipe has {} problem{}: {}".format(
-            len(problems), "" if len(problems) == 1 else "s", "; ".join("step {} {}".format(p[0], p[2][:100]) for p in problems[:3])))
-    pushed = mcp.call("recipe_builder_push")
-    where = re.search(r"target[ _]system\W+(\w+)", pushed, re.I)
-    save = where.group(1).upper() if where else ""
-    if save not in ("PLATFORM", "DRAFT"):
-        raise SkillFailed("the push did not say where the recipe was saved: " + " ".join(pushed.split())[:150])
+    if stage < 5:
+        # 6. the tool's own checks, then push
+        problems = inconsistencies(mcp.call("recipe_builder_show"))
+        if problems:
+            raise SkillFailed("the recipe has {} problem{}: {}".format(
+                len(problems), "" if len(problems) == 1 else "s", "; ".join("step {} {}".format(p[0], p[2][:100]) for p in problems[:3])))
+        pushed = mcp.call("recipe_builder_push")
+        where = re.search(r"target[ _]system\W+(\w+)", pushed, re.I)
+        save = where.group(1).upper() if where else ""
+        if save not in ("PLATFORM", "DRAFT"):
+            raise SkillFailed("the push did not say where the recipe was saved: " + " ".join(pushed.split())[:150])
+        ck.update(stage=5, save=save)
+        if verify is not None and yield_after is not None and clock() - started > yield_after:
+            return {"continue": True, "checkpoint": ck}     # the test run gets a call of its own
     count, left_out = int(ck.get("fields") or 0), list(ck.get("left_out") or [])
-    return {"recipe_id": recipe_id, "handle": handle, "save_status": save,
-            "summary": "Built {} with {} ({} field{} returned{}).".format(
-                spec.get("name") or "the skill", action, count, "" if count == 1 else "s",
-                ", left out: " + ", ".join(left_out[:8]) if left_out else ""),
-            "left_out": left_out}
+    out = {"recipe_id": recipe_id, "handle": handle, "save_status": ck.get("save") or "",
+           "summary": ("Built {} with {} (returns the whole record as JSON in `response`).".format(
+               spec.get("name") or "the skill", action) if ck.get("record") else
+               "Built {} with {} ({} field{} returned{}).".format(
+               spec.get("name") or "the skill", action, count, "" if count == 1 else "s",
+               ", left out: " + ", ".join(left_out[:8]) if left_out else "")),
+           "left_out": left_out}
+    if verify is not None and recipe_id and out["save_status"] == "PLATFORM":
+        out["tested"] = verify(mcp, recipe_id, dict(ck.get("mapped") or {}))
+    return out
 
 
 def integra_state(row):
@@ -3963,6 +4737,37 @@ def skill_mode(state, default=SKILLS_ALL):
 def wanted(state):
     """The planned skills still to build or built: everything the person didn't leave out."""
     return [e for e in state.get("plan") or [] if e.get("state") != "skipped"]
+
+
+# When a genie goes live (Confirm), or an "add skills" run ends, the rows the build wrote only for itself are deleted:
+# Integra's part rows (forge:<thread_ts>:s0.., notes; record_type forge_part), and an "add skills" run's own copy of the
+# genie's row. What the live genie still uses stays: its own row, its genie_channel links, its kb_doc rows and the audit
+# rows. The `part_cleanup` input = on | off, blank = on; off keeps every row, as before. A delete that fails is a
+# warning: it never stops a genie from going live.
+PART_CLEANUP_MODES = ("on", "off")
+PART_CLEANUP_DEFAULT = "on"
+
+
+def part_cleanup_mode(value):
+    """"on" or "off": the `part_cleanup` input, blank = PART_CLEANUP_DEFAULT."""
+    value = str(value or "").strip().lower()
+    return value if value in PART_CLEANUP_MODES else PART_CLEANUP_DEFAULT
+
+
+def clean_up_setup(ctx, setup_key, run_row=None):
+    """Delete this setup's part rows (and, for an "add skills" run, the run's own row) when part_cleanup is on.
+    Returns how many rows were deleted. Never raises."""
+    if part_cleanup_mode((getattr(ctx, "input", None) or {}).get("part_cleanup")) != "on":
+        return 0
+    try:
+        deleted = ctx.delete_setup_parts(setup_key)
+        if run_row is not None:
+            ctx.delete_row(run_row)
+            deleted += 1
+    except Exception as exc:                                                  # noqa: BLE001
+        ctx.warnings.append("clean-up of the build's rows: " + _text(str(exc), 160))
+        return 0
+    return deleted
 
 
 def integra_part_key(setup_key, name):
@@ -4952,7 +5757,10 @@ def handle_connections_pick(ctx):
     ctx.done(":electric_plug: *Connections:* " + "; ".join(
         "{} → {}".format(provider_label(p), _text(c.get("name") or c.get("id"), 50))
         for p, c in sorted(chosen.items())))
-    if state.get("add_to") or skill_mode(state) == SKILLS_PICK:
+    if state.pop("skills_picked", None):
+        ctx.save(row, {"forge_state": state})          # the skills were picked first (connections = auto)
+        ctx.post_building_card(row, state)
+    elif state.get("add_to") or skill_mode(state) == SKILLS_PICK:
         state["choosing"] = True
         ctx.save(row, {"forge_state": state})
         ctx.post("Pick the skills to build", skills_pick_blocks(
@@ -4983,10 +5791,20 @@ def handle_skills_pick(ctx):
             entry["state"] = "skipped"
     state.pop("choosing", None)
     state.update({"job": JOB_SKILL, "next": chosen[0]})
+    ask = []
+    if state.pop("conn_after_pick", None):
+        # auto: only now are the skills known, so only their apps get a connection (and a question on a tie)
+        ask = ctx.resolve_connections(row, state, state.get("conn_mode") if state.get("conn_mode") in ("auto", "quiet")
+                                      else "auto", plan_apps([state["plan"][i] for i in chosen]))
+        if ask:
+            state.update({"connecting": True, "skills_picked": True})
     ctx.save(row, {"forge_state": state})
     ctx.done(":white_check_mark: Building {} skill{}: {}".format(
         len(chosen), "" if len(chosen) == 1 else "s",
         ", ".join(_text(state["plan"][i]["name"], 50) for i in chosen)))
+    if ask:
+        ctx.post("Which connections?", connections_blocks(ctx.key, ask))
+        return "build"
     ctx.post_building_card(row, state)
     return "build"
 
@@ -5061,6 +5879,23 @@ def finish_add(ctx, row, state, built):
                        "recipes_started": started})
     ctx.done(text)
     ctx.notify_creator(row, added_notice(len(built), len(missed), failed))
+    clean_up_setup(ctx, ctx.key, row)               # the skills are on the genie: this run's rows go
+
+
+GENIE_GONE_NOTE = (":warning: The genie behind *{name}* ({id}) no longer exists in Workato: it was deleted there. "
+                   "Skills cannot be added to it. Delete it here (*Delete genie*) to free its keyword, or type "
+                   "`recipeconfig` to set it up again.")
+
+
+def genie_gone(ctx, row):
+    """True only when Workato answers that this row's genie does not exist (404). Any other answer, or no token,
+    is not taken as gone: a passing error must not block anything."""
+    genie_id = str(row.get("id") or "")
+    token = getattr(ctx, "workato_token", "")
+    if not genie_id.startswith("gin-") or not token:
+        return False
+    _body, error = _request(GENIE_API_URL.format(genie_id), _workato_headers(token))
+    return bool(error) and bool(re.search(r"\b404\b|not found", str(error), re.I))
 
 
 def handle_skills_add(ctx):
@@ -5072,6 +5907,9 @@ def handle_skills_add(ctx):
     outline = integra_state(row)
     if outline.get("projects_updated") and not _load_list(row.get("workato_projects")):
         return show_manage(ctx, row, ":warning: Add a project before asking Integra to build lookup skills.")
+    if genie_gone(ctx, row):
+        # 2026-12-08 live: the genie had been deleted in Workato; the run built its skills and then failed 10 times
+        return show_manage(ctx, row, GENIE_GONE_NOTE.format(name=row.get("genie_name"), id=row.get("id")))
     # One run at a time. Asked of the run's own row, not of a timestamp kept here: a run that
     # finished, found nothing, failed or was cancelled no longer counts, whatever it left behind.
     run = ctx.load(outline.get("adding"), required=False) if outline.get("adding") else None
@@ -5274,6 +6112,146 @@ def forget_build(state):
     for key in ("py_tried", "names_checked", "py_why", "py_ckpt", "genie_name_checked", "renamed", "renamed_more",
                 "names_unchecked", PY_PENDING):
         state.pop(key, None)
+
+
+# When Python cannot build a skill (an action it cannot pick, an input it cannot place, no record ID to test), the
+# console does not hand the skill over blind: Integra gets a text-only `fix_skill` job with the error and what the
+# connector showed (its read actions, the action tried, that action's input fields and outputs, what the project's
+# recipes do with the record) and answers ONE corrected plan entry; Python then builds (and tests) it again. Up to
+# SKILL_REPAIR_ROUNDS rounds per skill, then the old hand-over. Text-only: the job needs no tool, so the missing-tools
+# trouble cannot hit it. The `skill_repair` input = on | off, blank = on; off = hand over at once, as before.
+SKILL_REPAIR_MODES = ("on", "off")
+SKILL_REPAIR_DEFAULT = "on"
+SKILL_REPAIR_ROUNDS = 3
+FIX_TRIES = 2                   # Integra answers per round that may come back unusable before the round is given up
+FIX_PART_CHARS = 8500           # what the repair facts may take in their part row (a column holds 10,000)
+JOB_FIX = "fix_skill"           # the job named in the task; the outline stays on build_skill meanwhile
+# failures a better plan cannot fix: the connection, not the plan, is the trouble (a person has to act)
+NOT_A_PLAN_PROBLEM = re.compile(r"out of time", re.I)     # connection trouble is repaired too: Integra may pick another
+FIX_HISTORY_MAX = 10
+FIX_NOTE = ("Python could not build this skill; the error and what the connector shows are below. Using ONLY these facts "
+            "(no tool calls), answer plan_json = a list with ONE corrected entry, the same name: `action` = one of "
+            "connector_actions (read only); each input's `field` = one of action_input_fields (rename, add or drop "
+            "inputs, at most 3, one key per input: the record's ID and/or a number, name or email); `object_field` and "
+            "`object` when the action has an object or record-type picker; `found_field` = the output that holds the "
+            "record's own ID (one of action_outputs). Keep `returns`. Never invent an action or field name that is not "
+            "in the lists. If no read-only action can look this record up, status failed with the reason in error.")
+
+
+def skill_repair_mode(value):
+    """"on" or "off": the `skill_repair` input, blank = SKILL_REPAIR_DEFAULT."""
+    value = str(value or "").strip().lower()
+    return value if value in SKILL_REPAIR_MODES else SKILL_REPAIR_DEFAULT
+
+
+def fit_facts(content, limit=FIX_PART_CHARS):
+    """content with its longest lists shortened until it fits a part row (the oldest errors go first)."""
+    content = deepcopy(content)
+    while len(to_column(content)) > limit and len(content.get("history") or []) > 3:
+        content["history"] = content["history"][1:]
+    while len(to_column(content)) > limit:
+        lists = [(k, v) for k, v in (content.get("facts") or {}).items() if isinstance(v, list) and len(v) > 5]
+        if not lists:
+            content["error"] = _text(content.get("error") or "", 300)
+            break
+        key, longest = max(lists, key=lambda kv: len(json.dumps(kv[1])))
+        content["facts"][key] = longest[:max(5, len(longest) * 2 // 3)]
+    return content
+
+
+def start_repair(ctx, row, state, index, spec, error, facts, mcp=None):
+    """Put skill `index` up for an AI repair when skill_repair is on and it has rounds left. True when it was."""
+    if skill_repair_mode((getattr(ctx, "input", None) or {}).get("skill_repair")) != "on" \
+            or NOT_A_PLAN_PROBLEM.search(str(error or "")):
+        return False
+    rounds = dict(state.get("fix_rounds") or {})
+    done = int(rounds.get(str(index)) or 0)
+    if done >= SKILL_REPAIR_ROUNDS:
+        return False
+    facts = dict(facts or {})
+    connector = str(spec.get("connector") or spec.get("connection_provider") or "").strip()
+    if not facts.get("actions") and mcp is not None and connector:
+        try:                                         # the failure came before the actions were listed this call
+            ops = parse_operations(mcp.call("recipe_builder_list_connector_operations", connectors=[connector],
+                                            limit=100))["actions"]
+            facts["actions"] = ["{}: {}".format(n, t) for n, t in ops
+                                if READ_ONLY_WORDS.search("{} {}".format(n.replace("_", " "), t))
+                                and not NOT_READ_ONLY.search("{} {}".format(n.replace("_", " "), t))][:60]
+        except Exception:                                                         # noqa: BLE001
+            pass
+    key = "{}|{}".format(connector.lower(), str(spec.get("object") or "").strip().lower())
+    facts["project_read_action"] = (state.get("project_reads") or {}).get(key) or ""
+    facts["project_fields"] = ((state.get("project_fields") or {}).get(key) or [])[:60]
+    facts["project_settings"] = (state.get("project_settings") or {}).get(key) or {}
+    facts["project_filters"] = (state.get("project_filters") or {}).get(key) or []
+    used = spec.get("connection_id") or ((state.get("connections") or {}).get(connector) or {}).get("id")
+    facts["connection_used"] = str(used or "")
+    token = getattr(ctx, "workato_token", "")
+    if token and connector:                          # Integra may switch to another working connection
+        try:
+            listed = list_connections(token, [])
+            facts["working_connections"] = [{"id": c["id"], "name": c["name"]} for c in listed.get(connector.lower(), [])
+                                            if c.get("ok")][:20]
+        except Exception:                                                         # noqa: BLE001
+            pass
+    try:
+        before = ctx.part("f{}".format(index)) or {}
+    except Exception:                                                             # noqa: BLE001
+        before = {}
+    history = list(before.get("history") or [])[-FIX_HISTORY_MAX + 1:]
+    history.append({"round": done + 1, "by": "python", "error": _text(" ".join(str(error).split()), 400),
+                    "spec_tried": {k: spec.get(k) for k in ("action", "object", "found_field", "connection_id") if spec.get(k)}})
+    try:
+        ctx.save_part("f{}".format(index), {"status": "fixing"},
+                      fit_facts({"error": _text(" ".join(str(error).split()), 600), "facts": facts, "history": history}))
+    except Exception as exc:                                                      # noqa: BLE001
+        ctx.warnings.append("could not keep the repair facts: " + _text(str(exc), 120))
+        return False
+    rounds[str(index)] = done + 1
+    state["fix_rounds"] = rounds
+    state["fixing"] = {"index": index, "round": done + 1, "tries": 0}
+    return True
+
+
+def fixed_spec(spec, raw):
+    """The corrected plan entry from Integra's fix_skill answer, merged onto the old one; None when it holds none
+    that can be built (no entry, or no plain input)."""
+    entries = _integra_plan(raw)
+    if not entries:
+        return None
+    same = [e for e in entries if str(e.get("name") or "").strip().lower() == str(spec.get("name") or "").strip().lower()]
+    entry = (same or entries)[0]
+    fixed = dict(spec)
+    for key in ("action", "object", "object_field", "lookup", "found_field", "inputs", "connector",
+                "connection_provider", "description", "connection_id"):
+        if entry.get(key) not in (None, "", [], {}):
+            fixed[key] = entry[key]
+    if entry.get("returns") or entry.get("outputs"):
+        fixed["returns"] = plan_returns(entry).get("returns") or spec.get("returns")
+    if not plain_inputs(fixed.get("inputs")):
+        return None
+    fixed["name"] = spec.get("name") or entry.get("name")
+    return fixed
+
+
+def integra_fix_task(base_task, spec, fix, fixing):
+    """The fix_skill task: the build_skill task with its <forge_job> block swapped for the repair job."""
+    facts = (fix or {}).get("facts") or {}
+    lines = ["job: " + JOB_FIX, "note: " + FIX_NOTE,
+             "round: {} of {}".format(fixing.get("round", 1), SKILL_REPAIR_ROUNDS),
+             "skill_spec: " + json.dumps(bound(spec), ensure_ascii=False, separators=(",", ":")),
+             "python_error: " + str((fix or {}).get("error") or ""),
+             "all_errors_so_far: " + json.dumps((fix or {}).get("history") or [], ensure_ascii=False, separators=(",", ":"))]
+    for key in ("action", "actions", "input_fields", "outputs", "project_read_action", "project_fields",
+                "project_settings", "project_filters", "connection_used", "working_connections"):
+        if facts.get(key) not in (None, "", []):
+            label = {"action": "action_tried", "actions": "connector_actions", "input_fields": "action_input_fields",
+                     "outputs": "action_outputs"}.get(key, key)
+            lines.append("{}: {}".format(label, json.dumps(facts[key], ensure_ascii=False, separators=(",", ":"))))
+    block = "<forge_job>\n" + "\n".join(lines) + "\n</forge_job>"
+    if re.search(r"<forge_job>.*?</forge_job>", base_task, re.S):
+        return re.sub(r"<forge_job>.*?</forge_job>", lambda _m: block, base_task, count=1, flags=re.S)
+    return base_task + "\n\n" + block
 
 
 def python_gave_up(state, index, reason):
@@ -5557,6 +6535,8 @@ def python_job_done(ctx, row, state):
         ctx.result.update({"call_forge": True, "forge_job": job, "forge_message_ts": state.get("card_ts", ""),
                            "genie_folder_id": str(state.get("folder_id") or ""), "forge_task_instructions": ""})
         return True
+    if job == JOB_SKILL and state.get("fixing"):
+        return False                                     # Integra is repairing this skill's plan entry
     if job == JOB_SKILL and skill_builder_mode(ctx.input.get("skill_builder")) == "python":
         tried = list(state.get("py_tried") or [])
         ckpt = state.get("py_ckpt") if (state.get("py_ckpt") or {}).get("index") == index else None
@@ -5571,20 +6551,38 @@ def python_job_done(ctx, row, state):
         spec = ctx.part("s{}".format(index)).get("spec") if (index not in tried or ckpt) else None
         if not spec:
             return False
+        spec = with_project_action(ctx, row, state, spec)
+        returns_mode = skill_returns_mode(ctx.input.get("skill_returns"))
+        if returns_mode == "fields":
+            spec = with_project_fields(ctx, row, state, spec)
         if not ckpt:
             state["py_tried"] = tried + [index]         # a crash or a timeout never repeats the attempt
         state["py_ckpt"] = dict(ckpt or {"index": index}, running=True)
         ctx.save(row, {"forge_state": state})
         started = time.time()
+        facts = {}
+        connections = dict(state.get("connections") or {})
+        connector_key = str(spec.get("connector") or spec.get("connection_provider") or "").strip()
+        if spec.get("connection_id") and connector_key:      # the AI repair picked another working connection
+            connections[connector_key] = {"id": str(spec["connection_id"]), "name": ""}
         mcp = McpClient(token, "forge-{}-s{}".format(re.sub(r"[^A-Za-z0-9]+", "-", ctx.key), index), timeout=20)
         mcp.deadline = started + SKILL_TIME_BUDGET + 10     # the Workato Python step is cut at 90 seconds
         try:
             out = build_skill(mcp, spec, row.get("genie_name") or "", state.get("folder_id"),
-                              state.get("connections"), budget=SKILL_TIME_BUDGET, yield_after=SKILL_YIELD_AFTER,
+                              connections, budget=SKILL_TIME_BUDGET, yield_after=SKILL_YIELD_AFTER,
+                              shape=skill_shape_mode(ctx.input.get("skill_shape")),
+                              verify=(skill_tester(ctx, row, state, spec, deadline=mcp.deadline)
+                                      if skill_test_mode(ctx.input.get("skill_test")) == "on" else None),
+                              returns_mode="record" if returns_mode == "record" else "fields", facts=facts,
                               checkpoint={k: v for k, v in (ckpt or {}).items() if k not in ("index", "running")})
         except (SkillUnsupported, SkillFailed) as exc:
             state.pop("py_ckpt", None)
             python_gave_up(state, index, str(exc))
+            if start_repair(ctx, row, state, index, spec, str(exc), facts, mcp):
+                ctx.save(row, {"forge_state": state})
+                ctx.warnings.append("Python could not build '{}': {}. Integra is asked to correct the plan (round {})".format(
+                    spec.get("name"), _text(str(exc), 160), state["fixing"]["round"]))
+                return False
             ctx.save(row, {"forge_state": state})
             ctx.warnings.append("Python did not build '{}', Integra will: {}".format(spec.get("name"), _text(str(exc), 200)))
             return False
@@ -5605,12 +6603,23 @@ def python_job_done(ctx, row, state):
                                "genie_folder_id": str(state.get("folder_id") or ""), "forge_task_instructions": ""})
             return True
         state.pop("py_ckpt", None)
+        tested = out.get("tested") or {}
+        if tested and tested.get("ok") is False and start_repair(
+                ctx, row, state, index, spec, "the skill was built (recipe {}) but its test run went wrong: {}".format(
+                    out.get("recipe_id"), tested.get("text")), facts, mcp):
+            # a skill whose test run errs is not put on the genie: Integra corrects the plan, Python builds it again
+            ctx.save(row, {"forge_state": state})
+            ctx.warnings.append("'{}' was built but its test run went wrong (recipe {} is left aside); Integra is asked "
+                                "to correct the plan (round {})".format(spec.get("name"), out.get("recipe_id"),
+                                                                        state["fixing"]["round"]))
+            return False
         fields = {"forge_status": "success", "forge_error": "", "forge_genie_id": "", "forge_plan_json": "",
                   "forge_project_knowledge": "",
                   "forge_summary": "{} (Python)".format(out["summary"]),
-                  "forge_skills_json": json.dumps([{
+                  "forge_skills_json": json.dumps([dict({
                       "handle": out["handle"], "name": spec.get("name"), "recipe_id": out["recipe_id"],
-                      "save_status": out["save_status"]}])}       # the description is in the plan row already
+                      "save_status": out["save_status"]},            # the description is in the plan row already
+                      **({"tested": out["tested"]} if out.get("tested") else {}))])}
     elif job == JOB_GENIE and genie_creator_mode(ctx.input.get("genie_creator")) == "python":
         shared = []
         handle = str(ctx.input.get("analyst_skill_handle") or "").strip()
@@ -5721,34 +6730,62 @@ def handle_integra_result(ctx):
         if job == JOB_PLAN:
             raw_plan = ctx.input.get("forge_plan_json")
             plan = _integra_plan(raw_plan)
+            knowledge = ctx.input.get("forge_project_knowledge")
+            blank = (not str(raw_plan or "").strip() and not summary and not str(knowledge or "").strip())
+            bad = ""
             if error or plan_unreadable(raw_plan):
-                reason = "Integra returned an unreadable plan."
-                return ctx.retry_integra(row, state, error or (reason + " " + summary).strip())
+                bad = error or ("Integra returned an unreadable plan. " + summary).strip()
+            elif not plan and blank:
+                # 2026-12-08 live: Integra said success with every field empty. That is no answer (an "Add skills"
+                # run used to read it as "nothing missing")
+                bad = "Integra sent an empty answer (no plan, no summary)."
+            elif not plan and not state.get("add_to"):
+                bad = ("Integra returned no skills in the plan. " + summary).strip()
+            if bad and int(state.get("retry_count") or 0) + 1 >= PLAN_FALLBACK_AFTER and not state.get("data_tables_only"):
+                fallback, fallback_notes = python_plan(ctx, row, state)
+                if fallback or state.get("add_to"):
+                    ctx.warnings.append("plan made by the console from the project's recipes: " + _text(bad, 200))
+                    plan, knowledge, summary, bad = fallback, fallback_notes, "Planned by the console from the recipes.", ""
+                    state["plan_by"] = "console"
+                    if not plan:                     # add skills: the genie already has one for every record
+                        summary = ""
+            if bad:
+                return ctx.retry_integra(row, state, bad + " Asking again.")
             if state.get("add_to") and not plan:
                 clear_integra_retry(state)
                 state["job"] = JOB_DONE
                 ctx.save(row, {"status": STATUS_ADD_DONE, "forge_state": state})
                 ctx.done(":information_source: Integra found no skill that this genie doesn't "
                          "already have." + (" It said: " + _text(summary, 300) if detail and summary else ""))
+                clean_up_setup(ctx, ctx.key, row)
                 return "build"
-            if not plan:
-                return ctx.retry_integra(row, state, ("Integra returned no skills in the plan. " + summary).strip())
             clear_integra_retry(state)
-            notes = cap_lines(ctx.input.get("forge_project_knowledge"), NOTES_MAX)
+            notes = cap_lines(knowledge, NOTES_MAX)
             ctx.save_part("notes", {"status": "notes"}, {"text": notes})
             for index, spec in enumerate(plan):
                 ctx.save_part("s{}".format(index),
                               {"status": "planned", "genie_name": spec["name"]},
                               {"spec": bound(spec)})
             state.update({"plan": [{"name": spec["name"],
-                                    "about": _text(spec.get("description") or "", 75)}
+                                    "about": _text(spec.get("description") or "", 75),
+                                    "app": plan_app(spec)}
                                    for spec in plan],
                           "next": 0, "job": JOB_SKILL})
-            if not state.get("data_tables_only") and connections_mode(ctx.input.get("connections")) == "auto":
+            conn_mode = connections_mode(ctx.input.get("connections"))
+            picking = bool(state.get("add_to") or skill_mode(state) == SKILLS_PICK)
+            if not state.get("data_tables_only") and conn_mode != "off":
+                state["conn_mode"] = conn_mode
+            if not state.get("data_tables_only") and conn_mode in ("auto", "quiet") and picking:
+                # auto: the connections are worked out once the person has picked the skills, and only
+                # for the apps those skills read (handle_skills_pick)
+                state["conn_after_pick"] = True
+            elif not state.get("data_tables_only") and conn_mode != "off":
                 # A data_tables_only plan is only workato_db_table skills, which need no
                 # connection (see integra.md): skip resolving the project's own, so "No skills"
                 # with data_table_skills on never pauses for a connections pick.
-                ask = ctx.resolve_connections(row, state)
+                # ask: every app the project uses, as before; auto: only the apps the planned skills read.
+                ask = ctx.resolve_connections(row, state, conn_mode,
+                                              None if conn_mode == "ask" else plan_apps(state["plan"]))
                 if ask:
                     # The recipes use several connections for one app: ask once, before anything is
                     # built. Nothing more is handed to the loop until the answer comes back as a click.
@@ -5771,6 +6808,36 @@ def handle_integra_result(ctx):
                     ACTION_SKILLS_PICK, "Build selected skills", cancel=True,
                     skip=not state.get("add_to")))
                 return "build"
+
+        elif job == JOB_SKILL and state.get("fixing"):
+            # Integra's answer to a fix_skill job: a corrected plan entry for Python to build again
+            index = state.get("next", 0)
+            fixing = state["fixing"]
+            spec = ctx.part("s{}".format(index)).get("spec") or {}
+            fixed = fixed_spec(spec, ctx.input.get("forge_plan_json")) if not error else None
+            ask_again = fixed is None and int(fixing.get("tries") or 0) + 1 < FIX_TRIES and status != "failed"
+            if fixed is None and (error or summary):
+                fix_part = ctx.part("f{}".format(index)) or {}
+                fix_part["history"] = list(fix_part.get("history") or []) + [
+                    {"round": fixing.get("round", 1), "by": "integra", "error": _text(error or summary, 400)}]
+                try:
+                    ctx.save_part("f{}".format(index), {"status": "fixing"}, fit_facts(fix_part))
+                except Exception:                                                 # noqa: BLE001
+                    pass
+            if ask_again:
+                fixing["tries"] = int(fixing.get("tries") or 0) + 1        # an empty or unusable answer: ask again
+            elif fixed is None:
+                state.pop("fixing", None)                   # this round is over; Python's hand-over goes on as before
+                why = dict(state.get("py_why") or {})
+                if error or summary:
+                    why[str(index)] = _text("{} (AI repair: {})".format(why.get(str(index), ""), error or summary), 220)
+                    state["py_why"] = why
+            else:
+                ctx.save_part("s{}".format(index), {"status": "planned"}, {"spec": bound(fixed)})
+                state.pop("fixing", None)
+                state["py_tried"] = [i for i in state.get("py_tried") or [] if i != index]
+                state["plan"][index]["fixed"] = fixing.get("round", 1)
+            clear_integra_retry(state)
 
         elif job == JOB_SKILL:
             index = state.get("next", 0)
@@ -5800,19 +6867,23 @@ def handle_integra_result(ctx):
             if failure:
                 reason = "After {} automatic retr{}: {}".format(tries, "y" if tries == 1 else "ies", failure) if tries else failure
                 room = 70 if kind == "tools_missing" else 120
-                if (state.get("py_why") or {}).get(str(index)):
+                if (state.get("py_why") or {}).get(str(index)) and kind == "tools_missing":
+                    # Python's reason is the real one: Integra only failed because it had no tools
+                    reason = "Python could not build it: {}. Integra could not take over (its builder tools were " \
+                             "missing).".format(_text(state["py_why"][str(index)], 200))
+                elif (state.get("py_why") or {}).get(str(index)):
                     reason = "Integra: {} (Python tried first and said: {})".format(
                         _text(reason, room), _text(state["py_why"][str(index)], 90))
                 elif kind == "tools_missing":
                     reason = _text(reason, 200)
-                if kind == "tools_missing":
+                if kind == "tools_missing" and not (state.get("py_why") or {}).get(str(index)):
                     reason += " Check the Integra genie's tool settings."
                 reason = _text(reason, FAIL_DETAIL_CHARS)
                 entry.update({"state": "failed", "reason": reason})
                 outcome, status = {"spec": spec, "error": reason}, "failed"
             else:
                 entry.update({"state": "built", **{key: skill[key] for key in (
-                    "handle", "recipe_id", "save_status") if skill.get(key) not in (None, "")}})
+                    "handle", "recipe_id", "save_status", "tested") if skill.get(key) not in (None, "")}})
                 outcome, status = {"spec": spec, "result": bound(skill)}, "built"
             ctx.save_part("s{}".format(index), {"status": status}, outcome)
             forget_skill(state, index)
@@ -5942,6 +7013,7 @@ def handle_confirm(ctx):
     ctx.save(row, {"record_key": final_key, "status": STATUS_ACTIVE,
                    "system_prompt": persona.get("instructions", ""), "forge_state": state})
     ctx.result["record_key"] = final_key
+    clean_up_setup(ctx, ctx.click["key"])           # the genie is live: Integra's working rows are not needed
     note = ""
     if failed:
         note = ("\n:warning: Couldn't start {} skill recipe{}: {}. Start {} in Workato, or "
@@ -6188,18 +7260,38 @@ class Context(object):
             ("name", owner["name"]),
             ("mention", "<@{}>".format(slack_id) if slack_id else "")) if value}
 
-    def resolve_connections(self, row, state):
+    def resolve_connections(self, row, state, mode="auto", apps=None):
         """Work out which connection each app's skills should use (see choose_connections) and put
         the settled ones in state["connections"]. Returns what the person still has to decide: [] when
         nothing is ambiguous. Never raises: not being able to read the connections is a warning, and
-        Integra then picks its own, as it did before."""
+        Integra then picks its own, as it did before. apps (a set of app keys, e.g. {"salesforce"}) limits it
+        to those apps: an empty set = no app needs a connection, nothing is read; None = every app."""
+        if apps is not None and not apps:
+            state["connections"] = {}
+            return []
         folders = [p.get("folder_id") for p in _load_list(row.get("workato_projects")) if p.get("folder_id")]
-        used = recipe_connections(self.workato_token, folders, self.warnings)
+        recipe_ids = [r.get("id") for r in _load_list(row.get("recipes")) if isinstance(r, dict) and r.get("id")]
+        used = recipe_connections(self.workato_token, folders, self.warnings, recipe_ids)
+        if mode == "auto" and apps is not None:
+            listed = list_connections(self.workato_token, self.warnings)
+            if listed:
+                chosen, ask, none = choose_for_apps(apps, used, listed)
+                for app in none:
+                    self.warnings.append("connections: no working {} connection (all failed or lost): reconnect one in "
+                                         "Workato".format(provider_label(app)))
+                state["connections"] = chosen
+                return ask
         if not used:
             self.warnings.append("connections: couldn't read which connections the project's recipes use; "
                                  "Integra will pick its own")
             return []
-        chosen, ask = choose_connections(used, list_connections(self.workato_token, self.warnings))
+        if apps is not None:
+            used = {app: counts for app, counts in used.items() if app in apps}
+            if not used:
+                state["connections"] = {}
+                return []                      # the project's recipes use none for these apps: Integra picks
+        chosen, ask = choose_connections(used, list_connections(self.workato_token, self.warnings),
+                                         "several" if mode == "ask" else "tie")   # quiet (and auto without a listing)
         asked = {item["provider"] for item in ask}
         state["connections"] = {p: c for p, c in chosen.items() if p not in asked}
         return ask
@@ -6290,6 +7382,26 @@ class Context(object):
         """Pause, resume and delete: the person who created the genie, and nobody else."""
         if not is_creator(row, self.click["user_id"]):
             raise StepError("Only the person who created this genie can pause, resume or delete it.")
+
+    def delete_setup_parts(self, setup_key):
+        """Delete every part row of this setup (record_type forge_part, its thread stamp, a record_key that starts
+        forge:<stamp>:, so nothing else can match). Returns how many went. A failed one is a warning."""
+        stamp = str(setup_key or "")[len(DRAFT_PREFIX):] if str(setup_key or "").startswith(DRAFT_PREFIX) else ""
+        if not stamp:
+            return 0
+        rows, error = self.table.search({"$and": [{"record_type": {"$eq": PART_TYPE}},
+                                                  {"setup_thread_ts": {"$eq": stamp}}]}, 200)
+        if error:
+            self.warnings.append("clean-up: " + error)
+        deleted = 0
+        for found in rows:
+            if not str(found.get("record_key") or "").startswith("forge:{}:".format(stamp)):
+                continue
+            if self.table.delete(found):
+                deleted += 1
+            else:
+                self.warnings.append("clean-up: " + "; ".join(self.table.errors[-1:]))
+        return deleted
 
     def delete_row(self, row):
         """Hard-delete the genie's row from the data table."""
@@ -6479,16 +7591,22 @@ class Context(object):
         elif job == JOB_GENIE:
             attach = self.attach_list(state)
             notes = self.part("notes").get("text", "")
+        history = ()
+        if job == JOB_SKILL and not state.get("fixing") and state.get("next", 0) in (state.get("py_tried") or []):
+            history = (self.part("f{}".format(state.get("next", 0))) or {}).get("history") or ()
+        task = integra_task(row, self.key, state, shared, spec, attach, notes,
+                            naming=skill_naming_mode(self.input.get("skill_naming")) == "simple",
+                            connections=state.get("connections"),
+                            fields=skill_fields_mode(self.input.get("skill_fields")) == "all",
+                            digest=plan_digest_for(self, row, state), history=history)
+        if job == JOB_SKILL and state.get("fixing"):
+            task = integra_fix_task(task, spec, self.part("f{}".format(state.get("next", 0))), state["fixing"])
         self.result.update({
             "call_forge": True,
             "forge_job": state.get("job"),
             "forge_message_ts": card_ts,
             "genie_folder_id": str(state.get("folder_id") or ""),
-            "forge_task_instructions": integra_task(row, self.key, state, shared, spec, attach, notes,
-                                                 naming=skill_naming_mode(self.input.get("skill_naming")) == "simple",
-                                                 connections=state.get("connections"),
-                                                 fields=skill_fields_mode(self.input.get("skill_fields")) == "all",
-                                                 digest=plan_digest_for(self, row, state)),
+            "forge_task_instructions": task,
         })
 
     def retry_integra(self, row, state, error):
@@ -6767,9 +7885,21 @@ def main(input):
         # First thing, before any slow call: the person sees their click land.
         ctx.slack.update(click["channel"], click["message_ts"], loading,
                          loading_blocks(click["blocks"], loading))
+    plain_update, touched = ctx.slack.update, []
+
+    def watched_update(channel, ts, *args, **kwargs):
+        if ts == click["message_ts"]:
+            touched.append(ts)
+        return plain_update(channel, ts, *args, **kwargs)
+    ctx.slack.update = watched_update                      # notes whether the handler changed the clicked message
     try:
         step = handler(ctx)
         result["ok"] = True
+        if loading and click["blocks"] and click["message_ts"] and not touched \
+                and any("duplicate" in str(w) for w in ctx.warnings):
+            # a click the console ignored as a duplicate: put the message back as it was, without the loading line
+            plain_update(click["channel"], click["message_ts"], "Already done",
+                         [b for b in click["blocks"] if not is_loading_line(b)])
     except StepError as exc:
         step = "error"
         result["error"] = str(exc)

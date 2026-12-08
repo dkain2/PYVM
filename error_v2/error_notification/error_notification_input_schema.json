@@ -502,31 +502,36 @@
     "hint": "Writes the explanation and decides if the job is reprocessable (replaces Genie). Blank = built-in playbook and rules."
   },
   {
-    "control_type": "select",
-    "label": "AI (on / off)",
+    "control_type": "text",
+    "label": "AI write-up (on / off)",
     "name": "ai",
     "type": "string",
     "optional": true,
-    "pick_list": [
-      [
-        "On (default)",
-        "on"
-      ],
-      [
-        "Off",
-        "off"
-      ]
-    ],
-    "hint": "Blank = on: Azure OpenAI writes the explanation and decides whether a re-run would help (needs the Azure key). Off = no AI at all: Azure is never called and the alert is still written in full from the built-in playbook. Retries are then decided by matching the error text against the built-in keyword list (timeouts, rate limits, concurrency and locks, server and network errors ... retry; duplicates, validation, access, missing data ... do not). Add your own words in Retry keywords.",
-    "toggle_hint": "Select from list",
-    "toggle_field": {
-      "control_type": "text",
-      "label": "AI (on / off)",
-      "name": "ai",
-      "type": "string",
-      "optional": true,
-      "toggle_hint": "Use custom value"
-    }
+    "hint": "Blank = off. on = AI writes the 'What happened' part: plain words, under the hood, likely cause, next steps. off = no AI text anywhere in the email or in Slack. Does not change the re-run check (see AI re-run check)."
+  },
+  {
+    "control_type": "text",
+    "label": "AI re-run check (on / off)",
+    "name": "ai_reprocess",
+    "type": "string",
+    "optional": true,
+    "hint": "Blank = on. on = AI looks at the error and says if running the job again would fix it, and why. off = no AI: a built-in keyword list decides instead (timeouts, rate limits ... yes; bad data, access ... no)."
+  },
+  {
+    "control_type": "text",
+    "label": "Recipe line position",
+    "name": "recipe_line",
+    "type": "string",
+    "optional": true,
+    "hint": "Blank = after_records: the 'Recipe: ...' line and its one-line summary come after the failed records table. top = right under the error box (the old place)."
+  },
+  {
+    "control_type": "text",
+    "label": "Send alert by (both / email / slack)",
+    "name": "notify_via",
+    "type": "string",
+    "optional": true,
+    "hint": "Blank = both: email and Slack. email = email only, no Slack post. slack = Slack only, no email (needs a Slack channel ID; without one the email is still sent)."
   },
   {
     "control_type": "select",
@@ -768,7 +773,7 @@
     "name": "show_sections",
     "type": "string",
     "optional": true,
-    "hint": "Comma-separated sections to ADD to the Detail level, e.g. kpis,details. Names: hero = header: priority, recipe name, one-line headline, pills, greeting; error = the error message (facts such as Total Records are laid out as a small table); records = the failed records table, with error-code counts; status = at a glance: the pills (priority, retry, kind of error, repeats, records, time); only with header layout error; flow = Source > Workato step > Target, with the failing hop marked; kpis = thin number tiles under it: records processed, failed, success rate, retries, runs with errors, retry success; story = what happened: in plain words, under the hood, likely cause, next steps; signals = things worth knowing: reprocessable?, retry result, recipe changed recently, same error elsewhere; history = failure history of this recipe: trend, 30-day chart, recent similar failures, most common errors; job = Workato job and recipe: status, duration, slowest step, recipe state, last jobs; details = technical details: failure, Workato ids (links), systems, handling; actions = buttons: view job, open recipe, error file, runbook, error log. Also accepted: pills = status, glance = status, buttons = actions, links = actions, technical = details, tech = details, message = error, pipeline = flow, header = hero, trend = history, workato = job, tiles = kpis, table = records, rows = records, insights = signals, summary = story, explanation = story. Used by the new look only."
+    "hint": "Comma-separated sections to ADD. 'What happened' (story), 'Signals worth knowing' (signals) and 'Workato job & recipe' (job) are hidden unless you add them here, e.g. job,signals. all = show every section of the Detail level. story also needs AI write-up = on. Names: hero = header: priority, recipe name, one-line headline, pills, greeting; error = the error message (facts such as Total Records are laid out as a small table); records = the failed records table, with error-code counts; status = at a glance: the pills (priority, retry, kind of error, repeats, records, time); only with header layout error; flow = Source > Workato step > Target, with the failing hop marked; kpis = thin number tiles under it: records processed, failed, success rate, retries, runs with errors, retry success; story = what happened: in plain words, under the hood, likely cause, next steps; signals = things worth knowing: reprocessable?, retry result, recipe changed recently, same error elsewhere; history = failure history of this recipe: trend, 30-day chart, recent similar failures, most common errors; job = Workato job and recipe: status, duration, slowest step, recipe state, last jobs; details = technical details: failure, Workato ids (links), systems, handling; actions = buttons: view job, open recipe, error file, runbook, error log. Also accepted: pills = status, glance = status, buttons = actions, links = actions, technical = details, tech = details, message = error, pipeline = flow, header = hero, trend = history, workato = job, tiles = kpis, table = records, rows = records, insights = signals, summary = story, explanation = story. Used by the new look only."
   },
   {
     "control_type": "text",

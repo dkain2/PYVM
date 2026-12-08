@@ -1,0 +1,83 @@
+{
+ "attachments": [
+  {
+   "color": "#F59E0B",
+   "blocks": [
+    {
+     "type": "header",
+     "block_id": "rs_header",
+     "text": {
+      "type": "plain_text",
+      "text": ":stop2: Stopped \u00b7 Retool Access GSheet Trigger",
+      "emoji": true
+     }
+    },
+    {
+     "type": "context",
+     "block_id": "rs_meta",
+     "elements": [
+      {
+       "type": "mrkdwn",
+       "text": ":hourglass_flowing_sand: Idle *23 days* (last run 14 Nov)  \u00b7  :bust_in_silhouette: Dheeraj Kain  \u00b7  1,234 jobs \u00b7 56,789 tasks  \u00b7  DEVELOPMENT"
+      }
+     ]
+    },
+    {
+     "type": "section",
+     "block_id": "rs_lead",
+     "text": {
+      "type": "mrkdwn",
+      "text": "Hi <@U038ZCDAY6P>, I stopped <https://app.workato.com/recipes/82515765|Retool Access GSheet Trigger> to save tasks.\n*Still need it?* Pick one and I'll start it again."
+     }
+    },
+    {
+     "type": "context",
+     "block_id": "rs_ask_date_hint",
+     "elements": [
+      {
+       "type": "mrkdwn",
+       "text": "Pick the last day it should run. I'll stop it that day and let you know."
+      }
+     ]
+    },
+    {
+     "type": "actions",
+     "block_id": "rs_ask_date",
+     "elements": [
+      {
+       "type": "datepicker",
+       "action_id": "recipe_stopper_date",
+       "initial_date": "2027-01-06",
+       "placeholder": {
+        "type": "plain_text",
+        "text": "Keep running until\u2026",
+        "emoji": true
+       }
+      },
+      {
+       "type": "button",
+       "action_id": "recipe_stopper_until",
+       "text": {
+        "type": "plain_text",
+        "text": ":floppy_disk: Save date",
+        "emoji": true
+       },
+       "value": "{\"v\":1,\"r\":\"82515765\",\"n\":\"Retool Access GSheet Trigger\",\"d\":\"2026-12-07\",\"u\":\"2027-01-06\",\"l\":\"https://app.workato.com/recipes/82515765\"}",
+       "style": "primary"
+      },
+      {
+       "type": "button",
+       "action_id": "recipe_stopper_back",
+       "text": {
+        "type": "plain_text",
+        "text": "Back",
+        "emoji": true
+       },
+       "value": "{\"v\":1,\"r\":\"82515765\",\"n\":\"Retool Access GSheet Trigger\",\"d\":\"2026-12-07\",\"u\":\"2027-01-06\",\"l\":\"https://app.workato.com/recipes/82515765\"}"
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}

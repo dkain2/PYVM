@@ -41,7 +41,7 @@ sys.path.insert(0, HERE)
 import health_check as hc  # noqa: E402
 
 TABLE = "tbl-snapshots"
-FIELDS = {name: "f-" + name for name in hc.STORE_COLUMNS}
+FIELDS = {name: "f-" + name for name in hc.STORE_COLUMNS + (hc.RECORD_TYPE_COLUMN,)}
 DAY1 = "2026-12-03T00:30:00+00:00"     # 06:00 IST on 3 Dec
 DAY2 = "2026-12-04T00:30:00+00:00"     # 06:00 IST on 4 Dec
 
@@ -52,6 +52,7 @@ def recipe(rid, name, tasks, ok=0, fail=0, running=True, created="2025-01-01T00:
     return {"id": rid, "name": name, "lifetime_task_count": tasks, "job_succeeded_count": ok,
             "job_failed_count": fail, "running": running, "created_at": created, "updated_at": updated,
             "last_run_at": last_run, "version_no": version, "version_author_name": "Dev Person",
+            "version_author_email": "dev.person@coursera.org",
             "version_comment": "a fix", "stop_cause": stop_cause, "stopped_at": stopped_at, "project_id": project_id,
             "folder_id": 9, "trigger_application": "clock"}
 
@@ -68,7 +69,7 @@ class World:
         self.usage = "denied"             # denied | ok
         self.usage_data = None
         self.lookups = {}                 # table id -> rows ({"data": {...}})
-        self.columns = list(hc.STORE_COLUMNS)
+        self.columns = list(hc.STORE_COLUMNS) + [hc.RECORD_TYPE_COLUMN]
         self.fail_paths = set()
         self.page_size_seen = []
 
@@ -98,6 +99,17 @@ class World:
             return data["me"], None, 200
         if path == "/api/recipes":
             return self.paged(data["recipes"], query, "items")
+        m = re.match(r"^/api/recipes/(\d+)$", path)
+        if m:                                     # one recipe, one version: versions[rid][version_no] overrides
+            rid = int(m.group(1))
+            rec = next((r for r in data["recipes"] if r["id"] == rid), None)
+            if rec is None:
+                return None, path + " 404: not found", 404
+            version = int(query.get("version_no", [rec["version_no"]])[0])
+            override = data.get("versions", {}).get(rid, {})
+            if override and version not in override:
+                return None, path + " 404: not found", 404
+            return dict(rec, version_no=version, **override.get(version, {})), None, 200
         if re.match(r"^/api/recipes/\d+/jobs$", path):
             rid = int(path.split("/")[3])
             return {"items": data["jobs"].get(rid, []), "job_count": 1}, None, 200
@@ -220,8 +232,7 @@ def base_world():
 def run(w, now, **extra):
     hc.http_call = w
     inp = {"workato_prod_api_token": "tok-prod", "workato_dev_api_token": "tok-dev", "snapshot_table_id": TABLE,
-           "now": now, "use_legacy": "no", "legacy_totals_table_id": "", "legacy_recipes_table_id": "",
-           "totals_lookup_table_id": "none", "dev_anomalies": "yes", "dev_genies": "yes"}
+           "now": now, "dev_anomalies": "yes", "dev_genies": "yes"}
     inp.update(extra)
     return hc.main(inp)
 
@@ -343,22 +354,19 @@ class TestHelpers(Base):
                  date(2026, 12, 3): {"r": {"1": [300, 0, 0, 1, 1, "a"]}}}
         self.assertEqual(hc.per_day_deltas(snaps), {"1": [(date(2026, 12, 3), 100.0)]})
 
-    def test_legacy_daily_takes_last_total_of_each_date(self):
-        rows = [{"date": "2026-06-24", "devtotaltaskusage": "4099398", "prodtotaltaskusage": "148803913"},
-                {"date": "2026-06-25", "devtotaltaskusage": "4099424", "prodtotaltaskusage": "148806309"},
-                {"date": "2026-06-25", "devtotaltaskusage": "4099455", "prodtotaltaskusage": "148806866"}]
-        out = hc.legacy_daily(rows)
+    def test_usage_daily_takes_the_largest_total_of_each_date(self):
+        rows = [{"date": "2026-06-24", "dev_lifetime_task_count": 4099398, "prod_lifetime_task_count": 148803913},
+                {"date": "2026-06-25", "dev_lifetime_task_count": 4099424, "prod_lifetime_task_count": 148806309},
+                {"date": "2026-06-25", "dev_lifetime_task_count": 4099455, "prod_lifetime_task_count": 148806866}]
+        out = hc.usage_daily(rows)
         self.assertEqual(out["prod"][date(2026, 6, 25)], 148806866 - 148803913)
         self.assertEqual(out["dev"][date(2026, 6, 25)], 57)
 
-    def test_legacy_counters_names_and_positions(self):
-        named = [{"recipeid": "82515765", "recipename": "Retool", "currenttaskusage": "101",
-                  "differencecurrenttaskusageprevioustaskusage": "21", "env": "dev", "failedjobcount": "0"}]
-        positional = [{"col1": "7", "col2": "X", "col3": "50", "col4": "5", "col5": "prod", "col6": "2"}]
-        out = hc.legacy_counters(named + positional)
-        self.assertEqual(out["dev"]["82515765"][0], 101)
-        self.assertEqual(out["dev"]["82515765"][6], 21)
-        self.assertEqual(out["prod"]["7"], [50, None, 2, None, None, "X", 5])
+    def test_recorded_zero_beats_a_lifetime_delta(self):
+        rows = [{"date": "2026-12-01", "dev_lifetime_task_count": 0},
+                {"date": "2026-12-02", "dev_lifetime_task_count": 50, "dev_daily_task_usage": 0},
+                {"date": "2026-12-03", "dev_lifetime_task_count": 76}]
+        self.assertEqual(hc.usage_daily(rows)["dev"], {date(2026, 12, 2): 0, date(2026, 12, 3): 26})
 
     def test_bad_connections(self):
         cons = [{"id": 1, "authorization_status": "exception"},
@@ -415,13 +423,13 @@ class TestStore(Base):
         w = base_world()
         w.env_data["prod"]["recipes"] = [recipe(i, "A long recipe name number {}".format(i), i * 10)
                                          for i in range(1, 500)]
-        out = run(w, DAY1)
+        out = run(w, DAY1, payload_chars="5000")
         self.assertTrue(out["snapshot_saved"])
         prod_parts = w.kinds("recipes", "prod")
         self.assertGreater(len(prod_parts), 1)
-        self.assertTrue(all(len(r["payload"]) <= hc.CELL for r in prod_parts))
+        self.assertTrue(all(len(r["payload"]) <= 5000 for r in prod_parts))
         # a second run on the same day replaces, not adds
-        out = run(w, DAY1.replace("00:30", "03:30"))
+        out = run(w, DAY1.replace("00:30", "03:30"), payload_chars="5000")
         self.assertEqual(len(w.kinds("recipes", "prod")), len(prod_parts))
         ctx = hc.Ctx(hc.settings({})[0], timezone.utc, hc.parse_dt(DAY2))
         store = hc.Store(ctx, hc.Api(ctx, "dev", "tok-dev"), TABLE)
@@ -432,7 +440,7 @@ class TestStore(Base):
     def test_missing_part_is_skipped(self):
         w = base_world()
         w.env_data["prod"]["recipes"] = [recipe(i, "Recipe name {}".format(i), i) for i in range(1, 500)]
-        run(w, DAY1)
+        run(w, DAY1, payload_chars="5000")
         victim = [r for r in w.kinds("recipes", "prod") if r["part"] == 2][0]
         w.rows.remove(victim)
         out = run(w, DAY2)
@@ -732,51 +740,25 @@ class TestUsage(Base):
         self.assertTrue(out["ok"])
 
 
-class TestLegacy(Base):
-    def test_first_run_from_old_tables(self):
-        w = base_world()
-        w.lookups["3970630"] = [{"data": {"Date": "2026-12-02", "Dev Total Task Usage": "4000",
-                                          "Prod Total Task Usage": "85500000"}},
-                                {"data": {"Date": "2026-12-03", "Dev Total Task Usage": "4100",
-                                          "Prod Total Task Usage": "85600000"}}]
-        w.lookups["4936309"] = [{"data": {"Recipe ID": "1", "Recipe Name": "Braze User Sync",
-                                          "Current Task Usage": "84920000",
-                                          "Difference: Current Task Usage - Previous Task Usage": "79140",
-                                          "env": "prod", "Failed Job Count": "8"}}]
-        hc.http_call = w
-        out = hc.main({"workato_prod_api_token": "tok-prod", "workato_dev_api_token": "tok-dev", "now": DAY2,
-                       "envs": "prod", "save_snapshot": "no"})
-        self.assertTrue(out["ok"], out["error"])
-        top = {r["id"]: r for r in out["top_recipes"]}
-        self.assertEqual(top["1"]["tasks_today"], 80000)
-        self.assertEqual(top["1"]["tasks_yesterday"], 79140)
-        self.assertEqual(out["baseline_source"], "old lookup table")
-        self.assertIn("100,000", out["html_full"])          # 3 Dec from the old totals table on the chart
-
-    def test_120_day_dev_chart_prefers_recorded_usage_and_keeps_gaps(self):
+class TestHistory(Base):
+    def test_120_day_dev_chart_from_usage_rows_keeps_gaps(self):
         w = base_world()
         today = date(2026, 12, 4)
-        w.lookups["3970630"] = []
         for i in range(120):
             day = today - timedelta(days=119 - i)
-            if i != 5:
+            if i != 5 and day < today:
                 value = 0 if i == 0 else (264713 if i == 30 else 420)
-                w.lookups["3970630"].append({"data": {"Date": day.isoformat(), "Dev Daily Task Usage": value}})
-        out = run(w, DAY2, envs="dev", use_legacy="yes", sections="trend",
-                  legacy_totals_table_id="3970630", save_snapshot="no")
+                w.rows.append(dict(snapshot_row("all", day.isoformat(), "daily_task_usage",
+                                                {"date": day.isoformat(), "dev_daily_task_usage": value}),
+                                   **{"$record_id": "u{}".format(i)}))
+        out = run(w, DAY2, envs="dev", sections="trend", save_snapshot="no")
         html = out["html"]
-        self.assertIn("119 of 120 days recorded", html)
+        self.assertIn("118 of 120 days recorded", html)                  # 12 Aug skipped, today not saved yet
         self.assertIn("log scale", html)
         self.assertIn('title="2026-08-07: 0"', html)
         self.assertIn('title="2026-08-12: no record"', html)
         self.assertEqual(html.count(' title="20'), 120)           # one cell, one hover title, per day
-        self.assertIn('title="2026-12-04: 420"', html)
-
-    def test_recorded_zero_beats_a_lifetime_delta(self):
-        rows = [{"date": "2026-12-01", "devtotaltaskusage": 0},
-                {"date": "2026-12-02", "devtotaltaskusage": 50, "devdailytaskusage": "0"},
-                {"date": "2026-12-03", "devtotaltaskusage": 76}]
-        self.assertEqual(hc.legacy_daily(rows)["dev"], {date(2026, 12, 2): 0, date(2026, 12, 3): 26})
+        self.assertFalse([c for c in w.calls if "/lookup_tables/" in c[1]])     # no lookup table is read
 
     def test_old_step_inputs(self):
         w = base_world()
@@ -790,49 +772,72 @@ class TestLegacy(Base):
             self.assertIn(key, out)
 
 
-class TestDailyTotals(Base):
-    """The row recipe step 4 used to add to lookup table 3970630 is added by the step itself."""
+class TestRecords(Base):
+    """The shared records table: every row labelled with record_type, the day's usage row."""
 
-    def posts(self, w):
-        return [c for c in w.calls if c[0] == "POST" and "/lookup_tables/" in c[1]]
+    def usage_rows(self, w):
+        return sorted((r for r in w.rows if r["kind"] == "daily_task_usage"), key=lambda r: r["snapshot_date"])
 
-    def test_row_written_with_the_old_columns(self):
+    def test_every_row_has_a_unique_record_id(self):
         w = base_world()
-        w.lookups["3970630"] = []
+        w.columns.append("record_id")
+        hc_fields = dict(FIELDS, record_id="f-record_id")
+        old = dict(FIELDS)
+        FIELDS.update(hc_fields)
+        try:
+            run(w, DAY1, payload_chars="1000")
+            run(w, DAY1, payload_chars="1000")                     # a re-run replaces, so keys stay unique
+        finally:
+            FIELDS.clear()
+            FIELDS.update(old)
+        keys = [r["record_id"] for r in w.rows]
+        self.assertEqual(len(keys), len(set(keys)))
+        self.assertIn("daily_task_usage:all:2026-12-03:1", keys)
+        self.assertTrue(any(k.startswith("recipe_task_snapshot:prod:2026-12-03:") for k in keys))
+
+    def test_every_row_has_a_record_type(self):
+        w = base_world()
         run(w, DAY1)
-        bump(w, "prod", 1, tasks=5000)
-        out = run(w, DAY2, totals_lookup_table_id="3970630")
-        self.assertTrue(out["daily_totals_written"])
-        row = w.lookups["3970630"][-1]["data"]
-        self.assertEqual(row["Date"], out["report_date"])
-        self.assertEqual(row["Prod Daily Task Usage"], str(out["prod_daily_task_usage"]))
-        self.assertEqual(row["Prod Total Task Usage"], str(out["prod_lifetime_task_count"]))
-        self.assertEqual(row["dev_recipe_count"], str(out["dev_recipe_count"]))
-        self.assertEqual(set(row) - {c for c, _ in hc.TOTALS_COLUMNS}, set())
+        types = {(r["kind"], r["record_type"]) for r in w.rows}
+        self.assertEqual(types, {("recipes", "recipe_task_snapshot"), ("genies", "genie_snapshot"),
+                                 ("totals", "env_health_totals"), ("daily_task_usage", "daily_task_usage")})
 
-    def test_not_twice_on_one_day(self):
+    def test_day_usage_row_replaces_itself(self):
         w = base_world()
-        w.lookups["3970630"] = []
-        extra = dict(totals_lookup_table_id="3970630", use_legacy="yes", legacy_totals_table_id="3970630")
-        run(w, DAY1, **extra)
-        out = run(w, DAY1, **extra)
-        self.assertEqual(len(w.lookups["3970630"]), 1)
-        self.assertFalse(out["daily_totals_written"])
-        self.assertTrue(any("already has a row" in x for x in out["warnings"]))
+        run(w, DAY1)
+        out = run(w, DAY1)
+        rows = self.usage_rows(w)
+        self.assertEqual(len(rows), 1)
+        self.assertTrue(out["daily_usage_saved"])
+        payload = json.loads(rows[0]["payload"])
+        self.assertEqual(rows[0]["env"], "all")
+        self.assertEqual(payload["date"], out["report_date"])
+        self.assertEqual(payload["prod_lifetime_task_count"], out["prod_lifetime_task_count"])
+        self.assertEqual(payload["dev_recipe_count"], out["dev_recipe_count"])
+        self.assertFalse([c for c in w.calls if "/lookup_tables/" in c[1]])     # no lookup table at all
+        run(w, DAY1, daily_usage_record="no")
+        self.assertEqual(len(self.usage_rows(w)), 1)                       # off: the earlier row is left as it was
 
-    def test_off_and_read_only(self):
+    def test_long_payloads_are_split_under_the_long_text_limit(self):
         w = base_world()
-        w.lookups["3970630"] = []
-        run(w, DAY1)                                                          # none (the test default)
-        run(w, DAY1, totals_lookup_table_id="3970630", save_snapshot="no")    # read-only run
-        self.assertEqual(self.posts(w), [])
+        w.env_data["prod"]["recipes"] += [recipe(500 + i, "Recipe número {} with a long name".format(i), i)
+                                          for i in range(400)]
+        run(w, DAY1)
+        rows = [r for r in w.rows if r["kind"] == "recipes" and r["env"] == "prod"]
+        self.assertGreater(len(rows), 1)
+        self.assertTrue(all(len(r["payload"]) <= 9500 for r in rows))
+        self.assertTrue(all(len(r["payload"].encode("utf-8")) == len(r["payload"]) for r in rows))   # ASCII only
+        out = run(w, DAY2)
+        self.assertEqual(out["baseline_source"], "snapshot")               # read back whole
+        cfg, warns = hc.settings({"payload_chars": "60000"})
+        self.assertEqual(cfg["payload_chars"], 10000)                      # never over the column limit
 
-    def test_failure_is_a_warning(self):
-        w = base_world()                                                      # no such table: 404
-        out = run(w, DAY1, totals_lookup_table_id="999")
-        self.assertTrue(out["ok"])
-        self.assertFalse(out["daily_totals_written"])
-        self.assertTrue(any("not added to lookup table 999" in x for x in out["warnings"]))
+    def test_a_table_without_record_type_still_works(self):
+        w = base_world()
+        w.columns = list(hc.STORE_COLUMNS)
+        out = run(w, DAY1)
+        self.assertTrue(out["snapshot_saved"])
+        self.assertTrue(all("record_type" not in r for r in w.rows))
 
 
 class TestLayout(Base):
@@ -950,6 +955,130 @@ class TestDeclutter(Base):
         self.assertEqual(both["declutter_count"], 3)
         self.assertEqual(run(self.declutter_world(), DAY2, report_date=friday,
                              declutter_on="Monday")["declutter_count"], 0)
+
+    def test_owner_and_project_columns(self):
+        w = self.declutter_world()
+        w.env_data["dev"]["versions"] = {
+            103: {1: {"version_author_name": "Asha Rao", "version_author_email": "asha@coursera.org"}},
+            # contractor wrote version 1, version 2 is missing, version 3 (the newest) comes with the recipe list
+            107: {1: {"version_author_name": "Vendor", "version_author_email": "x@vendor.com"}},
+            105: {1: {"version_author_name": "Vendor", "version_author_email": "x@vendor.com"},
+                  2: {"version_author_name": "Vendor", "version_author_email": "x@vendor.com"},
+                  3: {"version_author_name": "Vendor", "version_author_email": "x@vendor.com"}},
+        }
+        w.env_data["dev"]["recipes"] = [dict(r, version_author_email="x@vendor.com")
+                                        if r["id"] == 105 else r for r in w.env_data["dev"]["recipes"]]
+        out = run(w, DAY2, declutter_on="daily")
+        owners = {x["name"] + "/" + x["folder"]: (x["owner"], x["owner_email"]) for x in out["declutter"]}
+        self.assertEqual(owners["Old Poc/Sync"], ("Asha Rao", "asha@coursera.org"))
+        self.assertEqual(owners["Steady Sync/Archive"], ("Dev Person", "dev.person@coursera.org"))
+        self.assertFalse([c for c in w.calls if "/api/recipes/107?" in c[1] and "version_no=3" in c[1]])
+        self.assertEqual(owners["Scratch One/"], ("", ""))                       # never guessed
+        html = out["html_full"]
+        for head in (">Project</th>", ">Folder</th>", ">Recipe</th>", ">Owner</th>", ">Last run</th>"):
+            self.assertIn(head, html)
+        self.assertIn(">Asha Rao</td>", html)
+        self.assertIn(">unknown</span>", html)
+        self.assertEqual(html.count('href="https://app.workato.com/recipes?fid=90">P1</a>'), 1)   # once per project
+        # owner_email_domain none = the author of version 1, whoever it is
+        out = run(w, DAY2, declutter_on="daily", owner_email_domain="none")
+        self.assertEqual({x["name"]: x["owner"] for x in out["declutter"]}["Scratch One"], "Vendor")
+
+    def version_calls(self, w, rid=None):
+        pat = r"/api/recipes/{}\?".format(rid if rid else r"\d+")
+        return [c for c in w.calls if re.search(pat, c[1])]
+
+    def owner_rows(self, w):
+        return [r for r in w.rows if r["kind"] == "recipe_owners"]
+
+    def test_owners_are_remembered_and_looked_up_once(self):
+        w = self.declutter_world()
+        w.env_data["dev"]["versions"] = {
+            103: {1: {"version_author_name": "Asha Rao", "version_author_email": "asha@coursera.org"}},
+            105: {1: {"version_author_name": "Vendor", "version_author_email": "x@vendor.com"},
+                  2: {"version_author_name": "Vendor", "version_author_email": "x@vendor.com"}}}
+        w.env_data["dev"]["recipes"] = [dict(r, version_author_email="x@vendor.com")
+                                        if r["id"] == 105 else r for r in w.env_data["dev"]["recipes"]]
+        first = run(w, DAY2, declutter_on="daily")
+        self.assertGreater(first["declutter_owner_calls_made"], 0)
+        rows = self.owner_rows(w)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["record_type"], "recipe_owner")
+        cache = json.loads(rows[0]["payload"])["o"]
+        self.assertEqual(cache["103"], ["Asha Rao", "asha@coursera.org", 1])
+        self.assertEqual(cache["105"], ["", "", 3])                       # none up to v3: remembered as none
+        # the next run (another day): everything from the cache, no version calls, still one row kept
+        before = len(self.version_calls(w))
+        again = run(w, "2026-12-05T00:30:00+00:00", declutter_on="daily")
+        self.assertEqual(len(self.version_calls(w)), before)
+        self.assertEqual(again["declutter_owner_calls_made"], 0)
+        self.assertEqual(again["declutter_owners_cached"], 3)
+        self.assertEqual({x["name"]: x["owner"] for x in again["declutter"]}["Old Poc"], "Asha Rao")
+        self.assertEqual(len(self.owner_rows(w)), 1)
+
+    def test_a_recipe_without_owner_is_looked_at_again_from_its_new_versions_only(self):
+        w = self.declutter_world()
+        w.env_data["dev"]["versions"] = {105: {
+            1: {"version_author_name": "Vendor", "version_author_email": "x@vendor.com"},
+            2: {"version_author_name": "Vendor", "version_author_email": "x@vendor.com"},
+            4: {"version_author_name": "Cara", "version_author_email": "cara@coursera.org"}}}
+        w.env_data["dev"]["recipes"] = [dict(r, version_author_email="x@vendor.com")
+                                        if r["id"] == 105 else r for r in w.env_data["dev"]["recipes"]]
+        run(w, DAY2, declutter_on="daily")
+        for r in w.env_data["dev"]["recipes"]:
+            if r["id"] == 105:
+                r["version_no"], r["version_author_email"] = 5, "x@vendor.com"     # two new versions
+        start = len(w.calls)
+        out = run(w, "2026-12-05T00:30:00+00:00", declutter_on="daily")
+        asked = [c[1] for c in w.calls[start:] if "/api/recipes/105?" in c[1]]
+        self.assertEqual(sorted(re.search(r"version_no=(\d+)", u).group(1) for u in asked), ["4"])   # not 1-3 again
+        self.assertEqual({x["name"]: x["owner"] for x in out["declutter"]}["Scratch One"], "Cara")
+
+    def test_new_recipes_only_and_cache_follows_the_domain(self):
+        w = self.declutter_world()
+        run(w, DAY2, declutter_on="daily")
+        w.env_data["dev"]["recipes"].append(recipe(120, "Another Poc", 5, last_run="2026-01-01T00:00:00Z",
+                                                   running=False))
+        start = len(w.calls)
+        run(w, "2026-12-05T00:30:00+00:00", declutter_on="daily")
+        asked = {re.search(r"/api/recipes/(\d+)\?", c[1]).group(1) for c in w.calls[start:]
+                 if re.search(r"/api/recipes/\d+\?", c[1])}
+        self.assertEqual(asked, {"120"})                                   # only the new one
+        start = len(w.calls)
+        run(w, "2026-12-06T00:30:00+00:00", declutter_on="daily", owner_email_domain="none")
+        self.assertGreater(len([c for c in w.calls[start:] if re.search(r"/api/recipes/\d+\?", c[1])]), 1)
+
+    def test_cache_is_not_written_on_a_read_only_run_and_drops_deleted_recipes(self):
+        w = self.declutter_world()
+        run(w, DAY2, declutter_on="daily", save_snapshot="no")
+        self.assertEqual(self.owner_rows(w), [])
+        run(w, DAY2, declutter_on="daily")
+        w.env_data["dev"]["recipes"] = [r for r in w.env_data["dev"]["recipes"] if r["id"] != 103]
+        run(w, "2026-12-05T00:30:00+00:00", declutter_on="daily")
+        cache = json.loads(self.owner_rows(w)[0]["payload"])["o"]
+        self.assertNotIn("103", cache)
+
+    def test_owner_found_past_version_30(self):
+        w = self.declutter_world()
+        for r in w.env_data["dev"]["recipes"]:
+            if r["id"] == 103:
+                r.update(version_no=40, version_author_email="x@vendor.com")
+        over = {v: {"version_author_name": "Vendor", "version_author_email": "x@vendor.com"} for v in range(1, 41)}
+        over[35] = {"version_author_name": "Real Owner", "version_author_email": "real@coursera.org"}
+        w.env_data["dev"]["versions"] = {103: over}
+        out = run(w, DAY2, declutter_on="daily")
+        self.assertEqual({x["name"]: x["owner_email"] for x in out["declutter"]}["Old Poc"], "real@coursera.org")
+
+    def test_owner_lookups_are_capped_and_can_be_turned_off(self):
+        w = self.declutter_world()
+        out = run(w, DAY2, declutter_on="daily", declutter_owner_calls="1")
+        self.assertTrue(any("owner lookup limit" in x for x in out["warnings"]))
+        self.assertEqual(sum(1 for x in out["declutter"] if x["owner"]), 1)
+        w = self.declutter_world()
+        out = run(w, DAY2, declutter_on="daily", declutter_owner="no")
+        self.assertFalse([c for c in w.calls if re.search(r"/api/recipes/\d+\?", c[1])])
+        self.assertNotIn(">Owner</th>", out["html_full"])
+        self.assertIn(">Project</th>", out["html_full"])
 
     def test_folder_lookups_are_capped_and_fall_back_to_names(self):
         w = self.declutter_world()

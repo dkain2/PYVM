@@ -66,11 +66,16 @@ RECIPE_ID = "70000001"
 JOB = "j-TestJob1-abcdef-CD"
 
 
+# The defaults before 2026-12-07 (AI write-up on, every section, recipe line under the error card). The fixtures pin them,
+# as they pin the 2.0 look; TestAiAndSectionDefaults covers today's defaults.
+OLD_DEFAULTS = {"ai": "on", "show_sections": "all", "recipe_line": "top"}
+
+
 def sample(**extra):
     """The UOL batch error in the 2.0 `new` look: pills header, severity colours. TestErrorFirst covers the 2.1 defaults
     (error-first header, blue palette), TestCalm the calm look."""
     data = copy.deepcopy(SAMPLE)
-    data.update(look="new", hero_layout="pills", palette="severity")
+    data.update(look="new", hero_layout="pills", palette="severity", **OLD_DEFAULTS)
     data.update(extra)
     return data
 
@@ -83,6 +88,7 @@ def simple(**extra):
             "sourceSystem": "WES Backend Service", "targetSystem": "SFDC Enterprise",
             "ErroredApp": "salesforce", "ErroredAction": "upsert_sobject", "stepNumber": "12",
             "env": "prod", "now": NOW, "look": "new", "hero_layout": "pills", "palette": "severity"}
+    data.update(OLD_DEFAULTS)
     data.update(extra)
     return data
 
@@ -302,7 +308,7 @@ class TestClassify(unittest.TestCase):
 
     def test_stop_step_with_no_known_pattern(self):
         out = en.main(simple(error_details="Business rule says no", ErroredApp="misc_dsl", ErroredAction="stop",
-                             ai="no", history="no"))
+                             ai="no", ai_reprocess="no", history="no"))
         self.assertEqual(out["error_category"], "stop_job")
 
 
@@ -342,7 +348,7 @@ class TestParse(unittest.TestCase):
         self.assertEqual(len(rows), 1)
 
     def test_batch_numbers_reach_the_outputs(self):
-        out = en.main(sample(ai="no"))
+        out = en.main(sample(ai="no", ai_reprocess="no"))
         self.assertEqual((out["records_total"], out["records_failed"], out["success_rate"]), (35909, 4, "99.99%"))
         self.assertEqual(out["error_category"], "duplicate")
         self.assertTrue(out["is_batch"])
@@ -353,7 +359,7 @@ class TestHistory(Patched):
         rows = [row(1), row(2), row(3), row(0, job=JOB),                     # the current job: left out
                 row(20, message="Timeout: code execution exceeded 90 seconds"),
                 row(200)]                                                    # outside 90 days
-        out, _ = self.run_main(simple(workato_api_token="t", ai="no"), FakeHttp(rows=rows))
+        out, _ = self.run_main(simple(workato_api_token="t", ai="no", ai_reprocess="no"), FakeHttp(rows=rows))
         self.assertTrue(out["history_used"])
         self.assertEqual(out["history_total"], 4)
         self.assertEqual(out["history_same_type"], 3)
@@ -363,7 +369,7 @@ class TestHistory(Patched):
         self.assertIn("4×</b> in the last 7 days counting this one", out["html"])
 
     def test_first_occurrence(self):
-        out, _ = self.run_main(simple(workato_api_token="t", ai="no"), FakeHttp(rows=[]))
+        out, _ = self.run_main(simple(workato_api_token="t", ai="no", ai_reprocess="no"), FakeHttp(rows=[]))
         self.assertEqual(out["history_trend"], "new")
         self.assertFalse(out["is_recurring"])
         self.assertIn("This is the first one", out["html"])
@@ -372,27 +378,27 @@ class TestHistory(Patched):
         rows = [row(1), row(1, recipe="Account Sync", recipe_id="2"), row(2, recipe="Contact Sync", recipe_id="3"),
                 row(1, recipe="Other target", recipe_id="4", target="NetSuite",   # same kind, other system
                     message='401 Unauthorized: {"error":"invalid_client"}')]
-        out, _ = self.run_main(simple(workato_api_token="t", ai="no"), FakeHttp(rows=rows))
+        out, _ = self.run_main(simple(workato_api_token="t", ai="no", ai_reprocess="no"), FakeHttp(rows=rows))
         self.assertEqual(out["other_recipes_affected"], 2)
         self.assertTrue(any("other recipe" in s for s in out["signals"]))
 
     def test_history_rows_json_needs_no_token(self):
-        out = en.main(simple(ai="no", history_rows_json=json.dumps([row(1), row(2)])))
+        out = en.main(simple(ai="no", ai_reprocess="no", history_rows_json=json.dumps([row(1), row(2)])))
         self.assertEqual(out["history_same_type"], 2)
 
     def test_the_query_filters_on_recipe_and_date(self):
-        _, fake = self.run_main(simple(workato_api_token="t", ai="no"))
+        _, fake = self.run_main(simple(workato_api_token="t", ai="no", ai_reprocess="no"))
         where = fake.urls("data-tables")[0][2]["where"]
         self.assertEqual(where["$and"][0], {"Recipie Id": {"$eq": RECIPE_ID}})
         self.assertEqual(where["$and"][1], {"Date": {"$gte": "2026-08-22"}})
 
     def test_the_query_asks_for_the_newest_rows_first(self):
-        _, fake = self.run_main(simple(workato_api_token="t", ai="no"))
+        _, fake = self.run_main(simple(workato_api_token="t", ai="no", ai_reprocess="no"))
         self.assertEqual(fake.urls("data-tables")[0][2]["order"], {"by": "$created_at", "direction": "desc"})
 
     def test_an_order_the_table_refuses_is_dropped_and_the_history_still_reads(self):
         rows = [row(1), row(2), row(3)]
-        out, fake = self.run_main(simple(workato_api_token="t", ai="no"), OrderRefusingHttp(rows=rows))
+        out, fake = self.run_main(simple(workato_api_token="t", ai="no", ai_reprocess="no"), OrderRefusingHttp(rows=rows))
         calls = history_queries(fake)
         self.assertEqual(len(calls), 2)
         self.assertIn("order", calls[0][2])
@@ -402,14 +408,14 @@ class TestHistory(Patched):
 
     def test_a_list_cut_by_the_row_cap_says_so(self):
         rows = [row(1 + i % 5) for i in range(200)]
-        out, fake = self.run_main(simple(workato_api_token="t", ai="no"), EndlessHttp(rows=rows))
+        out, fake = self.run_main(simple(workato_api_token="t", ai="no", ai_reprocess="no"), EndlessHttp(rows=rows))
         history = history_queries(fake)
         self.assertEqual(len(history), 12)                                   # 12 pages of 200 = the 2,400-row cap
         self.assertTrue([w for w in out["warnings"] if w.startswith("history:") and "repeat counts can be low" in w],
                         out["warnings"])
 
     def test_a_list_that_fits_gives_no_cap_warning(self):
-        out, _ = self.run_main(simple(workato_api_token="t", ai="no"), FakeHttp(rows=[row(1), row(2)]))
+        out, _ = self.run_main(simple(workato_api_token="t", ai="no", ai_reprocess="no"), FakeHttp(rows=[row(1), row(2)]))
         self.assertFalse([w for w in out["warnings"] if "repeat counts" in w])
 
     def test_array_of_arrays_response(self):
@@ -420,7 +426,7 @@ class TestHistory(Patched):
                                  "Error Message": "Salesforce connection is broken"}])
 
     def test_history_failure_is_only_a_warning(self):
-        out, _ = self.run_main(simple(workato_api_token="t", ai="no"), FakeHttp(fail=["data-tables"]))
+        out, _ = self.run_main(simple(workato_api_token="t", ai="no", ai_reprocess="no"), FakeHttp(fail=["data-tables"]))
         self.assertTrue(out["ok"])
         self.assertFalse(out["history_used"])
         self.assertTrue(any("history lookup failed" in w for w in out["warnings"]))
@@ -430,7 +436,7 @@ class TestOldRecipe(Patched):
     """Notify Via Email - Callable v2, step by step."""
 
     def test_plain_error_is_emailed_and_logged_as_notified(self):
-        out = en.main(simple(ai="no", history="no"))
+        out = en.main(simple(ai="no", ai_reprocess="no", history="no"))
         self.assertEqual((out["action"], out["send_email"]), ("notify", True))
         r = out["table_row"]
         self.assertEqual((r["status"], r["reprocess_count"], r["reprocess_flag"]), ("Notified", 0, False))
@@ -440,20 +446,20 @@ class TestOldRecipe(Patched):
 
     def test_frequency_or_error_limit_only_logs(self):
         for extra in ({"frequency": 6}, {"error_limit": "20"}):
-            out = en.main(simple(ai="no", history="no", **extra))
+            out = en.main(simple(ai="no", ai_reprocess="no", history="no", **extra))
             self.assertEqual((out["action"], out["send_email"]), ("log_only", False), extra)
             self.assertEqual(out["table_row"]["status"], "Created")
 
     def test_the_callers_reprocess_input_is_ignored(self):
         for value in (True, False, "true", "false", "no", ""):
-            out = en.main(simple(ai="no", history="no", reprocess=value))
+            out = en.main(simple(ai="no", ai_reprocess="no", history="no", reprocess=value))
             self.assertEqual((out["action"], out["send_email"]), ("notify", True), value)
             self.assertEqual(out["reprocess_source"], "rules", value)                    # no Azure: the error's own words decide
             self.assertFalse(out["reprocessable"], value)                                # and this one (a broken connection) needs a fix
             self.assertFalse(out["table_row"]["reprocess_flag"], value)
 
     def test_repeated_run_is_failed_again(self):
-        out = en.main(simple(ai="no", history="no", is_Repeated=True, reprocess=True))
+        out = en.main(simple(ai="no", ai_reprocess="no", history="no", is_Repeated=True, reprocess=True))
         r = out["table_row"]
         self.assertEqual(r["status"], "Failed Again")
         self.assertIsNone(r["reprocess_count"])
@@ -461,24 +467,24 @@ class TestOldRecipe(Patched):
 
     def test_child_job_url_is_failed_again_with_the_master_from_the_url(self):
         url = "https://app.workato.com/recipes/{}/job/j-Master-1?child_job_id=j-Child-2".format(RECIPE_ID)
-        out = en.main(simple(ai="no", history="no", job_url=url))
+        out = en.main(simple(ai="no", ai_reprocess="no", history="no", job_url=url))
         self.assertEqual(out["table_row"]["status"], "Failed Again")
         self.assertEqual(out["master_job_id"], "j-Master-1")
         self.assertEqual(out["table_row"]["job_id"], "j-Child-2")
 
     def test_master_job_id_order(self):
-        out = en.main(simple(ai="no", history="no", calling_master_job_id="j-Given"))
+        out = en.main(simple(ai="no", ai_reprocess="no", history="no", calling_master_job_id="j-Given"))
         self.assertEqual(out["master_job_id"], "j-Given")
         fake = FakeHttp(job={"master_job_id": "j-FromApi", "lines": []})
-        out, _ = self.run_main(simple(ai="no", history="no", workato_api_token="t"), fake)
+        out, _ = self.run_main(simple(ai="no", ai_reprocess="no", history="no", workato_api_token="t"), fake)
         self.assertEqual(out["master_job_id"], "j-FromApi")
 
     def test_trigger_context_wins_over_the_url(self):
-        out = en.main(simple(ai="no", history="no", calling_recipe_id="555", calling_job_id="j-Ctx"))
+        out = en.main(simple(ai="no", ai_reprocess="no", history="no", calling_recipe_id="555", calling_job_id="j-Ctx"))
         self.assertEqual((out["table_row"]["recipe_id"], out["table_row"]["job_id"]), ("555", "j-Ctx"))
 
     def test_file_link_expiry(self):
-        out = en.main(simple(ai="no", history="no", error_file_url="https://f.example/x", error_file_path="/Error_Files/2026_11/x.csv",
+        out = en.main(simple(ai="no", ai_reprocess="no", history="no", error_file_url="https://f.example/x", error_file_path="/Error_Files/2026_11/x.csv",
                              error_file_expires_in=604800))
         r = out["table_row"]
         now = int(en.parse_dt(NOW, en.get_tz("America/Los_Angeles")).timestamp())
@@ -488,18 +494,18 @@ class TestOldRecipe(Patched):
         self.assertEqual(set(columns), {c for _, c in en.TABLE_ROW_KEYS})
 
     def test_recipient_falls_back_to_alert_email(self):
-        out = en.main(simple(ai="no", history="no", alert_email="alerts@example.com"))
+        out = en.main(simple(ai="no", ai_reprocess="no", history="no", alert_email="alerts@example.com"))
         self.assertEqual(out["to_email"], "alerts@example.com")
 
     def test_subject_is_the_old_formula_by_default(self):
         for priority, emoji in (("Critical", "🚨"), ("high", "❗"), ("Medium", "⚠️"), ("", "⚠️")):
-            out = en.main(simple(ai="no", history="no", priority=priority))
+            out = en.main(simple(ai="no", ai_reprocess="no", history="no", priority=priority))
             self.assertEqual(out["subject"], "{} Prod | Failure in Lead Sync".format(emoji), priority)
         old = en.main(simple(look="old", priority="CRITICAL"))
         self.assertEqual(old["subject"], "🚨 Prod | Failure in Lead Sync")
 
     def test_custom_subject(self):
-        out = en.main(simple(ai="no", history_rows_json=json.dumps([row(1)]),
+        out = en.main(simple(ai="no", ai_reprocess="no", history_rows_json=json.dumps([row(1)]),
                              subject_format="[{ENV}] {category}: {recipe}{recurring}"))
         self.assertEqual(out["subject"], "[PROD] Authentication / connection: Lead Sync - RealTime · 🔁 2× in 7d")
 
@@ -636,26 +642,26 @@ class TestReprocess(Patched):
 
 class TestRender(Patched):
     def test_new_look_sections(self):
-        out = en.main(sample(ai="no"))                       # standard is the default level
+        out = en.main(sample(ai="on", ai_reprocess="no"))                       # standard is the default level
         self.assertEqual(out["look_used"], "new")
         self.assertEqual(out["sections_rendered"], ["hero", "error", "records", "story", "signals", "actions"])
         self.assertNotIn("FAILED HERE", out["html"])
         self.assertIn("×2", out["html"])
-        full = en.main(sample(ai="no", detail="full"))
+        full = en.main(sample(ai="on", ai_reprocess="no", detail="full"))
         self.assertEqual(full["sections_rendered"],
                          ["hero", "error", "records", "flow", "kpis", "story", "signals", "details", "actions"])
         self.assertIn("FAILED HERE", full["html"])
 
     def test_detail_levels_and_adding_or_hiding_sections(self):
-        brief = en.main(sample(ai="no", detail="brief"))
+        brief = en.main(sample(ai="on", ai_reprocess="no", detail="brief"))
         self.assertEqual(brief["sections_rendered"], ["hero", "error", "records", "actions"])
-        more = en.main(sample(ai="no", detail="brief", show_sections="kpis, details"))
+        more = en.main(sample(ai="on", ai_reprocess="no", detail="brief", show_sections="kpis, details"))
         self.assertEqual(more["sections_rendered"], ["hero", "error", "records", "kpis", "details", "actions"])
-        less = en.main(sample(ai="no", hide_sections="signals,story"))
+        less = en.main(sample(ai="on", ai_reprocess="no", hide_sections="signals,story"))
         self.assertEqual(less["sections_rendered"], ["hero", "error", "records", "actions"])
-        picked = en.main(sample(ai="no", detail="full", sections="actions,error,hero"))      # sections replaces the level
+        picked = en.main(sample(ai="on", ai_reprocess="no", detail="full", sections="actions,error,hero"))      # sections replaces the level
         self.assertEqual(picked["sections_rendered"], ["actions", "error", "hero"])
-        odd = en.main(sample(ai="no", detail="huge"))
+        odd = en.main(sample(ai="on", ai_reprocess="no", detail="huge"))
         self.assertEqual(odd["sections_rendered"], ["hero", "error", "records", "story", "signals", "actions"])
         self.assertTrue(any("detail 'huge'" in w for w in odd["warnings"]))
 
@@ -668,20 +674,20 @@ class TestRender(Patched):
 
     def test_a_fact_is_said_once(self):
         rows = [row(1), row(2), row(3)]
-        std, _ = self.run_main(simple(workato_api_token="t", ai="no", hero_layout="classic"), FakeHttp(rows=rows))
+        std, _ = self.run_main(simple(workato_api_token="t", ai="no", ai_reprocess="no", hero_layout="classic"), FakeHttp(rows=rows))
         self.assertIn("in the last 7 days counting this one", std["html"])                          # classic: history says it
         self.assertEqual(std["html"].count("in 7 days"), 0)                                         # no pill, no tile, no signal
         self.assertNotIn("Seen before", std["html"])
-        new, _ = self.run_main(simple(workato_api_token="t", ai="no"), FakeHttp(rows=rows))         # new header: pills at the top
+        new, _ = self.run_main(simple(workato_api_token="t", ai="no", ai_reprocess="no"), FakeHttp(rows=rows))         # new header: pills at the top
         self.assertIn("× in 7 days", new["html"])
         self.assertNotIn("Seen before", new["html"])
-        brief, _ = self.run_main(simple(workato_api_token="t", ai="no", detail="brief", hero_layout="classic"), FakeHttp(rows=rows))
+        brief, _ = self.run_main(simple(workato_api_token="t", ai="no", ai_reprocess="no", detail="brief", hero_layout="classic"), FakeHttp(rows=rows))
         self.assertIn("in 7 days", brief["html"])                                                   # no history section: the pill says it
-        full = en.main(sample(ai="no", detail="full", hero_layout="classic"))
+        full = en.main(sample(ai="no", ai_reprocess="no", detail="full", hero_layout="classic"))
         self.assertEqual(full["html"].count("99.99%"), 1)                                           # the tile, not the pill and signal too
 
     def test_history_and_job_sit_on_a_light_panel(self):
-        out, _ = self.run_main(simple(workato_api_token="t", ai="no", detail="full"), FakeHttp(rows=[row(1)]))
+        out, _ = self.run_main(simple(workato_api_token="t", ai="no", ai_reprocess="no", detail="full"), FakeHttp(rows=[row(1)]))
         html = out["html"]
         panel = "background:#F8FAFC;border:1px solid #E2E8F0;border-radius:12px;padding:14px 16px"
         for title in ("Failure history", "Workato job &amp; recipe"):
@@ -689,7 +695,7 @@ class TestRender(Patched):
             self.assertIn(panel, html[at:at + 1500], title)
 
     def test_the_email_opens_on_the_error_and_the_table_follows_it(self):
-        html = en.main(sample(ai="no", detail="full"))["html"]
+        html = en.main(sample(ai="no", ai_reprocess="no", detail="full"))["html"]
         error, table = html.index("Error message"), html.index("Failed records")
         self.assertNotIn("Hi Team,", html)
         self.assertNotIn("We caught an error", html)
@@ -699,29 +705,29 @@ class TestRender(Patched):
         self.assertLess(table, html.index("Where it broke"))
 
     def test_the_intro_is_opt_in_and_a_custom_message_still_shows(self):
-        with_intro = en.main(sample(ai="no", show_intro="yes"))["html"]
+        with_intro = en.main(sample(ai="no", ai_reprocess="no", show_intro="yes"))["html"]
         self.assertLess(with_intro.index("Hi Team,"), with_intro.index("Error message"))
         self.assertIn("We caught an error in the", with_intro)
-        custom = en.main(sample(ai="no", mail_msg="Planned maintenance tonight."))["html"]
+        custom = en.main(sample(ai="no", ai_reprocess="no", mail_msg="Planned maintenance tonight."))["html"]
         self.assertIn("Planned maintenance tonight.", custom)
         self.assertNotIn("Hi Team,", custom)
-        body = en.main(sample(ai="no"))["html"].split("<body", 1)[1]
+        body = en.main(sample(ai="no", ai_reprocess="no"))["html"].split("<body", 1)[1]
         self.assertEqual(body.count("Salesforce - AWS S3 UOL Application files Process - Function"), 1)   # the recipe name once
 
     def test_the_old_order_is_one_input_away(self):
-        out = en.main(sample(ai="no", sections="hero,kpis,flow,story,signals,error,records,history,job,details,actions"))
+        out = en.main(sample(ai="on", ai_reprocess="no", sections="hero,kpis,flow,story,signals,error,records,history,job,details,actions"))
         self.assertEqual(out["sections_rendered"],
                          ["hero", "kpis", "flow", "story", "signals", "error", "records", "details", "actions"])
 
     def test_order_and_hiding(self):
-        out = en.main(sample(ai="no", sections="error, records, hero, nonsense", hide_sections="records"))
+        out = en.main(sample(ai="no", ai_reprocess="no", sections="error, records, hero, nonsense", hide_sections="records"))
         self.assertEqual(out["sections_rendered"], ["error", "hero"])
         self.assertTrue(any("nonsense" in w for w in out["warnings"]))
 
     def test_unsafe_error_html_is_cleaned(self):
         evil = ('<p onclick="x()">Bad <b>thing</b></p><script>alert(1)</script><a href="javascript:x()">a</a>'
                 '<a href="https://ok.example/">b</a><style>body{display:none}</style>')
-        out = en.main(simple(ai="no", history="no", error_details=evil, recipe_name="<img src=x onerror=y>"))
+        out = en.main(simple(ai="no", ai_reprocess="no", history="no", error_details=evil, recipe_name="<img src=x onerror=y>"))
         for bad in ("<script", "onclick", "javascript:", "display:none}", "<img src=x"):
             self.assertNotIn(bad, out["html"], bad)
         self.assertIn('href="https://ok.example/"', out["html"])
@@ -729,12 +735,12 @@ class TestRender(Patched):
     def test_big_tables_are_cut_to_stay_under_the_limit(self):
         many = [{"value1": "id-{}".format(i), "value2": "x" * 60, "value3": "DUPLICATE_VALUE: " + "y" * 300}
                 for i in range(400)]
-        out = en.main(sample(ai="no", dataArray=many, max_table_rows=400, html_limit_kb=100))
+        out = en.main(sample(ai="no", ai_reprocess="no", dataArray=many, max_table_rows=400, html_limit_kb=100))
         self.assertLessEqual(out["html_bytes"], 100 * 1024)
         self.assertTrue(any("cut to" in w for w in out["warnings"]))
 
     def test_mobile_classes(self):
-        html = en.main(sample(ai="no"))["html"]
+        html = en.main(sample(ai="on", ai_reprocess="no"))["html"]
         for cls in ('class="px"', 'class="stack"', 'class="rc"', 'class="outer"', "@media only screen"):
             self.assertIn(cls, html)
 
@@ -745,7 +751,7 @@ class TestRender(Patched):
                          {"recipe_line_number": 8, "adapter_name": "misc", "adapter_operation": "catch",
                           "output": {"error": {"type": "Stop processing", "message": "No record", "line_number": 8,
                                                "retry_count": 0, "error_at": "2026-11-19T09:10:30-08:00"}}}]}
-        out, _ = self.run_main(simple(workato_api_token="t", ai="no", show_sections="job"), FakeHttp(job=job))
+        out, _ = self.run_main(simple(workato_api_token="t", ai="no", ai_reprocess="no", show_sections="job"), FakeHttp(job=job))
         self.assertIn("job", out["sections_rendered"])
         self.assertIn("Stop processing", out["html"])
         self.assertIn("Ran for", out["html"])
@@ -774,7 +780,7 @@ class TestHeader(Patched):
     TEAM = "https://example.com/team-logo.png"
 
     def hero(self, **extra):
-        html = en.main(sample(ai="no", **extra))["html"]
+        html = en.main(sample(ai="no", ai_reprocess="no", **extra))["html"]
         return html.split("<body", 1)[1]
 
     # ---- the retry verdict: a small pill next to the priority (green = will be retried, red = will not, blue = flagged)
@@ -788,7 +794,7 @@ class TestHeader(Patched):
         return en.build_context(inp, cfg, en.current_time(cfg, en.get_tz(cfg["timezone"])))
 
     def test_without_an_azure_answer_the_pill_says_it_will_not_auto_retry(self):
-        out = self.retry(ai="no")
+        out = self.retry(ai="no", ai_reprocess="no")
         self.assertIn("⛔ Will not auto retry</span>", out["html"])
         self.assertIn("The error points to authentication / access", out["html"])    # in the pill's hover text: the keywords that matched
         self.assertIn("Retry: Will not auto retry", out["text_body"])
@@ -803,7 +809,7 @@ class TestHeader(Patched):
         self.assertIn("background:" + en.GOOD_SOFT, en.retry_pill(ctx))                    # will: green
 
     def test_auto_reprocess_off_says_so(self):
-        out = self.retry(ai="no", auto_reprocess="no")
+        out = self.retry(ai="no", ai_reprocess="no", auto_reprocess="no")
         self.assertIn("⛔ Will not auto retry</span>", out["html"])
         self.assertIn("Auto retry is switched off (auto_reprocess = no)", out["html"])
 
@@ -821,7 +827,7 @@ class TestHeader(Patched):
         self.assertIn("It needs a person", out["html"])
 
     def test_a_run_that_is_already_a_retry_is_not_retried_again(self):
-        out = self.retry(ai="no", is_Repeated=True)
+        out = self.retry(ai="no", ai_reprocess="no", is_Repeated=True)
         self.assertIn("🔁 Retry failed again</span>", out["html"])
         self.assertIn("will not be retried again", out["html"])
 
@@ -837,13 +843,13 @@ class TestHeader(Patched):
         self.assertIn("Needs a fix. A re-run would fail the same way.", out["html"])
 
     def test_the_pill_sits_right_after_the_priority_pill_before_the_category(self):
-        html = self.retry(ai="no", priority="High")["html"].split("<body", 1)[1]
+        html = self.retry(ai="no", ai_reprocess="no", priority="High")["html"].split("<body", 1)[1]
         priority, retry, category = html.index("High priority"), html.index("Will not auto retry"), html.index("🔑 Authentication")
         self.assertLess(priority, retry)
         self.assertLess(retry, category)
 
     def test_the_technical_details_have_a_retry_row(self):
-        html = en.main(sample(ai="no", detail="full"))["html"]
+        html = en.main(sample(ai="no", ai_reprocess="no", detail="full"))["html"]
         self.assertIn(">Retry<", html)
         self.assertIn("Will not auto retry", html)
         self.assertNotIn("Reprocess input", html)
@@ -855,7 +861,7 @@ class TestHeader(Patched):
         self.assertNotIn("Will be auto retried", html)
 
     def test_the_time_pill_has_no_weekday_so_the_row_of_pills_fits_on_one_line(self):
-        html = en.main(simple(ai="no"))["html"]
+        html = en.main(simple(ai="no", ai_reprocess="no"))["html"]
         self.assertIn(">19 Nov · 9:11 AM PST</span>", html)
         self.assertNotIn(">Thu 19 Nov", html)
 
@@ -891,7 +897,7 @@ class TestHeader(Patched):
 
     def test_the_facts_sit_beside_the_priority_and_category_even_with_their_sections_in_the_email(self):
         rows = [row(1), row(2)]
-        out, _ = self.run_main(sample(workato_api_token="t", ai="no", detail="full", priority="High", reprocess_check="yes"),
+        out, _ = self.run_main(sample(workato_api_token="t", ai="no", ai_reprocess="no", detail="full", priority="High", reprocess_check="yes"),
                                FakeHttp(rows=rows))
         html = out["html"].split("<body", 1)[1]
         top = html[:html.index("Salesforce - AWS S3 UOL Application files Process - Function")]
@@ -912,7 +918,7 @@ class TestHeader(Patched):
         self.assertNotIn("width:1px;height:26px", html)
 
     def test_a_bad_layout_falls_back_to_new_with_a_warning(self):
-        out = en.main(sample(ai="no", hero_layout="fancy"))
+        out = en.main(sample(ai="no", ai_reprocess="no", hero_layout="fancy"))
         self.assertTrue(any("hero_layout" in w for w in out["warnings"]))
         self.assertNotIn("High priority · Recipe error alert", out["html"])
 
@@ -922,7 +928,7 @@ class TestTechnicalDetails(Patched):
 
     def details(self, **extra):
         """Just the technical details section of an email that has only that section."""
-        html = self.run_main(simple(ai="no", history="no", sections="details", **extra))[0]["html"]
+        html = self.run_main(simple(ai="no", ai_reprocess="no", history="no", sections="details", **extra))[0]["html"]
         return html[html.index("Technical details"):html.index("Automated alert")]
 
     def test_parent_child_and_recipe_ids_are_links(self):
@@ -947,11 +953,11 @@ class TestTechnicalDetails(Patched):
         self.assertNotIn("width:150px", det)
 
     def test_systems_are_skipped_when_where_it_broke_shows_them(self):
-        full = en.main(simple(ai="no", history="no", detail="full"))["html"]
+        full = en.main(simple(ai="no", ai_reprocess="no", history="no", detail="full"))["html"]
         det = full[full.index("Technical details"):full.index("Automated alert")]
         self.assertNotIn(">Source</td>", det)
         self.assertNotIn(">Target</td>", det)
-        hidden = en.main(simple(ai="no", history="no", detail="full", hide_sections="flow"))["html"]
+        hidden = en.main(simple(ai="no", ai_reprocess="no", history="no", detail="full", hide_sections="flow"))["html"]
         det = hidden[hidden.index("Technical details"):hidden.index("Automated alert")]
         self.assertIn(">Source</td>", det)
         self.assertIn("WES Backend Service", det)
@@ -1090,7 +1096,7 @@ class DevFake(FakeHttp):
 
 class TestDeveloper(Patched):
     def details(self, fake=None, **extra):
-        data = simple(workato_api_token="t", ai="no", history="no", sections="details", **extra)
+        data = simple(workato_api_token="t", ai="no", ai_reprocess="no", history="no", sections="details", **extra)
         out, fake = self.run_main(data, fake or DevFake())
         html = out["html"]
         return out, fake, html[html.index("Technical details"):html.index("Automated alert")]
@@ -1111,7 +1117,7 @@ class TestDeveloper(Patched):
         self.assertEqual((out["developer_name"], out["developer_email"]), ("Dev One", "dev.one@coursera.org"))
 
     def test_no_token_or_no_company_author_is_only_a_warning(self):
-        out = en.main(simple(ai="no", history="no", sections="details", show_developer="yes"))
+        out = en.main(simple(ai="no", ai_reprocess="no", history="no", sections="details", show_developer="yes"))
         self.assertTrue(out["ok"])
         self.assertTrue(any("developer skipped" in w for w in out["warnings"]))
 
@@ -1122,7 +1128,7 @@ class TestDeveloper(Patched):
         self.assertTrue(any("no version of the recipe" in w for w in out["warnings"]))
 
     def test_not_looked_up_when_technical_details_are_not_in_the_email(self):
-        data = simple(workato_api_token="t", ai="no", history="no", show_developer="yes", detail="brief")
+        data = simple(workato_api_token="t", ai="no", ai_reprocess="no", history="no", show_developer="yes", detail="brief")
         _, fake = self.run_main(data, DevFake())
         self.assertEqual(fake.urls("exclude_code"), [])
 
@@ -1130,11 +1136,11 @@ class TestDeveloper(Patched):
 class TestSectionNames(Patched):
     def test_sub_sections_can_be_hidden(self):
         rows = [row(1), row(2)]
-        out, _ = self.run_main(simple(workato_api_token="t", ai="no", show_sections="job,details"), FakeHttp(rows=rows))
+        out, _ = self.run_main(simple(workato_api_token="t", ai="on", ai_reprocess="no", show_sections="all,job,details"), FakeHttp(rows=rows))
         html = out["html"]
         self.assertIn("Recent similar failures", html)
         self.assertIn("Likely cause", html)
-        out, _ = self.run_main(simple(workato_api_token="t", ai="no", show_sections="job,details",
+        out, _ = self.run_main(simple(workato_api_token="t", ai="on", ai_reprocess="no", show_sections="all,job,details",
                                       hide_sections="history.recent, story.causes, job.recent, details.handling"),
                                FakeHttp(rows=rows))
         html = out["html"]
@@ -1144,7 +1150,7 @@ class TestSectionNames(Patched):
         self.assertIn("Next steps", html)
 
     def test_unknown_names_are_reported(self):
-        out = en.main(simple(ai="no", history="no", hide_sections="history.nonsense,bogus"))
+        out = en.main(simple(ai="no", ai_reprocess="no", history="no", hide_sections="history.nonsense,bogus"))
         self.assertTrue(any("unknown names in hide_sections" in w for w in out["warnings"]))
 
     def test_the_hints_list_every_name(self):
@@ -1162,7 +1168,7 @@ class TestSectionNames(Patched):
 
 class TestButtons(Patched):
     def test_buttons_are_light_and_carry_their_own_border(self):
-        out = en.main(sample(ai="no", error_file_url="https://example.com/f.csv", workato_api_token="t"))
+        out = en.main(sample(ai="no", ai_reprocess="no", error_file_url="https://example.com/f.csv", workato_api_token="t"))
         html = out["html"]
         row = html[html.index("View job details"):html.index("Automated alert")]
         for label in ("View job details", "Open recipe", "Error file"):
@@ -1176,19 +1182,19 @@ class TestButtons(Patched):
 
 class TestReference(Patched):
     def test_the_reference_is_in_the_footer_and_the_details_not_the_header(self):
-        out = en.main(sample(ai="no", detail="full"))
+        out = en.main(sample(ai="no", ai_reprocess="no", detail="full"))
         html = out["html"].split("<body", 1)[1]
         ref = "#" + out["error_signature"]
         self.assertEqual(html.count(ref), 2)                                  # the Reference row and the footer line
         self.assertGreater(html.index(ref), html.index("Salesforce - AWS S3 UOL Application files Process - Function"))
         for layout in ("new", "classic"):
-            top = en.main(sample(ai="no", hero_layout=layout))["html"].split("Error message", 1)[0]
+            top = en.main(sample(ai="no", ai_reprocess="no", hero_layout=layout))["html"].split("Error message", 1)[0]
             self.assertNotIn(ref, top, layout)
 
 
 class TestErrorBanner(Patched):
     def body(self, **extra):
-        return en.main(sample(ai="no", **extra))["html"].split("<body", 1)[1]
+        return en.main(sample(ai="no", ai_reprocess="no", **extra))["html"].split("<body", 1)[1]
 
     def test_a_red_error_alert_strip_is_on_top_by_default(self):
         for layout in ("new", "classic"):
@@ -1212,7 +1218,7 @@ class TestErrorBanner(Patched):
 
 class TestHover(Patched):
     def html(self, **extra):
-        data = sample(workato_api_token="t", ai="no", detail="full", show_sections="job,details,kpis,flow", **extra)
+        data = sample(workato_api_token="t", ai="on", ai_reprocess="no", detail="full", show_sections="all,job,details,kpis,flow", **extra)
         rows = [row(1, message="Duplicate external id", recipe_id="70000001"), row(2, message="Duplicate external id", recipe_id="70000001")]
         return self.run_main(data, FakeHttp(rows=rows))[0]["html"]
 
@@ -1432,7 +1438,7 @@ class TestAutoRetry(Patched):
     AUTH = "Salesforce connection is broken. Please refresh"                              # not a retryable kind
 
     def go(self, message=None, fake=None, **extra):
-        data = simple(workato_api_token="t", ai="no", reprocess_policy="rules", error_details=message or self.RATE)
+        data = simple(workato_api_token="t", ai="no", ai_reprocess="no", reprocess_policy="rules", error_details=message or self.RATE)
         data.update(extra)
         return self.run_main(data, fake or FakeHttp())
 
@@ -1571,7 +1577,7 @@ class TestJobCard(Patched):
                         job={"status": "succeeded", "master_job_id": JOB, "is_repeat": False, "started_at": "2026-11-19T09:10:00-08:00",
                              "completed_at": "2026-11-19T09:10:01-08:00", "lines": [{"recipe_line_number": 1, "adapter_name": "http",
                                                                                         "adapter_operation": "x", "line_stat": {"total": 0.2}}]})
-        out, _ = self.run_main(simple(workato_api_token="t", ai="no", detail="full", show_editor="yes", log_row="no"), fake)
+        out, _ = self.run_main(simple(workato_api_token="t", ai="no", ai_reprocess="no", detail="full", show_editor="yes", log_row="no"), fake)
         html = out["html"]
         return html[html.index("Workato job &amp; recipe"):html.index("Technical details")], html
 
@@ -1628,7 +1634,7 @@ class TestRunHealth(Patched):
 
     def run_full(self, rows=None, jobs=None, **extra):
         fake = FakeHttp(rows=rows or [], jobs=jobs if jobs is not None else self.items())
-        return self.run_main(simple(workato_api_token="t", ai="no", detail="full", log_row="no", **extra), fake)[0]
+        return self.run_main(simple(workato_api_token="t", ai="no", ai_reprocess="no", detail="full", log_row="no", **extra), fake)[0]
 
     def test_a_job_with_a_logged_error_is_marked_although_workato_says_succeeded(self):
         out = self.run_full([row(2, job="j-r2"), row(4, job="j-r5")])
@@ -1689,7 +1695,7 @@ class TestRunHealth(Patched):
                "lines": [{"recipe_line_number": 12, "adapter_name": "salesforce", "adapter_operation": "upsert_sobject",
                           "output": {"error": {"type": "RequestError", "message": "boom", "retry_count": 4}}}]}
         fake = FakeHttp(job=job, jobs=self.items())
-        out = self.run_main(simple(workato_api_token="t", ai="no", detail="full", log_row="no"), fake)[0]
+        out = self.run_main(simple(workato_api_token="t", ai="no", ai_reprocess="no", detail="full", log_row="no"), fake)[0]
         at = out["html"].index(">Retries<")
         self.assertIn(">4<", out["html"][at:at + 400])
 
@@ -1712,12 +1718,12 @@ class TestRunHealth(Patched):
     def test_the_job_card_says_why_a_succeeded_job_had_an_error(self):
         fake = FakeHttp(job={"status": "succeeded", "master_job_id": JOB, "is_repeat": False,
                              "started_at": "2026-11-19T09:10:00-08:00", "lines": []}, jobs=self.items())
-        html = self.run_main(simple(workato_api_token="t", ai="no", detail="full", log_row="no"), fake)[0]["html"]
+        html = self.run_main(simple(workato_api_token="t", ai="no", ai_reprocess="no", detail="full", log_row="no"), fake)[0]["html"]
         self.assertIn("the error handler caught the error, so Workato counts it a success", html)
 
     def test_four_tiles_at_most_and_the_run_health_ones_win_over_the_rest(self):
         rows = [row(d, job="j-r{}".format(d)) for d in range(2, 5)]
-        out = self.run_main(sample(workato_api_token="t", ai="no", detail="full", hide_sections="history", log_row="no", retry_count="1"),
+        out = self.run_main(sample(workato_api_token="t", ai="no", ai_reprocess="no", detail="full", hide_sections="history", log_row="no", retry_count="1"),
                             FakeHttp(rows=rows, jobs=self.items()))[0]
         labels = re.findall(r"text-transform:uppercase;color:[^>]*>([A-Za-z ]+)</div><div style=\"margin-top:1px\">", out["html"])
         self.assertLessEqual(len(labels), en.TILE_LIMIT)
@@ -1729,7 +1735,7 @@ class TestLogRow(Patched):
     """The step writes the error log row itself: an upsert keyed on Master Job ID, like the old recipe's two upserts."""
 
     def call(self, fake=None, **extra):
-        return self.run_main(simple(workato_api_token="t", ai="no", **extra), fake or FakeHttp())
+        return self.run_main(simple(workato_api_token="t", ai="no", ai_reprocess="no", **extra), fake or FakeHttp())
 
     def lookups(self, fake):
         return [c for c in fake.urls("data-tables") if c[2] and "Master Job ID" in (c[2].get("where") or {})]
@@ -1812,7 +1818,7 @@ class TestLogRow(Patched):
         self.assertTrue(out["table_row"])                                   # the row is still returned
 
     def test_nothing_is_written_without_a_token(self):
-        out = en.main(simple(ai="no"))
+        out = en.main(simple(ai="no", ai_reprocess="no"))
         self.assertEqual(out["row_action"], "")
         self.assertIn("row not logged: no workato_api_token", out["warnings"])
 
@@ -1905,7 +1911,7 @@ class TestNeverFails(unittest.TestCase):
 
 class TestCardWidth(Patched):
     def html(self, **extra):
-        out, _ = self.run_main(sample(ai="no", **extra), FakeHttp())
+        out, _ = self.run_main(sample(ai="no", ai_reprocess="no", **extra), FakeHttp())
         return out["html"]
 
     def five(self):
@@ -1933,7 +1939,7 @@ class TestCardWidth(Patched):
         html = self.html(**self.five())
         self.assertIn("overflow-x:auto", html)
         self.assertRegex(html, r"min-width:(90|150|220)px")
-        data = sample(ai="no")
+        data = sample(ai="no", ai_reprocess="no")
         out, _ = self.run_main(data, FakeHttp())
         self.assertIn("min-width:150px", out["html"])                       # an id column
         self.assertIn("min-width:220px", out["html"])                       # the error text column
@@ -1943,7 +1949,7 @@ class TestAlertJson(Patched):
     """alert_json: the facts the error_slack step turns into a Slack message. Plain data; never in the way of the email."""
 
     def test_it_is_plain_json_with_what_the_slack_step_reads(self):
-        out, _ = self.run_main(sample(ai="no"))
+        out, _ = self.run_main(sample(ai="no", ai_reprocess="no"))
         facts = json.loads(out["alert_json"])
         self.assertEqual((facts["recipe_name"], facts["sev"]["label"], facts["failing"]), (SAMPLE["recipe_name"], "High", "target"))
         self.assertEqual(len(facts["rows"]), 4)
@@ -1953,7 +1959,7 @@ class TestAlertJson(Patched):
     def test_reprocess_via_slack_is_true_unless_set_false(self):
         # user, 2026-12-01: "reprocess via slack ... true by default, making it false wont show the reprocess button"
         for given, expected in ((None, True), ("", True), (True, True), ("true", True), (False, False), ("false", False), ("no", False)):
-            data = sample(ai="no")
+            data = sample(ai="no", ai_reprocess="no")
             if given is not None:
                 data["reprocess_via_slack"] = given
             out, _ = self.run_main(data)
@@ -1964,7 +1970,7 @@ class TestAlertJson(Patched):
         # user, 2026-12-02: "if frequency and threshold is set, no Slack alert". An empty alert_json made the Slack step post its
         # bare fallback alert, so a deferred call hands on a marker that only says it was deferred (no alert, no Jira).
         for extra in ({"frequency": 7}, {"error_limit": 50}, {"frequency": 2, "error_limit": 50}):
-            out, _ = self.run_main(sample(ai="no", allowed_jira_ticket_creation="true", jira_ticket_via_slack="true", **extra))
+            out, _ = self.run_main(sample(ai="no", ai_reprocess="no", allowed_jira_ticket_creation="true", jira_ticket_via_slack="true", **extra))
             facts = json.loads(out["alert_json"])
             self.assertEqual((facts["deferred"], facts["send_email"], out["look_used"], out["html"]), (True, False, "log_only", ""), extra)
             self.assertNotIn("jira", facts)
@@ -1974,7 +1980,7 @@ class TestAlertJson(Patched):
         original = en.alert_facts
         en.alert_facts = lambda ctx: 1 / 0
         try:
-            out, _ = self.run_main(sample(ai="no"))
+            out, _ = self.run_main(sample(ai="no", ai_reprocess="no"))
         finally:
             en.alert_facts = original
         self.assertTrue(out["ok"] and out["html"])
@@ -1982,7 +1988,7 @@ class TestAlertJson(Patched):
         self.assertTrue(any("alert_json not built" in w for w in out["warnings"]))
 
     def test_the_email_is_the_same_as_before(self):
-        out, _ = self.run_main(sample(ai="no"))
+        out, _ = self.run_main(sample(ai="no", ai_reprocess="no"))
         self.assertIn("max-width:800px", out["html"])
 
 
@@ -1999,7 +2005,7 @@ class TestCalm(Patched):
     def pulse(self, **extra):
         with open(os.path.join(HERE, "testdata", "customer_pulse_input.json"), encoding="utf-8") as handle:
             data = json.load(handle)
-        data.update(ai="no", look="calm")
+        data.update(ai="on", ai_reprocess="no", look="calm")    # no key: the playbook write-up
         data.update(extra)
         return data
 
@@ -2008,7 +2014,7 @@ class TestCalm(Patched):
                                "Pulse Data - Function", job="j-old{}".format(d)) for d in days])
 
     def test_new_is_the_default_and_calm_is_one_input_away(self):
-        data = dict(SAMPLE, ai="no")                                   # no look given
+        data = dict(SAMPLE, ai="no", ai_reprocess="no")                                   # no look given
         self.assertEqual(en.main(data)["look_used"], "new")
         for look, used in (("new", "new"), ("detailed", "new"), ("old", "old"), ("calm", "calm"), ("CALM", "calm")):
             self.assertEqual(en.main(dict(data, look=look))["look_used"], used, look)
@@ -2050,7 +2056,7 @@ class TestCalm(Patched):
         self.assertLess(html.index("Error Occurred while processing"), html.index("View failed job"))
 
     def test_codes_from_the_failed_rows_say_their_scope_and_the_table_comes_later(self):
-        html = en.main(sample(look="calm", ai="no"))["html"]
+        html = en.main(sample(look="calm", ai="on", ai_reprocess="no"))["html"]
         self.assertIn("4 UOL Application records failed to sync to SFDC Services", html)
         self.assertIn("4 of the failed records", html)
         self.assertIn("Common causes of duplicate record", html)          # the rows' own kind of error
@@ -2074,7 +2080,7 @@ class TestCalm(Patched):
         self.assertIn("First time this kind of error has been logged for this recipe in the last 90 days.", first)
 
     def test_three_colour_families_on_light_surfaces(self):
-        for data in (self.pulse(), sample(look="calm", ai="no"), simple(look="calm", ai="no")):
+        for data in (self.pulse(), sample(look="calm", ai="no", ai_reprocess="no"), simple(look="calm", ai="no", ai_reprocess="no")):
             html = en.main(data)["html"]
             colours = {c.upper() for c in re.findall(r"#[0-9A-Fa-f]{6}\b", html)}
             self.assertLessEqual(colours, {c.upper() for c in en.CALM_COLORS}, data.get("recipe_name"))
@@ -2090,7 +2096,7 @@ class TestCalm(Patched):
     def test_the_ai_cause_is_labelled_as_a_guess_and_comes_after_the_facts(self):
         ai = dict(AZURE_YES, reprocessable="no", likely_causes=["Duplicate external IDs in the source", "Something else"],
                   next_steps=["Check the error file", "Check Salesforce", "Fix the source", "A fourth step"])
-        out, _ = self.run_main(self.pulse(workato_api_token="t", azure_api_key="k", ai="yes"), FakeHttp(azure=ai))
+        out, _ = self.run_main(self.pulse(workato_api_token="t", azure_api_key="k", ai="yes", ai_reprocess="yes"), FakeHttp(azure=ai))
         html = out["html"]
         self.assertIn("Suggested cause · from AI, not verified", html)
         self.assertIn("Duplicate external IDs in the source", html)
@@ -2116,7 +2122,7 @@ class TestCalm(Patched):
         self.assertNotIn("Abhinav", by_id)
 
     def test_a_single_error_names_the_step_once_and_its_file_is_an_error_file(self):
-        out = en.main(simple(look="calm", ai="no", error_file_url="https://f.example/x.csv"))
+        out = en.main(simple(look="calm", ai="no", ai_reprocess="no", error_file_url="https://f.example/x.csv"))
         html = out["html"]
         self.assertIn(">Lead Sync - RealTime failed: authentication / connection</h1>", html)
         self.assertEqual(html.count("Line 12 · Salesforce › upsert_sobject"), 1)
@@ -2131,7 +2137,7 @@ class TestCalm(Patched):
                                   FakeHttp(azure=AZURE_YES))
         if queued["html"]:
             self.assertIn("[Retrying]", queued["subject"])
-        again = en.main(simple(look="calm", ai="no", is_Repeated=True))
+        again = en.main(simple(look="calm", ai="no", ai_reprocess="no", is_Repeated=True))
         self.assertIn("[Retry failed]", again["subject"])
         self.assertIn("Will not retry again", again["html"])
 
@@ -2182,7 +2188,7 @@ class TestCalm(Patched):
 
     def test_the_card_is_640_and_widens_for_a_wide_table(self):
         self.assertIn("max-width:640px", en.main(self.pulse())["html"])
-        five = sample(look="calm", ai="no", column4Name="A", column5Name="B",
+        five = sample(look="calm", ai="no", ai_reprocess="no", column4Name="A", column5Name="B",
                       dataArray=[dict(r, value4="x", value5="y") for r in SAMPLE["dataArray"]])
         self.assertIn("max-width:880px", en.main(five)["html"])
 
@@ -2194,7 +2200,7 @@ class TestErrorFirst(Patched):
 
     def data(self, **extra):
         data = copy.deepcopy(SAMPLE)
-        data.update(ai="no")
+        data.update(ai="no", ai_reprocess="no")
         data.update(extra)
         return data
 
@@ -2213,7 +2219,7 @@ class TestErrorFirst(Patched):
 
     def test_ids_and_codes_in_the_message_are_tagged(self):
         error = "No record found for SFDC CMO Id: a0kPJ00000QcBWXYA3 & job j-AcT89tC8-ckGTMf-CD (FIELD_INTEGRITY_EXCEPTION)"
-        html = en.main(simple(look="", hero_layout="", palette="", ai="no", error_details=error))["html"]
+        html = en.main(simple(look="", hero_layout="", palette="", ai="no", ai_reprocess="no", error_details=error))["html"]
         for token in ("a0kPJ00000QcBWXYA3", "j-AcT89tC8-ckGTMf-CD", "FIELD_INTEGRITY_EXCEPTION"):
             self.assertRegex(html, r'white-space:nowrap">' + re.escape(token) + "</span>", token)
         self.assertNotRegex(html, r'white-space:nowrap">Content</span>')
@@ -2240,11 +2246,11 @@ class TestErrorFirst(Patched):
             self.assertLess(html.index(fact), card_end, fact)
 
     def test_a_one_line_error_needs_no_box_and_a_long_one_is_shown_whole_below(self):
-        short = en.main(simple(look="", hero_layout="", palette="", ai="no"))
+        short = en.main(simple(look="", hero_layout="", palette="", ai="no", ai_reprocess="no"))
         self.assertIn(">Salesforce connection is broken. Please refresh</div>", short["html"])
         self.assertNotIn("error", short["sections_rendered"])
         long_error = "Upstream said no. " * 40
-        out = en.main(simple(look="", hero_layout="", palette="", ai="no", error_details=long_error))
+        out = en.main(simple(look="", hero_layout="", palette="", ai="no", ai_reprocess="no", error_details=long_error))
         self.assertIn("Full error message", out["html"])
         self.assertIn("error", out["sections_rendered"])
         title = re.search(r'<div class="emsg"[^>]*>([^<]*)</div>', out["html"]).group(1)
@@ -2252,7 +2258,7 @@ class TestErrorFirst(Patched):
         self.assertTrue(title.endswith("…") and title[:-1].split()[-1] in ("Upstream", "said", "no."), title[-20:])
 
     def test_only_coursera_blue_light_blue_and_grey(self):
-        for data in (self.data(), self.data(priority="Critical", env="dev"), simple(look="", hero_layout="", palette="", ai="no"),
+        for data in (self.data(), self.data(priority="Critical", env="dev"), simple(look="", hero_layout="", palette="", ai="no", ai_reprocess="no"),
                      self.data(is_Repeated=True, priority="Low")):
             html = en.main(data)["html"]
             for colour in set(re.findall(r"#[0-9A-Fa-f]{6}(?![0-9A-Fa-f])", html)):
@@ -2289,66 +2295,196 @@ class TestErrorFirst(Patched):
 
 
 class TestAiSwitch(Patched):
-    """ai = on / off (user, 2026-11-28): off = no AI at all: Azure is never called, the email has no AI text, and the AI
-    makes no retry decision (so nothing is retried). on (blank) = Azure, when the key is set."""
+    """Two switches (user, 2026-12-07). ai (blank = off): Azure writes the story (what happened, plain words, under the hood,
+    causes, next steps). ai_reprocess (blank = on): Azure answers only "would a re-run help?" with a short prompt. Both off:
+    Azure is never called and the error's own words decide the re-run (RETRY_SIGNALS). With ai off every AI section goes from
+    the email and from Slack (alert_json carries no write-up); the re-run reason stays."""
 
-    def test_off_means_no_azure_call_and_no_ai_text(self):
+    def test_both_off_means_no_azure_call_and_no_ai_text(self):
         for off in ("off", "no", "false", "OFF"):
-            out, fake = self.run_main(sample(workato_api_token="t", azure_api_key="k", ai=off, hero_layout="", palette=""),
-                                      FakeHttp(azure=AZURE_YES))
+            out, fake = self.run_main(sample(workato_api_token="t", azure_api_key="k", ai=off, ai_reprocess=off, hero_layout="",
+                                             palette=""), FakeHttp(azure=AZURE_YES))
             self.assertFalse([c for c in fake.calls if "openai" in c[1]], off)
-            self.assertEqual(out["explanation_source"], "playbook")
             self.assertEqual((out["reprocessable"], out["reprocess_attempted"]), (False, False))
             self.assertEqual(out["reprocess_source"], "rules")                      # the error's own words decide (RETRY_SIGNALS)
             self.assertIn("duplicate record", out["reprocess_reason"])                 # this sample is a duplicate-key error: needs a fix
             self.assertNotIn("AI-assisted", out["html"])
             self.assertNotIn("Azure", out["html"])
+            self.assertNotIn("What happened", out["html"])                            # the story section is the AI's: gone
+            self.assertNotIn("In plain words", out["text_body"])
             self.assertTrue(out["send_email"])
 
-    def test_on_uses_azure(self):
-        for on in ("on", "yes", "", None):
-            data = sample(workato_api_token="t", azure_api_key="k", auto_reprocess="no")
-            if on is not None:
-                data["ai"] = on
-            out, fake = self.run_main(data, FakeHttp(azure=AZURE_YES))
-            self.assertTrue([c for c in fake.calls if "openai" in c[1]], on)
-            self.assertEqual(out["explanation_source"], "ai", on)
+    def test_blank_means_only_the_re_run_question_goes_to_azure(self):
+        data = sample(workato_api_token="t", azure_api_key="k", hero_layout="", palette="")
+        for key in OLD_DEFAULTS:
+            data.pop(key)
+        out, fake = self.run_main(data, FakeHttp(azure=AZURE_YES))
+        calls = [c for c in fake.calls if "openai" in c[1]]
+        self.assertEqual(len(calls), 1)
+        payload = calls[0][2]
+        self.assertEqual(payload["max_tokens"], en.AI_REPROCESS_MAX_TOKENS)        # the short answer, not the full story
+        self.assertNotIn("functional_summary", payload["messages"][0]["content"])
+        self.assertNotIn("playbook_hints", payload["messages"][1]["content"])
+        self.assertEqual(out["reprocess_source"], "ai")
+        self.assertEqual(out["explanation_source"], "playbook")
+        self.assertNotIn("AI-assisted", out["html"])
+        self.assertNotIn("What happened", out["html"])
+        story = json.loads(out["alert_json"])["story"]
+        self.assertEqual((story["source"], story["functional"], story["steps"]), ("off", "", []))   # Slack: no write-up, no thumbs
+
+    def test_ai_on_is_one_full_call_that_also_answers_the_re_run(self):
+        for on in ("on", "yes"):
+            out, fake = self.run_main(sample(workato_api_token="t", azure_api_key="k", ai=on), FakeHttp(azure=AZURE_YES))
+            self.assertEqual(len([c for c in fake.calls if "openai" in c[1]]), 1, on)
+            self.assertEqual((out["explanation_source"], out["reprocess_source"]), ("ai", "ai"), on)
+
+    def test_ai_on_and_the_re_run_check_off_lets_the_rules_decide(self):
+        out, fake = self.run_main(sample(workato_api_token="t", azure_api_key="k", ai="on", ai_reprocess="off"), FakeHttp(azure=AZURE_YES))
+        self.assertEqual(out["explanation_source"], "ai")
+        self.assertEqual(out["reprocess_source"], "rules")
+
+    def test_a_bad_short_answer_never_blocks_the_alert(self):
+        data = sample(workato_api_token="t", azure_api_key="k", ai="off", ai_reprocess="on")
+        out, _ = self.run_main(data, FakeHttp(azure={"reprocessable": "maybe"}))
+        self.assertTrue(out["html"].strip().startswith("<"))
+        self.assertEqual(out["reprocess_source"], "none")
+        self.assertIn("neither yes nor no", out["ai_error"])
 
     def test_on_without_a_key_says_so(self):
-        out = en.main(sample(ai="on"))
+        out = en.main(sample(ai="on", ai_reprocess="on"))
         self.assertEqual(out["reprocess_reason"], "Azure is not set up (no key), so nothing is retried automatically.")
 
-    def test_the_switch_is_near_the_top_of_the_inputs(self):
+    def test_the_switches_are_near_the_top_of_the_inputs(self):
         names = list(en.INPUT_NAMES)
-        self.assertEqual(names[names.index("azure_api_key") + 1], "ai")
+        self.assertEqual(names[names.index("azure_api_key") + 1: names.index("azure_api_key") + 3], ["ai", "ai_reprocess"])
 
-    def test_off_still_gives_the_whole_alert_written_from_the_playbook(self):
-        """user, 2026-12-02: "if they do not want Azure, do not call it at all, and still format the response beautifully"."""
-        data = sample(workato_api_token="t", azure_api_key="k", ai="off", allowed_jira_ticket_creation="true")
+    def test_off_still_gives_the_alert_without_the_write_up(self):
+        """user, 2026-12-02: no Azure is still a well-formatted alert; 2026-12-07: with ai off the write-up itself goes."""
+        data = sample(workato_api_token="t", azure_api_key="k", ai="off", ai_reprocess="off", allowed_jira_ticket_creation="true")
         out, fake = self.run_main(data, FakeHttp(azure=AZURE_YES))
         self.assertFalse([c for c in fake.calls if "openai" in c[1]])
         facts = json.loads(out["alert_json"])
-        story = facts["story"]
-        self.assertEqual(story["source"], "playbook")
-        for part in ("functional", "technical"):
-            self.assertTrue(story[part].strip(), part)                                      # the same parts the AI story has
-        self.assertTrue(story["causes"] and story["steps"])
+        self.assertEqual(facts["story"]["source"], "off")
+        self.assertFalse(facts["story"]["functional"] or facts["story"]["technical"] or facts["story"]["steps"])
         self.assertTrue(facts["headline"].strip())
         self.assertTrue(facts["jira"]["summary"].strip() and facts["jira"]["description"].strip())   # the Jira ticket needs no AI
         self.assertTrue(out["jira_button"])
         self.assertTrue(out["html"].strip().startswith("<"))
-        self.assertIn(story["steps"][0], out["html"])                                       # what to do next is in the email
 
-    def test_the_recipe_trigger_has_the_switch(self):
+    def test_the_recipe_trigger_has_the_switches(self):
         with open(os.path.join(HERE, "..", "error_alert_recipe_input_schema.json"), encoding="utf-8") as handle:
             trigger = {f["name"]: f for f in json.load(handle)}
-        field = trigger["ai"]
-        self.assertEqual([v for _, v in field["pick_list"]], ["on", "off"])
-        self.assertIn("ai", en.INPUT_NAMES)                                                 # the step reads what the trigger passes
-        self.assertTrue(field["optional"])
-        for value in ("on", "off"):                                                         # a trigger value is the same as a typed one
-            self.assertEqual(en.settings(sample(ai=value))[0]["ai"], value == "on")
-        self.assertTrue(en.settings(sample(ai=""))[0]["ai"])                                   # blank = on
+        for name in ("ai", "ai_reprocess"):
+            self.assertEqual(trigger[name]["control_type"], "text", name)          # text, not a pick list (called from recipes)
+            self.assertTrue(trigger[name]["optional"])
+            self.assertIn(name, en.INPUT_NAMES)
+        bare = {}
+        self.assertFalse(en.settings(bare)[0]["ai"])                                   # blank = off
+        self.assertTrue(en.settings(bare)[0]["ai_reprocess"])                          # blank = on
+        for value in ("on", "off"):
+            self.assertEqual(en.settings({"ai": value})[0]["ai"], value == "on")
+            self.assertEqual(en.settings({"ai_reprocess": value})[0]["ai_reprocess"], value == "on")
+
+
+class TestAiAndSectionDefaults(Patched):
+    """Today's defaults (user, 2026-12-07): the Workato job & recipe, signals worth knowing and what happened are hidden until
+    show_sections names them (all = every one); the failed records come right after the error card and the recipe line after them."""
+
+    def bare(self, **extra):
+        data = copy.deepcopy(SAMPLE)
+        data.update(extra)
+        return data
+
+    def test_the_three_sections_are_hidden_by_default(self):
+        for detail in ("full", "standard", ""):
+            out = en.main(self.bare(detail=detail))
+            for name in ("job", "signals", "story"):
+                self.assertNotIn(name, out["sections_rendered"], (detail, name))
+            self.assertNotIn("Signals worth knowing", out["html"])
+            self.assertNotIn("Workato job &amp; recipe", out["html"])
+
+    def test_show_sections_brings_them_back(self):
+        out, _ = self.run_main(self.bare(workato_api_token="t", detail="full", show_sections="job,signals"),
+                               FakeHttp(rows=[row(1), row(2)]))
+        self.assertIn("signals", out["sections_rendered"])
+        self.assertIn("job", out["sections_rendered"])
+        out = en.main(self.bare(detail="full", ai="on", show_sections="all"))
+        self.assertIn("story", out["sections_rendered"])
+        self.assertNotIn("story", en.main(self.bare(detail="brief", ai="on", show_sections="all"))["sections_rendered"])
+
+    def test_story_needs_ai(self):
+        out = en.main(self.bare(show_sections="story"))
+        self.assertNotIn("story", out["sections_rendered"])
+        self.assertTrue(any("ai is off" in w for w in out["warnings"]))
+
+    def test_slack_gets_no_signals_or_job_when_they_are_hidden(self):
+        out, _ = self.run_main(self.bare(workato_api_token="t"), FakeHttp(rows=[row(1), row(2)]))
+        facts = json.loads(out["alert_json"])
+        self.assertEqual(facts["signals"], [])
+        self.assertIsNone(facts["job"])
+        self.assertEqual(facts["last_jobs"], [])
+
+    def test_the_records_come_before_the_recipe_line(self):
+        html = en.main(self.bare())["html"]
+        body = html.split("<body", 1)[1]
+        self.assertLess(body.index("hv-err"), body.index("Failed records"))
+        self.assertLess(body.index("Failed records"), body.index("Recipe: "))
+        self.assertEqual(body.count("Recipe: "), 1)
+        top = en.main(self.bare(recipe_line="top"))["html"].split("<body", 1)[1]           # the old place, one input away
+        self.assertLess(top.index("Recipe: "), top.index("Failed records"))
+
+
+class TestInfoLevelAndNotifyVia(Patched):
+    """user, 2026-12-07: a fifth priority, Info (below Low); notify_via = both (default) | email | slack."""
+
+    def test_info_is_its_own_level(self):
+        for raw in ("Info", "info", "FYI", "P5", "informational"):
+            self.assertEqual(en.normalize_priority(raw), "INFO", raw)
+        self.assertEqual(en.normalize_priority("Low"), "LOW")
+        out = en.main(simple(priority="Info"))
+        self.assertEqual(json.loads(out["alert_json"])["sev"]["label"], "Info")
+        self.assertEqual(en.PRIORITY_ORDER[0], "INFO")
+        self.assertEqual(en.JIRA_PRIORITIES["INFO"], "Low (P3)")
+
+    def test_escalation_from_info_goes_to_low_and_stops_at_critical(self):
+        rows = [row(d) for d in range(1, 7)]
+        out, _ = self.run_main(simple(workato_api_token="t", priority="Info", auto_escalate="yes"), FakeHttp(rows=rows))
+        self.assertEqual(json.loads(out["alert_json"])["sev"]["label"], "Low")
+        out, _ = self.run_main(simple(workato_api_token="t", priority="Critical", auto_escalate="yes"), FakeHttp(rows=rows))
+        self.assertEqual(json.loads(out["alert_json"])["sev"]["label"], "Critical")
+
+    def test_both_is_the_default(self):
+        out = en.main(simple(slack_channel_id="C1"))
+        self.assertTrue(out["html"].startswith("<"))
+        self.assertEqual(out["email_skipped"], "")
+        self.assertEqual(json.loads(out["alert_json"])["notify_via"], "both")
+
+    def test_slack_only_leaves_the_email_out(self):
+        for value in ("slack", "Slack only", "SLACK"):
+            out = en.main(simple(slack_channel_id="C1,C2", notify_via=value))
+            self.assertEqual(out["html"], "", value)                        # the recipe's IF on html skips the email
+            self.assertIn("Slack only", out["email_skipped"])
+            facts = json.loads(out["alert_json"])
+            self.assertEqual(facts["notify_via"], "slack")
+            self.assertTrue(facts["send_email"])                             # still notified: Slack posts it
+
+    def test_slack_only_without_a_channel_still_emails(self):
+        out = en.main(simple(notify_via="slack"))
+        self.assertTrue(out["html"].startswith("<"))
+        self.assertTrue(any("never dropped" in w for w in out["warnings"]))
+
+    def test_email_only_tells_slack_to_stay_quiet(self):
+        out = en.main(simple(slack_channel_id="C1", notify_via="email"))
+        self.assertTrue(out["html"].startswith("<"))
+        self.assertEqual(json.loads(out["alert_json"])["notify_via"], "email")
+
+    def test_an_unknown_value_is_both(self):
+        out = en.main(simple(slack_channel_id="C1", notify_via="pigeon"))
+        self.assertTrue(out["html"].startswith("<"))
+        self.assertTrue(any("notify_via 'pigeon'" in w for w in out["warnings"]))
+
+    def test_the_jira_people_list_reads_every_channel(self):
+        self.assertEqual(en.jira_user_list('{"C2": "U9"}', "C1,C2"), "U9")
 
 
 class TestRetryKeywords(Patched):
@@ -2357,7 +2493,7 @@ class TestRetryKeywords(Patched):
     own retry_keywords."""
 
     def decide(self, message, **extra):
-        out = en.main(simple(ai="off", history="no", error_details=message, **extra))
+        out = en.main(simple(ai="off", ai_reprocess="off", history="no", error_details=message, **extra))
         return out["reprocessable"], out["reprocess_reason"], out
 
     RETRY = (
@@ -2420,7 +2556,7 @@ class TestRetryKeywords(Patched):
         self.assertTrue(yes)
         self.assertEqual(out["reprocess_confidence"], "low")
         self.assertIn("general wording", reason)
-        self.assertFalse(en.main(simple(ai="off", history="no", error_details="The server said no", workato_api_token="t",
+        self.assertFalse(en.main(simple(ai="off", ai_reprocess="off", history="no", error_details="The server said no", workato_api_token="t",
                                         reprocess_min_confidence="medium"))["reprocess_enqueued"])    # low is below the floor: no auto retry
 
     def test_the_confidence_follows_the_strongest_and_the_number_of_kinds(self):
@@ -2429,7 +2565,7 @@ class TestRetryKeywords(Patched):
         self.assertEqual(self.decide("Read timed out; 503 Service Unavailable; ECONNRESET")[2]["reprocess_confidence"], "high")
 
     def test_the_callers_own_keywords_win(self):
-        data = dict(error_details="Vendor says ZZ-BUSY-77 for this batch", history="no", ai="off")
+        data = dict(error_details="Vendor says ZZ-BUSY-77 for this batch", history="no", ai="off", ai_reprocess="off")
         self.assertFalse(en.main(simple(**data))["reprocessable"])
         for words in ("zz-busy", "other, ZZ-BUSY-77", "x;y\nzz-busy-77", "  zz-busy  ,, "):
             out = en.main(simple(retry_keywords=words, **data))
@@ -2449,11 +2585,19 @@ class TestRetryKeywords(Patched):
         every value as text, blank when the caller gave nothing (a Ruby to_json, so any quote or line break is safe)."""
         blank = json.dumps({"run_mode": "", "summary_to": "", "dry_run": "", "allowed_jira_ticket_creation": "",
                             "auto_create_jira_ticket": "", "jira_ticket_via_slack": "", "ai": "", "retry_keywords": ""})
-        out, fake = self.run_main(simple(workato_api_token="t", azure_api_key="k", config_json=blank), FakeHttp(azure=AZURE_YES))
-        self.assertTrue([c for c in fake.calls if "openai" in c[1]])                 # blank = AI on, as before
+        def bare(**kw):                                  # without the old defaults the fixture pins (a direct input beats config_json)
+            data = simple(**kw)
+            for key in OLD_DEFAULTS:
+                data.pop(key)
+            return data
+        out, fake = self.run_main(bare(workato_api_token="t", azure_api_key="k", config_json=blank), FakeHttp(azure=AZURE_YES))
+        calls = [c for c in fake.calls if "openai" in c[1]]
+        self.assertEqual(len(calls), 1)                                              # blank: only the re-run question (user, 2026-12-07)
+        self.assertIn("re-run", calls[0][2]["messages"][0]["content"])
         self.assertEqual(out["reprocess_source"], "ai")
-        off = json.dumps({"run_mode": "", "ai": "off", "retry_keywords": 'say "later", ZZ-BUSY\nline two'})
-        out, fake = self.run_main(simple(workato_api_token="t", azure_api_key="k", config_json=off, error_details="the vendor says ZZ-BUSY"),
+        self.assertEqual(out["explanation_source"], "playbook")
+        off = json.dumps({"run_mode": "", "ai": "off", "ai_reprocess": "off", "retry_keywords": 'say "later", ZZ-BUSY\nline two'})
+        out, fake = self.run_main(bare(workato_api_token="t", azure_api_key="k", config_json=off, error_details="the vendor says ZZ-BUSY"),
                                   FakeHttp(azure=AZURE_YES))
         self.assertFalse([c for c in fake.calls if "openai" in c[1]])                # ai = off from config_json: Azure is never called
         self.assertEqual((out["reprocessable"], out["reprocess_source"]), (True, "rules"))
@@ -2462,7 +2606,7 @@ class TestRetryKeywords(Patched):
     def test_the_keywords_are_found_in_the_failed_records_too(self):
         def records(message):
             return [{"value1": "A-%d" % n, "value2": "P-%d" % n, "value3": message} for n in (1, 2, 3)]
-        base = dict(ai="off", history="no", error_details="Error Occurred while processing records. Total Records : 3 Records Failed: 3",
+        base = dict(ai="off", ai_reprocess="off", history="no", error_details="Error Occurred while processing records. Total Records : 3 Records Failed: 3",
                     column1Name="Application Id", column2Name="Application Primary Id", column3Name="Error Message")
         yes = en.main(simple(dataArray=records("UNABLE_TO_LOCK_ROW: unable to obtain exclusive access to this record"), **base))
         self.assertTrue(yes["reprocessable"])
@@ -2473,13 +2617,13 @@ class TestRetryKeywords(Patched):
 
     def test_the_same_error_again_and_again_is_trusted_less(self):
         rows = [log_row(i, days_ago=0, message="Read timed out", job="j-old-%d" % i) for i in range(1, 7)]
-        out = en.main(simple(ai="off", error_details="Read timed out", history_rows_json=json.dumps(rows)))
+        out = en.main(simple(ai="off", ai_reprocess="off", error_details="Read timed out", history_rows_json=json.dumps(rows)))
         self.assertTrue(out["reprocessable"])
         self.assertEqual(out["reprocess_confidence"], "medium")                  # high, one level down
         self.assertIn("times in 7 days", out["reprocess_reason"])
 
     def test_with_ai_off_a_temporary_error_is_re_run_by_the_step(self):
-        out, fake = self.run_main(simple(workato_api_token="t", ai="off", error_details="503 Service Unavailable", history="no"),
+        out, fake = self.run_main(simple(workato_api_token="t", ai="off", ai_reprocess="off", error_details="503 Service Unavailable", history="no"),
                                   FakeHttp(azure=AZURE_YES))
         self.assertFalse([c for c in fake.calls if "openai" in c[1]])
         self.assertEqual(len(fake.urls("/repeat_jobs")), 1)
@@ -2488,7 +2632,7 @@ class TestRetryKeywords(Patched):
         self.assertEqual(out["reprocess_source"], "rules")
 
     def test_with_ai_off_a_fix_it_error_is_emailed_and_not_re_run(self):
-        out, fake = self.run_main(simple(workato_api_token="t", ai="off", error_details="DUPLICATE_VALUE: duplicate value found", history="no"),
+        out, fake = self.run_main(simple(workato_api_token="t", ai="off", ai_reprocess="off", error_details="DUPLICATE_VALUE: duplicate value found", history="no"),
                                   FakeHttp(azure=AZURE_YES))
         self.assertEqual(fake.urls("/repeat_jobs"), [])
         self.assertEqual((out["action"], out["send_email"]), ("notify", True))
@@ -2505,7 +2649,7 @@ class TestRetryKeywords(Patched):
         self.assertEqual((out["reprocessable"], out["reprocess_source"]), (True, "rules"))
 
     def test_a_repeat_is_never_re_run_again(self):
-        out = en.main(simple(workato_api_token="t", ai="off", error_details="503 Service Unavailable", history="no", is_Repeated=True))
+        out = en.main(simple(workato_api_token="t", ai="off", ai_reprocess="off", error_details="503 Service Unavailable", history="no", is_Repeated=True))
         self.assertTrue(out["reprocessable"])
         self.assertFalse(out["reprocess_enqueued"])                              # already a repeat: the existing guard holds
 
@@ -2525,7 +2669,7 @@ class TestRetryKeywords(Patched):
         import time
         text = ("Total Records : 35909 " + "x" * 40 + " connection ") * 150
         began = time.time()
-        en.main(simple(ai="off", history="no", error_details=text))
+        en.main(simple(ai="off", ai_reprocess="off", history="no", error_details=text))
         self.assertLess(time.time() - began, 3)
 
 
@@ -2942,13 +3086,13 @@ class TestRepeat(Patched):
 
 class TestRunMode(Patched):
     def test_blank_and_alert_are_the_error_alert(self):
-        out, _ = self.run_main(simple(ai="no"))
+        out, _ = self.run_main(simple(ai="no", ai_reprocess="no"))
         self.assertEqual((out["run_mode"], out["emails"], out["look_used"]), ("alert", [], "new"))
-        alert, _ = self.run_main(simple(ai="no", run_mode="alert"))
+        alert, _ = self.run_main(simple(ai="no", ai_reprocess="no", run_mode="alert"))
         self.assertEqual(alert["html"], out["html"])
 
     def test_an_unknown_mode_is_an_alert_with_a_warning(self):
-        out, _ = self.run_main(simple(ai="no", run_mode="weekly"))
+        out, _ = self.run_main(simple(ai="no", ai_reprocess="no", run_mode="weekly"))
         self.assertEqual(out["run_mode"], "alert")
         self.assertTrue([w for w in out["warnings"] if "run_mode 'weekly'" in w])
 
@@ -2967,13 +3111,13 @@ class TestJira(Patched):
         return json.loads(out["alert_json"])
 
     def test_off_by_default(self):
-        out, _ = self.run_main(sample(ai="no"))
+        out, _ = self.run_main(sample(ai="no", ai_reprocess="no"))
         self.assertEqual((out["jira_create"], out["jira_button"], out["jira_summary"], out["jira_description"]), (False, False, "", ""))
         facts = self.facts(out)
         self.assertEqual((facts["jira"], facts["jira_button"], facts["jira_auto"], facts["jira_via_slack"]), (None, False, False, True))
 
     def test_allowed_gives_the_button_and_the_fields(self):
-        out, _ = self.run_main(sample(ai="no", allowed_jira_ticket_creation="true"))
+        out, _ = self.run_main(sample(ai="no", ai_reprocess="no", allowed_jira_ticket_creation="true"))
         self.assertEqual([w for w in out["warnings"] if "jira" in w.lower()], [])
         self.assertEqual((out["jira_create"], out["jira_button"]), (False, True))
         self.assertTrue(out["jira_summary"].startswith("[PROD] Salesforce - AWS S3 UOL Application files Process - Function: 4 of 35,909"))
@@ -2999,7 +3143,7 @@ class TestJira(Patched):
         self.assertIn("h3. Details", facts["jira"]["description_short"])
 
     def test_no_failed_record_rows_go_in(self):
-        out, _ = self.run_main(sample(ai="no", allowed_jira_ticket_creation="true"))
+        out, _ = self.run_main(sample(ai="no", ai_reprocess="no", allowed_jira_ticket_creation="true"))
         data = sample()
         values = [r["value1"] for r in data["dataArray"] if r.get("value1")]
         for value in values:
@@ -3007,7 +3151,7 @@ class TestJira(Patched):
             self.assertNotIn(value, out["jira_business_value"])
 
     def test_via_slack_off_takes_only_the_button_away(self):
-        out, _ = self.run_main(sample(ai="no", allowed_jira_ticket_creation="true", jira_ticket_via_slack="false"))
+        out, _ = self.run_main(sample(ai="no", ai_reprocess="no", allowed_jira_ticket_creation="true", jira_ticket_via_slack="false"))
         self.assertEqual((out["jira_button"], out["jira_create"]), (False, False))
         self.assertTrue(out["jira_summary"])
         self.assertIs(self.facts(out)["jira_via_slack"], False)
@@ -3015,31 +3159,31 @@ class TestJira(Patched):
     def test_via_slack_true_alone_gives_the_button(self):
         # user, 2026-12-02: a call with only "Jira ticket via Slack = true" expected the button
         for value in ("true", "yes", True):
-            out, _ = self.run_main(sample(ai="no", jira_ticket_via_slack=value))
+            out, _ = self.run_main(sample(ai="no", ai_reprocess="no", jira_ticket_via_slack=value))
             self.assertEqual((out["jira_button"], out["jira_create"]), (True, False), value)
             self.assertTrue(out["jira_summary"])
-        out, _ = self.run_main(sample(ai="no", config_json=json.dumps({"jira_ticket_via_slack": "true"})))
+        out, _ = self.run_main(sample(ai="no", ai_reprocess="no", config_json=json.dumps({"jira_ticket_via_slack": "true"})))
         self.assertTrue(out["jira_button"])                                         # the recipe passes it inside config_json
-        out, _ = self.run_main(sample(ai="no", config_json=json.dumps({"jira_ticket_via_slack": "true",
+        out, _ = self.run_main(sample(ai="no", ai_reprocess="no", config_json=json.dumps({"jira_ticket_via_slack": "true",
                                                                        "allowed_jira_ticket_creation": ""})))
         self.assertTrue(out["jira_button"])                                         # a blank switch is not a "no"
-        out, _ = self.run_main(sample(ai="no", jira_ticket_via_slack="true", allowed_jira_ticket_creation="false"))
+        out, _ = self.run_main(sample(ai="no", ai_reprocess="no", jira_ticket_via_slack="true", allowed_jira_ticket_creation="false"))
         self.assertEqual((out["jira_button"], out["jira_summary"]), (False, ""))   # "not allowed" wins
-        out, _ = self.run_main(sample(ai="no", config_json=json.dumps({"jira_ticket_via_slack": "", "allowed_jira_ticket_creation": ""})))
+        out, _ = self.run_main(sample(ai="no", ai_reprocess="no", config_json=json.dumps({"jira_ticket_via_slack": "", "allowed_jira_ticket_creation": ""})))
         self.assertEqual((out["jira_button"], out["jira_summary"]), (False, ""))   # both blank: off, as before
 
     def test_auto_creates_for_a_notified_error_without_a_button(self):
-        out, _ = self.run_main(sample(ai="no", auto_create_jira_ticket="true"))
+        out, _ = self.run_main(sample(ai="no", ai_reprocess="no", auto_create_jira_ticket="true"))
         self.assertEqual((out["send_email"], out["jira_create"], out["jira_button"]), (True, True, False))
         self.assertTrue(out["jira_description"].endswith(en.JIRA_AUTO_FOOTER))
         facts = self.facts(out)
         self.assertEqual((facts["jira_auto"], facts["jira_button"]), (True, False))
         self.assertNotIn("auto_create_jira_ticket", facts["jira"]["description"])   # the button's copy has no auto footer
-        both, _ = self.run_main(sample(ai="no", auto_create_jira_ticket="yes", allowed_jira_ticket_creation="yes"))
+        both, _ = self.run_main(sample(ai="no", ai_reprocess="no", auto_create_jira_ticket="yes", allowed_jira_ticket_creation="yes"))
         self.assertEqual((both["jira_create"], both["jira_button"]), (True, False))  # auto wins: never a ticket twice
 
     def test_auto_never_for_a_deferred_call(self):
-        out, _ = self.run_main(sample(ai="no", auto_create_jira_ticket="true", frequency="7"))
+        out, _ = self.run_main(sample(ai="no", ai_reprocess="no", auto_create_jira_ticket="true", frequency="7"))
         self.assertEqual((out["send_email"], out["look_used"], out["jira_create"], out["jira_summary"]), (False, "log_only", False, ""))
 
     def test_auto_never_for_an_error_being_retried(self):
@@ -3065,18 +3209,18 @@ class TestJira(Patched):
     def test_priorities_and_their_override(self):
         for given, want in (("Critical", "Highest (P0)"), ("High", "High (P1)"), ("Medium", "Medium (P2)"), ("Low", "Low (P3)"),
                             ("", "Medium (P2)")):
-            out, _ = self.run_main(simple(ai="no", priority=given, allowed_jira_ticket_creation="true"))
+            out, _ = self.run_main(simple(ai="no", ai_reprocess="no", priority=given, allowed_jira_ticket_creation="true"))
             self.assertEqual(out["jira_priority"], want, given)
-        out, _ = self.run_main(simple(ai="no", priority="Critical", allowed_jira_ticket_creation="true",
+        out, _ = self.run_main(simple(ai="no", ai_reprocess="no", priority="Critical", allowed_jira_ticket_creation="true",
                                       config_json=json.dumps({"jira_priorities": {"critical": "High (P1)"}})))
         self.assertEqual(out["jira_priority"], "High (P1)")
 
     def test_labels_input(self):
-        out, _ = self.run_main(simple(ai="no", allowed_jira_ticket_creation="true", jira_labels="integration, on call"))
+        out, _ = self.run_main(simple(ai="no", ai_reprocess="no", allowed_jira_ticket_creation="true", jira_labels="integration, on call"))
         self.assertEqual(out["jira_labels"], "integration,on-call,auth")
 
     def test_wiki_markup_is_escaped_and_emails_masked(self):
-        out, _ = self.run_main(simple(ai="no", allowed_jira_ticket_creation="true", recipe_name="[FIN] Pay | sync",
+        out, _ = self.run_main(simple(ai="no", ai_reprocess="no", allowed_jira_ticket_creation="true", recipe_name="[FIN] Pay | sync",
                                       error_details="No user for jane.doe@example.com in {org} [x]"))
         d, b = out["jira_description"], out["jira_business_value"]
         self.assertNotIn("jane.doe@example.com", d + b + out["jira_summary"] + out["jira_impact"])
@@ -3090,7 +3234,7 @@ class TestJira(Patched):
         original = en.jira_draft
         en.jira_draft = lambda ctx: 1 / 0
         try:
-            out, _ = self.run_main(sample(ai="no", allowed_jira_ticket_creation="true"))
+            out, _ = self.run_main(sample(ai="no", ai_reprocess="no", allowed_jira_ticket_creation="true"))
         finally:
             en.jira_draft = original
         self.assertTrue(out["html"])
@@ -3115,7 +3259,7 @@ class TestSchemas(unittest.TestCase):
 
     def test_output_schema_is_what_main_returns(self):
         names = [f["name"] for f in self.load("error_notification_output_schema.json")]
-        out = en.main(sample(ai="no"))
+        out = en.main(sample(ai="no", ai_reprocess="no"))
         self.assertEqual(names, [k for k, _ in en.OUTPUT_DEFAULTS])
         self.assertEqual(set(out), set(names))
         row = next(f for f in self.load("error_notification_output_schema.json") if f["name"] == "table_row")
@@ -3159,7 +3303,8 @@ class TestTriggerParameters(unittest.TestCase):
            "email_max_table_rows": "max_table_rows", "email_show_developer": "show_developer", "email_show_editor": "show_editor",
            "email_history": "history", "escalate_after": "escalate_after", "runbook_url": "runbook_url",
            "integration_name": "integration_name", "owner": "owner", "respond_within": "respond_within",
-           "business_impact": "business_impact"}
+           "business_impact": "business_impact", "ai_reprocess": "ai_reprocess",
+           "notify_via": "notify_via"}                                                  # notify_via: user, 2026-12-07     # ai_reprocess: user, 2026-12-07
 
     @classmethod
     def setUpClass(cls):

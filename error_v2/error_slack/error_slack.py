@@ -265,14 +265,14 @@ OUTPUT_DEFAULTS = (
     ("ok", False), ("error", ""), ("warnings", []), ("mode", ""),
     ("posted", False), ("alert_updated", False), ("retries", 0), ("skipped", ""), ("alert_source", ""), ("look_used", ""), ("text", ""), ("blocks", 0),
     ("blocks_json", ""), ("permalink", ""),
-    ("channel", ""), ("message_ts", ""),
+    ("channel", ""), ("message_ts", ""), ("channels_posted", ""),
     ("action", ""), ("handled", False), ("refused", ""), ("result", ""),
     ("user_id", ""), ("user_name", ""), ("user_email", ""),
     ("master_job_id", ""), ("recipe_id", ""),
     ("reprocess_attempted", False), ("reprocess_enqueued", False), ("reprocess_job_id", ""), ("reprocess_error", ""),
     ("check_result", ""),
     ("genie_requested", False), ("genie_prompt", ""), ("genie_context", ""), ("genie_posted", False),
-    ("jira_requested", False), ("jira_summary", ""), ("jira_description", ""), ("jira_business_value", ""), ("jira_impact", ""),
+    ("jira_requested", False), ("jira_ai", ""), ("jira_summary", ""), ("jira_description", ""), ("jira_business_value", ""), ("jira_impact", ""),
     ("jira_priority", ""), ("jira_labels", ""), ("jira_context", ""), ("jira_issue_key", ""), ("jira_issue_url", ""),
     ("jira_posted", False),
     ("jira_reporter_email", ""), ("jira_assignee_email", ""), ("jira_attachment_path", ""), ("jira_attachment_name", ""),
@@ -293,6 +293,7 @@ INPUT_NAMES = (
     "title_status", "merge_repeats", "check_wait", "resolve_on_complete", "repeat_notice",
     "slack_signing_secret", "raw_body", "slack_request_timestamp", "slack_signature",
     "data_table_id", "workato_api_base", "timezone", "http_timeout", "time_budget", "now",
+    "azure_api_key", "azure_url", "jira_ai",
 )
 
 
@@ -458,6 +459,10 @@ def settings(inp):
         "data_table_id": text_of(pick("data_table_id", ERROR_TABLE_ID)).strip(),
         "workato_api_base": text_of(pick("workato_api_base", WORKATO_API)).strip().rstrip("/"),
         "data_tables_base": DATA_TABLES_API,
+        # user, 2026-12-07: Create Jira ticket asks Azure for the ticket's words when the alert had none (AI write-up off)
+        "azure_api_key": text_of(pick("azure_api_key")).strip(),
+        "azure_url": text_of(pick("azure_url", AZURE_URL)).strip(),
+        "jira_ai": truthy(inp.get("jira_ai"), True),
         "allowed": allowed_by_channel(inp.get("allowed_user_ids")),
         "allowed_jira": allowed_by_channel(inp.get("allowed_jira_user_ids")),
         "cooldown_minutes": max(0, min(1440, to_int(inp.get("cooldown_minutes"), 10))),
@@ -790,6 +795,16 @@ def patch_activity(blocks, line, drop=None):
 # after that turns it back into the siren. Both are text edits of the title block (its id starts with TITLE_PREFIX), so they work on a
 # message of any earlier look too: whatever icon led the title is replaced. title_status = no leaves the title alone.
 SIREN = ":alert:"
+# user, 2026-12-07: the title's icon follows the priority. Unknown or missing priority: SIREN.
+SEV_ICONS = {"critical": ":alert:", "high": ":orange_alert:", "medium": ":purple_alert:", "low": ":alert-blue:",
+             "info": ":green_alert:"}
+
+
+def siren_for(label):
+    """The open alert's title icon for a priority label (Critical, High, Medium, Low, Info)."""
+    return SEV_ICONS.get(text_of(label).strip().lower(), SIREN)
+
+
 RESOLVED_MARK = ":white_check_mark:"
 TITLE_PREFIX = "en_title_"
 RETRY_BLOCK_ID = "error_notification_retries"       # the grey "Retried 2 times · ..." line right under the title
@@ -808,7 +823,8 @@ def retitle(blocks, state):
         if is_title(block):
             old = text_of((block.get("text") or {}).get("text"))
             base = HEAD_MARK_RE.sub("", old, count=1).strip() or old
-            head = "{} Resolved · {}".format(RESOLVED_MARK, base) if state == "resolved" else "{} {}".format(SIREN, base)
+            level = base.split("·", 1)[0].strip() if "·" in base else ""          # "High · recipe": the priority comes first
+            head = "{} Resolved · {}".format(RESOLVED_MARK, base) if state == "resolved" else "{} {}".format(siren_for(level), base)
             block["text"] = dict(block.get("text") or {}, type="plain_text", text=clip(head, 150), emoji=True)
             done = True
     return done
@@ -2243,6 +2259,93 @@ def recipe_editor(cfg, recipe_id, deadline):
     return text_of(body.get("version_author_name")).strip(), email, "" if email else "the recipe has no last editor email"
 
 
+AZURE_URL = ("https://cour-servicenow-1.openai.azure.com/openai/deployments/"
+             "gpt-4o/chat/completions?api-version=2024-10-21")          # the same deployment the notifier uses
+JIRA_AI_SYSTEM = (
+    "You write a Jira ticket for a failed Workato integration job, for Coursera's IT Integrations team. You get the ticket as the "
+    "alert's built-in text wrote it. Use ONLY those facts: never invent counts, names, ids or dates. Plain, specific, calm words; "
+    "no emoji. Return a JSON object with exactly these keys:\n"
+    "summary: the ticket title, at most 15 words: what failed and where.\n"
+    "what_happened: 2-3 sentences a non-technical reader understands.\n"
+    "impact: 1-2 sentences: what it means for the business.\n"
+    "business_value: 1-2 sentences: why fixing it matters.\n"
+    "likely_causes: array of 1-3 short strings, most likely first.\n"
+    "next_steps: array of 2-4 short imperative steps, most useful first; suggest reprocessing only after the fix."
+)
+JIRA_AI_SECTIONS = ("what happened", "impact", "likely cause", "next steps")
+
+
+def jira_sections(text):
+    """[(heading, body)] of a Jira wiki description split at its h3. headings ('' heading for text before the first)."""
+    out = []
+    for part in re.split(r"(?m)^(?=h3\. )", text_of(text)):
+        if part.startswith("h3. "):
+            head, _, body = part.partition("\n")
+            out.append((head[4:].strip(), body))
+        elif part.strip():
+            out.append(("", part))
+    return out
+
+
+def ai_jira_draft(cfg, draft, job, deadline, warnings):
+    """(draft, how): Azure rewrites the ticket's words when they came from the built-in playbook (user, 2026-12-07: "when someone clicks
+    Create Jira ticket, use Azure even if it was off"). The error text and the details stay as they were; only what happened, impact,
+    likely cause, next steps, the summary and the business value are replaced. Any failure keeps the playbook ticket."""
+    if text_of(draft.get("a")).lower() == "ai":
+        return draft, "already written by AI"
+    if not cfg["jira_ai"]:
+        return draft, "off (jira_ai = no)"
+    if not cfg["azure_api_key"]:
+        warnings.append("Jira ticket written without AI: no azure_api_key on this step")
+        return draft, "no azure_api_key"
+    left = deadline - time.time()
+    if left < 6:
+        warnings.append("Jira ticket written without AI: no time left for Azure")
+        return draft, "no time"
+    emails = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
+    facts = {"recipe": job.get("recipe_name") or job.get("recipe_id"), "summary": draft.get("s"), "priority": draft.get("p"),
+             "description": clip(emails.sub("[email]", text_of(draft.get("d"))), 6000),
+             "impact": emails.sub("[email]", text_of(draft.get("i"))), "business_value": emails.sub("[email]", text_of(draft.get("b")))}
+    payload = {"messages": [{"role": "system", "content": JIRA_AI_SYSTEM},
+                            {"role": "user", "content": json.dumps(facts, ensure_ascii=False)}],
+               "temperature": 0.2, "max_tokens": 700, "response_format": {"type": "json_object"}}
+    try:
+        body, err = http_json("POST", cfg["azure_url"], {"api-key": cfg["azure_api_key"], "Content-Type": "application/json"},
+                              payload, max(3, min(20, left - 3)))
+        if err:
+            raise ValueError(err)
+        data = json.loads(re.sub(r"^```(?:json)?\s*|\s*```$", "", text_of(body["choices"][0]["message"]["content"]).strip()))
+        if not isinstance(data, dict) or not text_of(data.get("summary")).strip():
+            raise ValueError("the answer had no summary")
+    except Exception as exc:  # noqa: BLE001 - the ticket goes out with the playbook's words
+        warnings.append("Jira ticket written without AI: Azure failed ({})".format(clip(str(exc), 160)))
+        return draft, "failed"
+
+    def items(value, n):
+        value = [value] if isinstance(value, str) else value if isinstance(value, list) else []
+        return [clip(text_of(v).strip(), 240) for v in value if text_of(v).strip()][:n]
+    what, impact = clip(text_of(data.get("what_happened")).strip(), 900), clip(text_of(data.get("impact")).strip(), 600)
+    causes, steps = items(data.get("likely_causes"), 3), items(data.get("next_steps"), 4)
+    new = {"what happened": what + "\n", "impact": impact + "\n",
+           "likely cause": "_From the AI analysis of this alert: check it before acting._\n" + "".join("* {}\n".format(c) for c in causes),
+           "next steps": "".join("# {}\n".format(s) for s in steps)}
+    parts, seen = [], set()
+    for head, body in jira_sections(draft.get("d")):
+        key = head.lower()
+        if key in new:
+            seen.add(key)
+            if new[key].strip():
+                parts.append("h3. {}\n{}".format(head, new[key]))
+            continue
+        parts.append(("h3. {}\n{}".format(head, body) if head else body).rstrip("\n") + "\n")
+    extra = [k for k in JIRA_AI_SECTIONS if k not in seen and new[k].strip() and k != "what happened"]
+    first = [] if "what happened" in seen or not what else ["h3. What happened\n" + new["what happened"]]
+    tail = ["h3. {}\n{}".format(k.capitalize(), new[k]) for k in extra]
+    out = dict(draft, s=clip(text_of(data.get("summary")).strip(), 250), d="\n".join(first + parts + tail).strip(),
+               b=clip(text_of(data.get("business_value")).strip(), 4000) or draft.get("b"), i=impact or draft.get("i"), a="ai")
+    return out, "written by AI"
+
+
 def csv_name(path):
     return text_of(path).rsplit("/", 1)[-1]
 
@@ -2262,6 +2365,7 @@ def do_jira(run):
     if not text_of(draft.get("s")).strip():
         draft = jira_fallback_draft(run)
         run.warnings.append("the button carried no ticket fields: the ticket was made from the alert's text")
+    draft, result["jira_ai"] = ai_jira_draft(cfg, draft, job, run.deadline, run.warnings)
     result["handled"] = True
     thread_ts = click["thread_ts"] or click["message_ts"]
     button = find_element(click["message"], ACT_JIRA)            # put back if the ticket cannot be made
@@ -2761,7 +2865,7 @@ def jira_value(f):
     for desc, value in ((full, business), (short, business), (short, clip(business, 800)), (clip(short, 400), clip(business, 400)),
                         ("", clip(business, 200))):
         packed = pack_jira(dict({"s": d.get("summary", ""), "d": desc, "b": value, "i": clip(d.get("impact", ""), 1200),
-                                 "p": d.get("priority", ""), "l": d.get("labels", "")}, **files))
+                                 "p": d.get("priority", ""), "l": d.get("labels", ""), "a": d.get("source", "")}, **files))
         text = json.dumps(dict(base, z=packed), separators=(",", ":"), ensure_ascii=False)
         if len(text) <= JIRA_VALUE_MAX:
             return text
@@ -2890,7 +2994,7 @@ def b_top(f, look, cfg):
     mention = cfg["slack_mention"] if g(sev, "label") in ("Critical", "High") else ""
     brand.append(mrk(" · ".join(w for w in words if w) + ("   " + mention if mention else "")))
     head = {"type": "header", "block_id": look.bid("title"),
-            "text": {"type": "plain_text", "text": clip("{} {} · {}".format(SIREN if look.on("siren") else g(sev, "emoji"), g(sev, "label"),
+            "text": {"type": "plain_text", "text": clip("{} {} · {}".format(siren_for(g(sev, "label")) if look.on("siren") else g(sev, "emoji"), g(sev, "label"),
                                                                              g(f, "recipe_name")), SL_HEADER), "emoji": True}}
     if look.on("headers"):
         head["level"] = 1
@@ -3758,7 +3862,8 @@ def build_slack_old(f, look, cfg):
     blocks = [sl_section("{} *{} priority*  ·  {}{}".format(g(sev, "emoji"), g(sev, "label"), sx(g(f, "recipe_name")),
                                                             "  ·  " + g(f, "env").upper() if g(f, "env") else "")),
               status_block(f, look),
-              sl_section("*{}*\n{}\n📉 {}".format(sx(clip(g(f, "headline"), 300)), sx(clip(g(g(f, "story", {}), "functional"), 500)), sx(impact_line(f)))),
+              sl_section("\n".join(x for x in ("*{}*".format(sx(clip(g(f, "headline"), 300))),       # no write-up (ai off): no blank line
+                                                sx(clip(g(g(f, "story", {}), "functional"), 500)), "📉 " + sx(impact_line(f))) if x)),
               sl_context(pills_line(f, cfg)),
               sl_section("{} *{}*\n{}".format(g(retry, "icon"), sx(g(retry, "head")), sx(clip(g(retry, "detail"), 300))))]
     shown = clip(mask(cfg, g(f, "error_plain")) or "No error message was passed.", 1500)
@@ -3783,7 +3888,8 @@ def minimal_facts(inp):
     """When alert_json is missing (the notifier failed or was not mapped): enough to say that something broke."""
     sev = {"label": "High", "emoji": "❗", "color": "#EA580C"}
     raw = text_of(inp.get("priority")).strip().lower()
-    for label, emoji, color in (("Critical", "🚨", "#DC2626"), ("High", "❗", "#EA580C"), ("Medium", "⚠️", "#D97706"), ("Low", "ℹ️", "#2563EB")):
+    for label, emoji, color in (("Critical", "🚨", "#DC2626"), ("High", "❗", "#EA580C"), ("Medium", "⚠️", "#D97706"), ("Low", "ℹ️", "#2563EB"),
+                                 ("Info", "🟢", "#16A34A")):
         if raw.startswith(label.lower()):
             sev = {"label": label, "emoji": emoji, "color": color}
     job = text_of(inp.get("job_url")).strip()
@@ -4127,6 +4233,9 @@ def post_alert(inp, cfg, result, warnings, deadline, now):
     if f.get("deferred"):
         result["skipped"] = "not notified: the call asked for deferral (frequency / error_limit)"
         return
+    if text_of(f.get("notify_via")).lower() == "email":          # user, 2026-12-07: the caller asked for email only
+        result["skipped"] = "not posted: notify_via is email (email only)"
+        return
     # The error log row of this job (one per master job, the same for every retry) knows whether it has a post already, and how often
     # the job was retried (Reprocess Count: the notifier counts an automatic retry, a Reprocess click counts its own).
     master = text_of(f.get("master"))
@@ -4227,14 +4336,16 @@ def post_alert(inp, cfg, result, warnings, deadline, now):
         result["permalink"] = link
     elif why:
         warnings.append("Slack link not read: " + clip(why, 160))
-    # what only the post knows goes to the error log row the notifier wrote: where the message is, and when
-    if cfg["workato_api_token"] and master:
+    # what only the post knows goes to the error log row the notifier wrote: where the message is, and when. With several channels
+    # only the first one's post is saved (the row has one place for it); the others are plain extra copies.
+    if cfg["workato_api_token"] and master and cfg.get("primary_channel", True):
         try:
             found = row or find_row(cfg, BASE_COLUMNS["master_job_id"], master, deadline)
             if not found:
                 warnings.append("Slack message not saved to the error log: there is no row for this job yet")
             else:
-                fields = {TRACK_COLUMNS["notified_via"]: "Email + Slack" if f.get("send_email", True) else "Slack",
+                emailed = f.get("send_email", True) and text_of(f.get("notify_via")).lower() != "slack"
+                fields = {TRACK_COLUMNS["notified_via"]: "Email + Slack" if emailed else "Slack",
                           TRACK_COLUMNS["slack_channel"]: channel, TRACK_COLUMNS["slack_ts"]: ts,
                           TRACK_COLUMNS["slack_url"]: link or None, TRACK_COLUMNS["notified_at"]: now.isoformat()}
                 action, rid, note = save_row(cfg, found, master, {k: v for k, v in fields.items() if v is not None}, {}, deadline)
@@ -4361,10 +4472,11 @@ def main(input):
             jira_flow(inp, cfg, result, warnings, now, deadline)
             result["ok"] = not result["error"]
         elif result["mode"] == "post":
-            if not cfg["slack_channel_id"]:
+            channels = split_channels(cfg["slack_channel_id"])
+            if not channels:
                 result["error"] = "slack_channel_id is required to post"
             else:
-                post_alert(inp, cfg, result, warnings, deadline, now)
+                post_to_channels(inp, cfg, channels, result, warnings, deadline, now)
             result["ok"] = not result["error"]
         else:
             result["error"] = "nothing to do: pass slack_channel_id (to post the alert) or payload / action_id (for a click)"
@@ -4372,6 +4484,35 @@ def main(input):
         result["error"] = "{}: {}".format(type(exc).__name__, clip(str(exc), 300))
         result["ok"] = False
     return finish(result, started)
+
+
+def split_channels(raw):
+    """slack_channel_id as a list: one ID, or several separated by commas (user, 2026-12-07). Repeats are dropped."""
+    return list(dict.fromkeys(c for c in re.split(r"[\s,;]+", text_of(raw).strip()) if c))
+
+
+def post_to_channels(inp, cfg, channels, result, warnings, deadline, now):
+    """Post the alert to every channel. The first is the main one: its post goes to the error log row (a repeat failure edits
+    it) and its answer fills the outputs; the others get the same alert, and their answers are in channels_posted / warnings."""
+    posted, failed = [], []
+    for i, channel in enumerate(channels):
+        if i and time.time() > deadline - 2:
+            failed.append(channel)
+            warnings.append("Slack: no time left to post to {}".format(channel))
+            continue
+        one = cfg if len(channels) == 1 else dict(cfg, slack_channel_id=channel, primary_channel=(i == 0))
+        out = result if i == 0 else {k: (list(v) if isinstance(v, list) else v) for k, v in OUTPUT_DEFAULTS}
+        notes = warnings if i == 0 else out["warnings"]
+        post_alert(inp, one, out, notes, deadline, now)
+        if i:
+            warnings.extend("{}: {}".format(channel, w) for w in notes)
+            if out.get("error"):
+                warnings.append("Slack not posted to {}: {}".format(channel, clip(out["error"], 200)))
+        (posted if out.get("posted") else failed).append(channel)
+    result["channels_posted"] = ",".join(posted)
+    if len(channels) > 1 and result.get("error") and posted:     # the main channel failed, another worked: the alert still went out
+        warnings.append("Slack not posted to {}: {}".format(channels[0], clip(result["error"], 200)))
+        result["error"] = ""
 
 
 def finish(result, started):

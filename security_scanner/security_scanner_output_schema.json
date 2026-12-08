@@ -1,0 +1,240 @@
+[
+  {
+    "name": "ok",
+    "label": "Ok",
+    "type": "boolean",
+    "optional": true
+  },
+  {
+    "name": "error",
+    "label": "Error",
+    "type": "string",
+    "optional": true
+  },
+  {
+    "name": "mode",
+    "label": "Mode",
+    "type": "string",
+    "optional": true
+  },
+  {
+    "name": "version",
+    "label": "Version",
+    "type": "string",
+    "optional": true
+  },
+  {
+    "name": "dry_run",
+    "label": "Dry run",
+    "type": "boolean",
+    "optional": true
+  },
+  {
+    "name": "scan_type",
+    "label": "Scan type",
+    "type": "string",
+    "optional": true
+  },
+  {
+    "name": "test_run",
+    "label": "Test run",
+    "type": "boolean",
+    "optional": true
+  },
+  {
+    "name": "scan_complete",
+    "label": "Scan complete",
+    "type": "boolean",
+    "optional": true
+  },
+  {
+    "name": "scanned_count",
+    "label": "Scanned count",
+    "type": "integer",
+    "optional": true
+  },
+  {
+    "name": "next_page",
+    "label": "Next page",
+    "type": "integer",
+    "optional": true
+  },
+  {
+    "name": "active_findings",
+    "label": "Active findings",
+    "type": "integer",
+    "optional": true
+  },
+  {
+    "name": "new_count",
+    "label": "New count",
+    "type": "integer",
+    "optional": true
+  },
+  {
+    "name": "fixed_count",
+    "label": "Fixed count",
+    "type": "integer",
+    "optional": true
+  },
+  {
+    "name": "recipes_flagged",
+    "label": "Recipes flagged",
+    "type": "integer",
+    "optional": true
+  },
+  {
+    "name": "messages_sent",
+    "label": "Messages sent",
+    "type": "integer",
+    "optional": true
+  },
+  {
+    "name": "reminders_sent",
+    "label": "Reminders sent",
+    "type": "integer",
+    "optional": true
+  },
+  {
+    "name": "messages_waiting",
+    "label": "Messages waiting",
+    "type": "integer",
+    "optional": true
+  },
+  {
+    "name": "flagged",
+    "label": "Flagged",
+    "type": "array",
+    "of": "object",
+    "optional": true,
+    "properties": [
+      {
+        "name": "recipe_id",
+        "label": "Recipe id",
+        "type": "string",
+        "optional": true
+      },
+      {
+        "name": "name",
+        "label": "Name",
+        "type": "string",
+        "optional": true
+      },
+      {
+        "name": "url",
+        "label": "Url",
+        "type": "string",
+        "optional": true
+      },
+      {
+        "name": "owner_email",
+        "label": "Owner email",
+        "type": "string",
+        "optional": true
+      },
+      {
+        "name": "severity",
+        "label": "Severity",
+        "type": "string",
+        "optional": true
+      },
+      {
+        "name": "steps",
+        "label": "Steps",
+        "type": "string",
+        "optional": true
+      },
+      {
+        "name": "fields",
+        "label": "Fields",
+        "type": "string",
+        "optional": true
+      },
+      {
+        "name": "new",
+        "label": "New",
+        "type": "boolean",
+        "optional": true
+      },
+      {
+        "name": "sent_to",
+        "label": "Sent to",
+        "type": "string",
+        "optional": true
+      },
+      {
+        "name": "message_ts",
+        "label": "Message ts",
+        "type": "string",
+        "optional": true
+      },
+      {
+        "name": "note",
+        "label": "Note",
+        "type": "string",
+        "optional": true
+      }
+    ]
+  },
+  {
+    "name": "summary_text",
+    "label": "Summary text",
+    "type": "string",
+    "optional": true
+  },
+  {
+    "name": "action",
+    "label": "Action",
+    "type": "string",
+    "optional": true
+  },
+  {
+    "name": "recipe_id",
+    "label": "Recipe id",
+    "type": "string",
+    "optional": true
+  },
+  {
+    "name": "recipe_name",
+    "label": "Recipe name",
+    "type": "string",
+    "optional": true
+  },
+  {
+    "name": "result",
+    "label": "Result",
+    "type": "string",
+    "optional": true
+  },
+  {
+    "name": "steps",
+    "label": "Steps",
+    "type": "string",
+    "optional": true
+  },
+  {
+    "name": "clicked_by",
+    "label": "Clicked by",
+    "type": "string",
+    "optional": true
+  },
+  {
+    "name": "warnings",
+    "label": "Warnings",
+    "type": "array",
+    "of": "string",
+    "optional": true
+  },
+  {
+    "name": "api_calls",
+    "label": "Api calls",
+    "type": "integer",
+    "optional": true
+  },
+  {
+    "name": "elapsed_ms",
+    "label": "Elapsed ms",
+    "type": "integer",
+    "optional": true
+  }
+]

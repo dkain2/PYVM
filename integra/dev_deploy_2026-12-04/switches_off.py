@@ -2,13 +2,20 @@
 runs the old Integra-only way. The code is not touched. Turn back on with --on (the values dev had).
     python3 -I switches_off.py            dry run
     python3 -I switches_off.py --apply    blank them (stop, update, read back, start)
-    python3 -I switches_off.py --on       put python / python / smart / old / on back"""
+    python3 -I switches_off.py --on       put python / python / smart / old / on back
+    python3 -I switches_off.py --digest   only plan_digest = on, the other four blank (2026-12-08)
+    python3 -I switches_off.py --build    python / python / smart / blank / on: Python builds skills and the genie,
+                                          unique_names stays blank (2026-12-08)"""
 import json, os, sys, time, urllib.error, urllib.request
 
 RECIPE = 83173222
 TOKEN = os.environ["WORKATO_API_TOKEN"]
 ON = {"skill_builder": "python", "genie_creator": "python", "integra_retry": "smart", "unique_names": "old", "plan_digest": "on"}
 WANT = {k: "" for k in ON} if "--on" not in sys.argv else ON
+if "--digest" in sys.argv:
+    WANT = dict({k: "" for k in ON}, plan_digest="on")
+if "--build" in sys.argv:
+    WANT = dict(ON, unique_names="")
 
 
 def api(method, path, body=None):
@@ -37,7 +44,7 @@ code = json.loads(live["code"])
 node = step(code)
 data = node["input"]["code_input"]["data"]
 print("live is v{}; now:".format(live["version_no"]), {k: data.get(k) for k in ON})
-if "--apply" not in sys.argv and "--on" not in sys.argv:
+if not {"--apply", "--on", "--digest", "--build"} & set(sys.argv):
     print("dry run: nothing written")
     raise SystemExit
 before_code = node["input"]["code"]

@@ -1012,7 +1012,8 @@ def notifier_facts(**extra):
     import error_notification as en
     with open(os.path.join(NOTIFIER, "testdata", "sample_input.json"), encoding="utf-8") as handle:
         data = json.load(handle)
-    data.update(ai="no", **extra)
+    # ai on with no key = the built-in playbook write-up, as ai = no gave before 2026-12-07; all = the signals and the job too
+    data.update(dict(ai="on", ai_reprocess="no", show_sections="all"), **extra)
     out = en.main(data)
     return json.loads(out["alert_json"])
 
@@ -1172,6 +1173,73 @@ class PostCase(unittest.TestCase):
         return sent_blocks(world.slack_calls("chat.postMessage")[0]), out, world
 
 
+class TestSecondChannelClicks(Patched):
+    """user, 2026-12-07: a click on the copy of the alert in the second channel. The row keeps the FIRST channel's post; the click
+    finds the row by the job in the button and edits the message that was clicked, in the channel it is in."""
+    OTHER, OTHER_TS, TEAM, STRANGER = "C0999ZZZZ", "1700000099.000900", sorted(ec.TEAM_USER_IDS)[0], "U0STRANGER"
+
+    def in_other(self, action_id, user, value=None):
+        pl = payload(action_id=action_id, user=user, value=value)
+        pl["channel"] = {"id": self.OTHER}
+        pl["container"] = {"message_ts": self.OTHER_TS, "channel_id": self.OTHER}
+        pl["message"]["ts"] = self.OTHER_TS
+        return self.click(pl, world=World(stored=stored_row(**{"Slack Channel": CHANNEL})))
+
+    def test_anyone_in_the_channel_may_ask_for_a_diagnosis(self):
+        out, world = self.in_other(ec.ACT_GENIE, self.STRANGER)
+        self.assertTrue(out["genie_requested"])
+        posts = world.slack_calls("chat.postMessage")
+        self.assertTrue(posts and all(c["channel"] == self.OTHER for c in posts))       # "Diagnosing..." in this channel's thread
+        self.assertEqual(json.loads(out["genie_context"])["channel"], self.OTHER)       # the answer comes back here too
+
+    def test_take_it_works_for_anyone_and_edits_this_channels_message(self):
+        out, world = self.in_other(ec.ACT_ACK, self.STRANGER)
+        self.assertFalse(out.get("refused"), out)
+        update = world.slack_calls("chat.update")[0]
+        self.assertEqual((update["channel"], update["ts"]), (self.OTHER, self.OTHER_TS))
+
+    def test_reprocess_and_resolve_follow_the_same_rules_as_the_first_channel(self):
+        for action in (ec.ACT_REPROCESS, ec.ACT_RESOLVE):
+            out, _ = self.in_other(action, self.STRANGER)
+            self.assertEqual(out.get("refused"), "not allowed", action)                 # not on the list: the pop-up
+        out, world = self.in_other(ec.ACT_RESOLVE, self.TEAM)
+        self.assertFalse(out.get("refused"), out)
+        self.assertEqual(world.slack_calls("chat.update")[0]["channel"], self.OTHER)
+
+    def test_a_person_listed_for_that_channel_may_reprocess(self):
+        value = json.loads(button_value())
+        value["au"] = self.STRANGER                                                     # allowed_user_ids {"C0999ZZZZ": "U0STRANGER"}
+        out, _ = self.in_other(ec.ACT_RESOLVE, self.STRANGER, value=json.dumps(value))
+        self.assertFalse(out.get("refused"), out)
+
+    def test_create_jira_follows_the_jira_list(self):
+        out, _ = self.in_other(ec.ACT_JIRA, self.STRANGER)
+        self.assertEqual(out.get("refused"), "not allowed")
+        out, _ = self.in_other(ec.ACT_JIRA, self.TEAM)
+        self.assertNotEqual(out.get("refused"), "not allowed")
+
+
+class TestAiOff(PostCase):
+    """user, 2026-12-07: ai off (the default) = no AI write-up in Slack either: no plain-words text, no next steps, no under the
+    hood, no thumbs. The re-run answer and the Diagnosis button stay; the signals and the job follow the email's sections."""
+
+    def test_no_write_up_and_no_thumbs(self):
+        facts = notifier_facts(ai="off", show_sections="")
+        self.assertEqual((facts["story"]["source"], facts["signals"], facts["job"]), ("off", [], None))
+        blocks, _, _ = self.blocks(facts)
+        text = json.dumps(blocks)
+        for gone in ("What to do next", "Under the hood", "Helpful analysis", "Worth knowing"):
+            self.assertNotIn(gone, text)
+        self.assertIn(ec.ACT_GENIE, text)                               # Diagnosis is asked for on purpose: it stays
+
+    def test_the_plain_card_has_no_empty_line(self):
+        out, world = self.post(notifier_facts(ai="off"), slack_look="old")
+        call = world.slack_calls("chat.postMessage")[0]
+        text = json.dumps(call, ensure_ascii=False)
+        self.assertIn("📉", text)
+        self.assertNotIn("\\n\\n📉", text)                           # no blank line where the plain words used to be
+
+
 class TestMode(PostCase):
     def test_a_channel_means_post_and_a_payload_means_click(self):
         out, _ = self.post()
@@ -1241,6 +1309,34 @@ class TestPost(PostCase):
         facts["sev"] = {"label": "Medium", "emoji": "⚠️", "color": "#D97706"}
         blocks, _, _ = self.blocks(facts, slack_mention="<!subteam^S01>")
         self.assertNotIn("<!subteam^S01>", all_text(blocks))
+
+    def test_several_channels_get_the_alert_and_the_first_is_saved(self):
+        """user, 2026-12-07: slack_channel_id can be a comma list."""
+        out, world = self.post(slack_channel_id=" C0123ABCD, C0999ZZZZ ,C0123ABCD")
+        channels = [c["channel"] for c in world.slack_calls("chat.postMessage")]
+        self.assertEqual(channels, ["C0123ABCD", "C0999ZZZZ"])                  # each once, in order
+        self.assertEqual(out["channels_posted"], "C0123ABCD,C0999ZZZZ")
+        self.assertTrue(out["ok"])
+        self.assertEqual(out["channel"], "C0123ABCD")
+        row = world.stored["rec-1"]
+        self.assertEqual(row["Slack Channel"], CHANNEL)                          # the first channel is the one the row keeps
+
+    def test_one_channel_works_as_before(self):
+        out, world = self.post()
+        self.assertEqual(out["channels_posted"], CHANNEL)
+        self.assertEqual(len(world.slack_calls("chat.postMessage")), 1)
+
+    def test_email_only_posts_nothing(self):
+        facts = notifier_facts(notify_via="email", slack_channel_id=CHANNEL)
+        out, world = self.post(facts)
+        self.assertFalse(world.slack_calls("chat.postMessage"))
+        self.assertIn("email only", out["skipped"])
+        self.assertTrue(out["ok"])
+
+    def test_slack_only_is_logged_as_slack(self):
+        facts = notifier_facts(notify_via="slack", slack_channel_id=CHANNEL)
+        out, world = self.post(facts)
+        self.assertEqual(world.stored["rec-1"]["Notified Via"], "Slack")
 
     def test_where_the_message_is_goes_to_the_error_log_row(self):
         out, world = self.post()
@@ -2348,7 +2444,7 @@ class TestShortLook(PostCase):
         marks = [c for c in self.EMOJI.findall(all_text(flow)) if c != "➜"]
         self.assertEqual(sorted(set(marks)), ["✅", "❌"])                                     # the tick and the cross, nothing else
         self.assertEqual(len(self.EMOJI.findall(all_text(title))), 0)                      # none: the siren is a :name:, the priority a word
-        self.assertIn(":alert:", all_text(title))
+        self.assertIn(":orange_alert:", all_text(title))
         self.assertEqual(self.flow_of(blocks).count("➜"), 2)                               # the arrows are not emoji and stay
 
     def test_the_default_keeps_the_old_wording_and_emojis_and_plus_professional_drops_them(self):
@@ -2357,7 +2453,7 @@ class TestShortLook(PostCase):
         for old in ("🆕", "⛔", "✅ *What to do next*", "🙋 Take it", "♻️ Reprocess", "✅ Mark resolved", ":ai-: Diagnosis"):
             self.assertIn(old, text, old)
         self.assertNotIn("rotating_light", text)                                             # siren (default): no icon before Error, one in the title
-        self.assertIn(":alert: High", text)
+        self.assertIn(":orange_alert: High", text)
         self.assertIn("rotating_light", all_text(self.short(slack_features="-siren")[0]))     # -siren: the old label
         for gone in ("📣", "📉", "🧭", "⏰", "🧠", notifier_facts()["category"]["icon"]):       # What happened, its category icon, Impact, Where it broke, the clock
             self.assertNotIn(gone, text, gone)
@@ -3346,6 +3442,71 @@ class TestDiagnose(PostCase):
         self.assertEqual(ec.detect_mode({}, ec.settings({"slack_channel_id": "C1"})), "post")
 
 
+class AzureWorld(World):
+    """World plus a fake Azure: `answer` is the JSON Azure returns, or an error text."""
+    answer = {"summary": "Payments failed to sync to Salesforce", "what_happened": "Some payments did not reach Salesforce.",
+              "impact": "Finance reports miss these payments.", "business_value": "Keeps finance numbers right.",
+              "likely_causes": ["A required field is empty"], "next_steps": ["Fill the field", "Reprocess the failed rows"]}
+
+    def __call__(self, method, url, headers, payload=None, timeout=12):
+        if "openai.azure.com" in url:
+            self.calls.append((method, url, payload))
+            if isinstance(self.answer, str):
+                return None, self.answer
+            return {"choices": [{"message": {"content": json.dumps(self.answer)}}]}, None
+        return World.__call__(self, method, url, headers, payload, timeout)
+
+
+class TestJiraAi(PostCase):
+    """user, 2026-12-07: a Create Jira ticket click lets Azure write the ticket when the alert had no AI write-up (AI off)."""
+    alert, jira_button, click_jira = None, None, None
+
+    def azure_calls(self, world):
+        return [c for c in world.calls if "openai.azure.com" in c[1]]
+
+    def test_a_playbook_ticket_is_written_by_azure_on_click(self):
+        blocks, _ = self.alert()
+        world = AzureWorld(stored=stored_row())
+        out, world = self.click_jira(blocks, world=world, azure_api_key="k")
+        self.assertEqual(len(self.azure_calls(world)), 1)
+        self.assertEqual(out["jira_ai"], "written by AI")
+        self.assertEqual(out["jira_summary"], "Payments failed to sync to Salesforce")
+        desc = out["jira_description"]
+        self.assertIn("Some payments did not reach Salesforce.", desc)
+        self.assertIn("# Reprocess the failed rows", desc)
+        self.assertIn("h3. Error", desc)                                         # the error and the details are kept
+        self.assertIn("h3. Details", desc)
+        self.assertIn("Requested from Slack by", desc)
+        self.assertNotIn("From the playbook", desc)
+        self.assertEqual(out["jira_business_value"], "Keeps finance numbers right.")
+        sent = json.dumps(self.azure_calls(world)[0][2])
+        self.assertNotIn("@example.com", sent)                                   # no addresses go to Azure
+
+    def test_no_key_or_switched_off_keeps_the_playbook_ticket(self):
+        blocks, _ = self.alert()
+        out, world = self.click_jira(blocks, world=AzureWorld(stored=stored_row()))
+        self.assertEqual((out["jira_ai"], len(self.azure_calls(world))), ("no azure_api_key", 0))
+        out, world = self.click_jira(blocks, world=AzureWorld(stored=stored_row()), azure_api_key="k", jira_ai="no")
+        self.assertEqual((out["jira_ai"], len(self.azure_calls(world))), ("off (jira_ai = no)", 0))
+        self.assertTrue(out["jira_summary"])
+
+    def test_azure_failing_never_stops_the_ticket(self):
+        blocks, _ = self.alert()
+        world = AzureWorld(stored=stored_row())
+        world.answer = "HTTP 500"
+        out, _ = self.click_jira(blocks, world=world, azure_api_key="k")
+        self.assertEqual(out["jira_ai"], "failed")
+        self.assertTrue(out["jira_requested"] and out["jira_summary"])
+        self.assertTrue(any("Azure failed" in w for w in out["warnings"]))
+
+    def test_an_ai_ticket_is_not_written_twice(self):
+        facts = notifier_facts(allowed_jira_ticket_creation="true")
+        facts["jira"]["source"] = "ai"
+        blocks, _ = self.alert(facts)
+        out, world = self.click_jira(blocks, world=AzureWorld(stored=stored_row()), azure_api_key="k")
+        self.assertEqual((out["jira_ai"], len(self.azure_calls(world))), ("already written by AI", 0))
+
+
 class TestJira(PostCase):
     """user, 2026-12-02: 'Create Jira ticket'. The button carries the notifier's ticket fields; the click hands them to the recipe's
     Jira step and says so; the second call (mode jira) posts the ticket in the thread and links the alert to it."""
@@ -3886,14 +4047,27 @@ class TestSirenAndResolvedTitle(PostCase, Patched):
     def title_of(self, blocks):
         return next(b for b in blocks if b["type"] == "header")["text"]["text"]
 
-    def test_the_title_starts_with_the_siren_whatever_the_priority(self):
-        for label, emoji in (("Critical", "🔴"), ("High", "❗"), ("Medium", "⚠️"), ("Low", "ℹ️")):
-            facts = notifier_facts()
-            facts["sev"] = {"label": label, "emoji": emoji, "color": "#DC2626"}
-            blocks, _, _ = self.blocks(facts, slack_look="new")
-            title = self.title_of(blocks)
-            self.assertTrue(title.startswith(":alert: {} · ".format(label)), title)
-            self.assertNotIn(emoji, title)
+    def test_the_title_icon_follows_the_priority(self):
+        """user, 2026-12-07: one icon per priority level (was one siren for all)."""
+        for label, emoji, icon in (("Critical", "🔴", ":alert:"), ("High", "❗", ":orange_alert:"), ("Medium", "⚠️", ":purple_alert:"),
+                                   ("Low", "ℹ️", ":alert-blue:"), ("Info", "🟢", ":green_alert:"), ("Odd", "❓", ":alert:")):
+            for look in ("new", "full"):
+                facts = notifier_facts()
+                facts["sev"] = {"label": label, "emoji": emoji, "color": "#DC2626"}
+                blocks, _, _ = self.blocks(facts, slack_look=look)
+                title = self.title_of(blocks)
+                self.assertTrue(title.startswith("{} {} · ".format(icon, label)), title)
+                self.assertNotIn(emoji, title)
+
+    def test_reopening_puts_back_the_icon_of_the_priority(self):
+        for label, icon in (("Critical", ":alert:"), ("Medium", ":purple_alert:"), ("Info", ":green_alert:")):
+            blocks = [{"type": "header", "block_id": "en_title_1", "text": {"type": "plain_text", "text": ":alert: {} · A".format(label)}}]
+            ec.retitle(blocks, "resolved")
+            ec.retitle(blocks, "open")
+            self.assertEqual(blocks[0]["text"]["text"], "{} {} · A".format(icon, label))
+
+    def test_the_minimal_alert_knows_info(self):
+        self.assertEqual(ec.minimal_facts({"priority": "Info"})["sev"]["label"], "Info")
 
     def test_minus_siren_is_the_old_title_with_the_priority_emoji(self):
         blocks, _, _ = self.blocks(slack_look="new", slack_features="-siren")
@@ -3927,7 +4101,7 @@ class TestSirenAndResolvedTitle(PostCase, Patched):
     def test_retitle_is_idempotent_and_reversible(self):
         blocks = [{"type": "header", "block_id": "en_title_1", "text": {"type": "plain_text", "text": ":alert: High · A: B"}}]
         for state, expected in (("resolved", ":white_check_mark: Resolved · High · A: B"), ("resolved", ":white_check_mark: Resolved · High · A: B"),
-                                ("open", ":alert: High · A: B"), ("open", ":alert: High · A: B")):
+                                ("open", ":orange_alert: High · A: B"), ("open", ":orange_alert: High · A: B")):
             ec.retitle(blocks, state)
             self.assertEqual(blocks[0]["text"]["text"], expected)
 
@@ -4169,7 +4343,7 @@ class TestRepeatsUpdateTheSamePost(PostCase):
         out, world = self.again(resolved)
         after = self.blocks_of(world)
         title = next(b for b in after if b["type"] == "header")["text"]["text"]
-        self.assertTrue(title.startswith(":alert: High · "), title)
+        self.assertTrue(title.startswith(":orange_alert: High · "), title)
         self.assertNotIn("Resolved", title)
         ids = {e["action_id"] for b in after if b.get("type") == "actions" for e in b["elements"]}
         self.assertIn(ec.ACT_REPROCESS, ids)
@@ -4246,7 +4420,7 @@ class TestRepeatsUpdateTheSamePost(PostCase):
         retry = next(b for b in self.blocks_of(world) if b.get("block_id") == ec.RETRY_BLOCK_ID)
         self.assertIn("Retried 2 times · retry queued", retry["elements"][0]["text"])
         title = next(b for b in self.blocks_of(world) if b["type"] == "header")["text"]["text"]
-        self.assertTrue(title.startswith(":alert:"), title)                                            # nothing else about the post changed
+        self.assertTrue(title.startswith(":orange_alert:"), title)                                            # nothing else about the post changed
 
     def test_a_retry_with_no_post_yet_posts_nothing_as_before(self):
         facts = notifier_facts()
@@ -4497,5 +4671,8 @@ def text_of_value(element):
     return str(element.get("value", "")).startswith("{")
 
 
+TestJiraAi.alert, TestJiraAi.jira_button, TestJiraAi.click_jira = TestJira.alert, TestJira.jira_button, TestJira.click_jira
+
 if __name__ == "__main__":
     unittest.main()
+

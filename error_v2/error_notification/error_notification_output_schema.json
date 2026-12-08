@@ -637,6 +637,14 @@
     "optional": true
   },
   {
+    "name": "email_skipped",
+    "type": "string",
+    "control_type": "text",
+    "optional": true,
+    "label": "Email skipped",
+    "hint": "Why no email was built on purpose (notify_via = slack). Blank = the email is in html."
+  },
+  {
     "control_type": "checkbox",
     "label": "Jira create",
     "name": "jira_create",

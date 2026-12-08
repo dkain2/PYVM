@@ -1,0 +1,1015 @@
+{
+ "_about": "Step shapes copied on 2026-12-07 from working dev recipes: Workbot click trigger from 83980480, clock trigger + catch + error call (Notify Via Email - Callable v2, 44908641) from 73183348, Python step schema wrappers from 47138429. Used by build_three_recipes.py. No tokens or values in here. clock_weekly_trigger: from 73989108 (Workato Security Scanner), job report removed.",
+ "workbot_click_trigger": {
+  "number": 0,
+  "provider": "slack_bot",
+  "name": "new_event",
+  "as": "8c5aa65f",
+  "mask_data": false,
+  "keyword": "trigger",
+  "dynamicPickListSelection": {
+   "event_name": "Block Actions - Button (block_actions:button)"
+  },
+  "toggleCfg": {
+   "event_name": true
+  },
+  "input": {
+   "event_name": "block_actions:button"
+  },
+  "filter": {
+   "conditions": [
+    {
+     "operand": "starts_with",
+     "lhs": "#{_dp('{\"pill_type\":\"output\",\"provider\":\"slack_bot\",\"line\":\"8c5aa65f\",\"path\":[\"block_actions:button\",\"actions\",{\"path_element_type\":\"current_item\"},\"action_id\"]}')}",
+     "rhs": "error_notification_",
+     "uuid": "3112bbac-42e4-4493-9568-197a2cd5280a"
+    }
+   ],
+   "operand": "and",
+   "type": "compound"
+  },
+  "extended_output_schema": [
+   {
+    "label": "Block actions:button",
+    "name": "block_actions:button",
+    "properties": [
+     {
+      "control_type": "text",
+      "label": "Type",
+      "type": "string",
+      "name": "type"
+     },
+     {
+      "properties": [
+       {
+        "control_type": "text",
+        "label": "ID",
+        "type": "string",
+        "name": "id"
+       },
+       {
+        "control_type": "text",
+        "label": "Domain",
+        "type": "string",
+        "name": "domain"
+       }
+      ],
+      "label": "Team",
+      "type": "object",
+      "name": "team"
+     },
+     {
+      "properties": [
+       {
+        "control_type": "text",
+        "label": "ID",
+        "type": "string",
+        "name": "id"
+       },
+       {
+        "control_type": "text",
+        "label": "Username",
+        "type": "string",
+        "name": "username"
+       },
+       {
+        "control_type": "text",
+        "label": "Name",
+        "type": "string",
+        "name": "name"
+       },
+       {
+        "control_type": "text",
+        "label": "Team ID",
+        "type": "string",
+        "name": "team_id"
+       }
+      ],
+      "label": "User",
+      "type": "object",
+      "name": "user"
+     },
+     {
+      "properties": [
+       {
+        "control_type": "text",
+        "label": "ID",
+        "type": "string",
+        "name": "id"
+       },
+       {
+        "control_type": "text",
+        "label": "Name",
+        "type": "string",
+        "name": "name"
+       }
+      ],
+      "label": "Channel",
+      "type": "object",
+      "name": "channel"
+     },
+     {
+      "control_type": "text",
+      "label": "Api app ID",
+      "type": "string",
+      "name": "api_app_id"
+     },
+     {
+      "properties": [
+       {
+        "control_type": "text",
+        "label": "Type",
+        "type": "string",
+        "name": "type"
+       },
+       {
+        "control_type": "text",
+        "label": "Text",
+        "type": "string",
+        "name": "text"
+       },
+       {
+        "control_type": "text",
+        "label": "View ID",
+        "type": "string",
+        "name": "view_id"
+       }
+      ],
+      "label": "Container",
+      "type": "object",
+      "name": "container"
+     },
+     {
+      "control_type": "text",
+      "label": "Trigger ID",
+      "type": "string",
+      "name": "trigger_id"
+     },
+     {
+      "control_type": "text",
+      "label": "Response URL",
+      "type": "string",
+      "name": "response_url"
+     },
+     {
+      "label": "Actions",
+      "of": "object",
+      "properties": [
+       {
+        "control_type": "text",
+        "label": "Type",
+        "type": "string",
+        "name": "type"
+       },
+       {
+        "control_type": "text",
+        "label": "Block ID",
+        "type": "string",
+        "name": "block_id"
+       },
+       {
+        "control_type": "text",
+        "label": "Action ID",
+        "type": "string",
+        "name": "action_id"
+       },
+       {
+        "properties": [
+         {
+          "control_type": "text",
+          "label": "Type",
+          "type": "string",
+          "name": "type"
+         },
+         {
+          "control_type": "text",
+          "label": "Text",
+          "type": "string",
+          "name": "text"
+         },
+         {
+          "control_type": "checkbox",
+          "label": "Emoji",
+          "render_input": null,
+          "parse_output": null,
+          "toggle_hint": "Select from option list",
+          "toggle_field": {
+           "label": "Emoji",
+           "control_type": "text",
+           "toggle_hint": "Use custom value",
+           "type": "boolean",
+           "name": "emoji",
+           "render_input": null,
+           "parse_output": null
+          },
+          "type": "boolean",
+          "name": "emoji"
+         }
+        ],
+        "label": "Text",
+        "type": "object",
+        "name": "text"
+       },
+       {
+        "control_type": "text",
+        "label": "Value",
+        "type": "string",
+        "name": "value"
+       },
+       {
+        "control_type": "text",
+        "label": "Action ts",
+        "type": "string",
+        "name": "action_ts"
+       }
+      ],
+      "type": "array",
+      "name": "actions"
+     }
+    ],
+    "type": "object"
+   }
+  ],
+  "job_report_schema": [
+   {
+    "name": "custom_column_7",
+    "label": "action_id"
+   }
+  ],
+  "job_report_config": {
+   "custom_column_7": "#{_dp('{\"pill_type\":\"output\",\"provider\":\"slack_bot\",\"line\":\"8c5aa65f\",\"path\":[\"block_actions:button\",\"actions\",{\"path_element_type\":\"current_item\"},\"action_id\"]}')}"
+  },
+  "uuid": "12d65c78-a823-4b1a-8e23-d96a76977ecb",
+  "format_version": 2,
+  "title": null,
+  "description": "New <span class=\"provider\">block_actions:button</span> event to <span class=\"provider\">Slack Workbot</span>"
+ },
+ "clock_trigger": {
+  "number": 0,
+  "provider": "clock",
+  "name": "scheduled_event",
+  "as": "e67c3128",
+  "keyword": "trigger",
+  "dynamicPickListSelection": {
+   "time_unit": "Days",
+   "timezone": "Asia/Kolkata (+05:30)"
+  },
+  "input": {
+   "time_unit": "days",
+   "trigger_every": "1",
+   "trigger_at": "13:00:00.000",
+   "timezone": "Asia/Kolkata"
+  },
+  "extended_input_schema": [
+   {
+    "control_type": "integer",
+    "default": "5",
+    "enforce_template_mode": true,
+    "extends_schema": true,
+    "hint": "Define repeating schedule. Enter whole numbers only.This field can be set to a minimum of 5 minutes.",
+    "label": "Trigger every",
+    "name": "trigger_every",
+    "optional": false,
+    "suffix": {
+     "text": "days"
+    },
+    "type": "string"
+   },
+   {
+    "change_on_blur": true,
+    "control_type": "time",
+    "enforce_template_mode": true,
+    "extends_schema": true,
+    "hint": "Set a time to schedule the job using supported formats only. <a href=\"https://docs.workato.com/features/scheduler.html#supported-datetime-formats\" target=\"_blank\">Learn more</a>",
+    "label": "Trigger at",
+    "name": "trigger_at",
+    "optional": false,
+    "type": "string"
+   },
+   {
+    "control_type": "select",
+    "extends_schema": false,
+    "hint": "Select the timezone to use. Leave it blank to use <b>{{authUser.account_timezone}}</b>",
+    "label": "Timezone",
+    "name": "timezone",
+    "optional": true,
+    "pick_list": "timezone_id_global_pick_list",
+    "pick_list_connection_less": true,
+    "type": "string"
+   },
+   {
+    "control_type": "date_time",
+    "enforce_template_mode": true,
+    "extends_schema": true,
+    "hint": "Set date and time to start or leave blank to start immediately. <b>Once recipe has been run or tested, value cannot be changed.</b>",
+    "label": "Start after",
+    "name": "start_after",
+    "optional": true,
+    "parse_output": "date_time_conversion",
+    "since_field": true,
+    "type": "date_time",
+    "ignore_timezone": true,
+    "render_input": "date_time_conversion"
+   }
+  ],
+  "comment": "Run every 1 days",
+  "uuid": "e0250f80-add5-4d4e-91cb-273e28a24dd4",
+  "skip": false,
+  "title": null,
+  "description": "<span class=\"provider\">Trigger</span> every 1 days at <span class=\"provider\">01:00:00 PM</span>"
+ },
+ "catch": {
+  "number": 19,
+  "as": "98e3152a",
+  "keyword": "catch",
+  "input": {
+   "max_retry_count": "0",
+   "retry_interval": "10"
+  },
+  "comment": "Handle errors and recovery steps",
+  "uuid": "bb18f8bf-a6b3-4a8b-9e5b-3bf69d9edd32",
+  "skip": false
+ },
+ "error_call": {
+  "number": 20,
+  "provider": "workato_recipe_function",
+  "name": "call_recipe_async",
+  "as": "f42c81aa",
+  "keyword": "action",
+  "dynamicPickListSelection": {
+   "flow_id": "Notify Via Email - Callable v2"
+  },
+  "input": {
+   "flow_id": "44908641",
+   "parameters": {
+    "to_email_address": "#{_dp('{\"pill_type\":\"account_property\",\"property_name\":\"alert_email\"}')}",
+    "subject": "Error in #{_dp('{\"pill_type\":\"job_context\",\"path\":[\"recipe_name\"]}')}",
+    "job_url": "#{_dp('{\"pill_type\":\"job_context\",\"path\":[\"job_url\"]}')}",
+    "recipe_name": "#{_dp('{\"pill_type\":\"job_context\",\"path\":[\"recipe_name\"]}')}",
+    "error_details": "#{_dp('{\"pill_type\":\"output\",\"provider\":\"catch\",\"line\":\"98e3152a\",\"path\":[\"message\"]}')}",
+    "priority": "Medium",
+    "sourceSystem": "<Source System>",
+    "targetSystem": "<Target System>",
+    "sourceObject": "<source object>",
+    "targetObject": "<target object>",
+    "ErroredApp": "#{_dp('{\"pill_type\":\"output\",\"provider\":\"catch\",\"line\":\"98e3152a\",\"path\":[\"adapter\"]}')}",
+    "ErroredAction": "#{_dp('{\"pill_type\":\"output\",\"provider\":\"catch\",\"line\":\"98e3152a\",\"path\":[\"action\"]}')}",
+    "stepNumber": "#{_dp('{\"pill_type\":\"output\",\"provider\":\"catch\",\"line\":\"98e3152a\",\"path\":[\"line_number\"]}')}",
+    "retry_count": "#{_dp('{\"pill_type\":\"output\",\"provider\":\"catch\",\"line\":\"98e3152a\",\"path\":[\"retry_count\"]}')}"
+   }
+  },
+  "extended_input_schema": [
+   {
+    "extends_schema": false,
+    "label": "Parameters",
+    "name": "parameters",
+    "properties": [
+     {
+      "control_type": "text",
+      "label": "To email address",
+      "type": "string",
+      "name": "to_email_address",
+      "optional": false,
+      "extends_schema": false,
+      "hint": "Email Address"
+     },
+     {
+      "control_type": "text",
+      "label": "Subject",
+      "type": "string",
+      "name": "subject",
+      "optional": false,
+      "extends_schema": false,
+      "hint": "Email's Subject"
+     },
+     {
+      "control_type": "text",
+      "label": "mail message",
+      "type": "string",
+      "name": "mail_msg",
+      "optional": true,
+      "extends_schema": false
+     },
+     {
+      "control_type": "text",
+      "label": "Job URL",
+      "type": "string",
+      "name": "job_url",
+      "optional": false,
+      "extends_schema": false,
+      "hint": "Workato Jobs URL"
+     },
+     {
+      "control_type": "text",
+      "label": "Recipe name",
+      "type": "string",
+      "name": "recipe_name",
+      "optional": false,
+      "extends_schema": false,
+      "hint": "Name of the workato recipe"
+     },
+     {
+      "control_type": "text",
+      "label": "Error message",
+      "type": "string",
+      "name": "error_details",
+      "optional": false,
+      "extends_schema": false,
+      "hint": "Error Details",
+      "of": "object"
+     },
+     {
+      "control_type": "text",
+      "label": "priority",
+      "type": "string",
+      "name": "priority",
+      "optional": true,
+      "extends_schema": false,
+      "hint": "Critical, High or Medium"
+     },
+     {
+      "control_type": "text",
+      "label": "sourceSystem",
+      "type": "string",
+      "name": "sourceSystem",
+      "optional": true,
+      "extends_schema": false
+     },
+     {
+      "control_type": "text",
+      "label": "targetSystem",
+      "type": "string",
+      "name": "targetSystem",
+      "optional": true,
+      "extends_schema": false
+     },
+     {
+      "control_type": "text",
+      "label": "Source Object Name",
+      "type": "string",
+      "name": "sourceObject",
+      "optional": true,
+      "extends_schema": false,
+      "hint": "The name of the object being synced from source system"
+     },
+     {
+      "control_type": "text",
+      "label": "Target Object Name",
+      "type": "string",
+      "name": "targetObject",
+      "optional": true,
+      "extends_schema": false,
+      "hint": "The name of the object that is being created in the target system"
+     },
+     {
+      "control_type": "text",
+      "label": "ErroredApp",
+      "type": "string",
+      "name": "ErroredApp",
+      "optional": true,
+      "extends_schema": false
+     },
+     {
+      "control_type": "text",
+      "label": "ErroredAction",
+      "type": "string",
+      "name": "ErroredAction",
+      "optional": true,
+      "extends_schema": false
+     },
+     {
+      "control_type": "text",
+      "label": "Error Step Number",
+      "type": "string",
+      "name": "stepNumber",
+      "optional": true,
+      "extends_schema": false
+     },
+     {
+      "control_type": "text",
+      "label": "Retry count",
+      "type": "string",
+      "name": "retry_count",
+      "optional": true,
+      "extends_schema": false
+     },
+     {
+      "control_type": "text",
+      "label": "File name",
+      "type": "string",
+      "name": "file_name",
+      "optional": true,
+      "extends_schema": false
+     },
+     {
+      "control_type": "text",
+      "label": "File content",
+      "type": "string",
+      "name": "file_content",
+      "optional": true,
+      "extends_schema": false
+     },
+     {
+      "control_type": "text",
+      "label": "column1Name",
+      "type": "string",
+      "name": "column1Name",
+      "optional": true,
+      "extends_schema": false,
+      "hint": "Please populate this field to pass the table in the notification"
+     },
+     {
+      "control_type": "integer",
+      "label": "Column 1 Width",
+      "type": "integer",
+      "name": "column1Width",
+      "optional": true,
+      "extends_schema": false,
+      "parse_output": "integer_conversion",
+      "hint": "%",
+      "render_input": "integer_conversion"
+     },
+     {
+      "control_type": "text",
+      "label": "column2Name",
+      "type": "string",
+      "name": "column2Name",
+      "optional": true,
+      "extends_schema": false
+     },
+     {
+      "control_type": "integer",
+      "label": "Column 2 Width",
+      "type": "integer",
+      "name": "column2Width",
+      "optional": true,
+      "extends_schema": false,
+      "parse_output": "integer_conversion",
+      "hint": "%",
+      "render_input": "integer_conversion"
+     },
+     {
+      "control_type": "text",
+      "label": "column3Name",
+      "type": "string",
+      "name": "column3Name",
+      "optional": true,
+      "extends_schema": false
+     },
+     {
+      "control_type": "integer",
+      "label": "Column 3 Width",
+      "type": "integer",
+      "name": "column3Width",
+      "optional": true,
+      "extends_schema": false,
+      "parse_output": "integer_conversion",
+      "hint": "%",
+      "render_input": "integer_conversion"
+     },
+     {
+      "control_type": "text",
+      "label": "column4Name",
+      "type": "string",
+      "name": "column4Name",
+      "optional": true,
+      "extends_schema": false
+     },
+     {
+      "control_type": "integer",
+      "label": "Column 4 Width",
+      "type": "integer",
+      "name": "column4Width",
+      "optional": true,
+      "extends_schema": false,
+      "parse_output": "integer_conversion",
+      "hint": "%",
+      "render_input": "integer_conversion"
+     },
+     {
+      "control_type": "text",
+      "label": "column5Name",
+      "type": "string",
+      "name": "column5Name",
+      "optional": true,
+      "extends_schema": false
+     },
+     {
+      "control_type": "integer",
+      "label": "Column 5 Width",
+      "type": "integer",
+      "name": "column5Width",
+      "optional": true,
+      "extends_schema": false,
+      "parse_output": "integer_conversion",
+      "hint": "%",
+      "render_input": "integer_conversion"
+     },
+     {
+      "control_type": "integer",
+      "label": "frequency",
+      "type": "integer",
+      "name": "frequency",
+      "optional": true,
+      "extends_schema": false,
+      "parse_output": "integer_conversion",
+      "render_input": "integer_conversion"
+     },
+     {
+      "control_type": "integer",
+      "label": "error_limit",
+      "type": "integer",
+      "name": "error_limit",
+      "optional": true,
+      "extends_schema": false,
+      "parse_output": "integer_conversion",
+      "render_input": "integer_conversion"
+     },
+     {
+      "label": "dataArray",
+      "type": "array",
+      "name": "dataArray",
+      "optional": true,
+      "extends_schema": false,
+      "properties": [
+       {
+        "control_type": "text",
+        "label": "value1",
+        "type": "string",
+        "name": "value1",
+        "optional": true,
+        "extends_schema": false
+       },
+       {
+        "control_type": "text",
+        "label": "value2",
+        "type": "string",
+        "name": "value2",
+        "optional": true,
+        "extends_schema": false
+       },
+       {
+        "control_type": "text",
+        "label": "value3",
+        "type": "string",
+        "name": "value3",
+        "optional": true,
+        "extends_schema": false
+       },
+       {
+        "control_type": "text",
+        "label": "value4",
+        "type": "string",
+        "name": "value4",
+        "optional": true,
+        "extends_schema": false
+       },
+       {
+        "control_type": "text",
+        "label": "value5",
+        "type": "string",
+        "name": "value5",
+        "optional": true,
+        "extends_schema": false
+       },
+       {
+        "control_type": "text",
+        "label": "url1",
+        "type": "string",
+        "name": "url1",
+        "optional": true,
+        "extends_schema": false
+       },
+       {
+        "control_type": "text",
+        "label": "url2",
+        "type": "string",
+        "name": "url2",
+        "optional": true,
+        "extends_schema": false
+       },
+       {
+        "control_type": "text",
+        "label": "url3",
+        "type": "string",
+        "name": "url3",
+        "optional": true,
+        "extends_schema": false
+       },
+       {
+        "control_type": "text",
+        "label": "url4",
+        "type": "string",
+        "name": "url4",
+        "optional": true,
+        "extends_schema": false
+       },
+       {
+        "control_type": "text",
+        "label": "url5",
+        "type": "string",
+        "name": "url5",
+        "optional": true,
+        "extends_schema": false
+       },
+       {
+        "control_type": "text",
+        "label": "Column1 Bold",
+        "type": "string",
+        "name": "column1_bold",
+        "optional": true,
+        "extends_schema": false,
+        "hint": "Yes"
+       },
+       {
+        "control_type": "text",
+        "label": "Column2 Bold",
+        "type": "string",
+        "name": "column2_bold",
+        "optional": true,
+        "extends_schema": false,
+        "hint": "Yes"
+       },
+       {
+        "control_type": "text",
+        "label": "Column3 Bold",
+        "type": "string",
+        "name": "column3_bold",
+        "optional": true,
+        "extends_schema": false,
+        "hint": "Yes"
+       },
+       {
+        "control_type": "text",
+        "label": "Column4 Bold",
+        "type": "string",
+        "name": "column4_bold",
+        "optional": true,
+        "extends_schema": false,
+        "hint": "Yes"
+       },
+       {
+        "control_type": "text",
+        "label": "Column5 Bold",
+        "type": "string",
+        "name": "column5_bold",
+        "optional": true,
+        "extends_schema": false,
+        "hint": "Yes"
+       },
+       {
+        "control_type": "text",
+        "label": "Column1 color",
+        "type": "string",
+        "name": "column1_color",
+        "optional": true,
+        "extends_schema": false,
+        "hint": "html hex color code #ff6347"
+       },
+       {
+        "control_type": "text",
+        "label": "Column2 color",
+        "type": "string",
+        "name": "column2_color",
+        "optional": true,
+        "extends_schema": false,
+        "hint": "html hex color code #ff6347"
+       },
+       {
+        "control_type": "text",
+        "label": "Column3 color",
+        "type": "string",
+        "name": "column3_color",
+        "optional": true,
+        "extends_schema": false,
+        "hint": "html hex color code #ff6347"
+       },
+       {
+        "control_type": "text",
+        "label": "Column4 color",
+        "type": "string",
+        "name": "column4_color",
+        "optional": true,
+        "extends_schema": false,
+        "hint": "html hex color code #ff6347"
+       },
+       {
+        "control_type": "text",
+        "label": "Column5 color",
+        "type": "string",
+        "name": "column5_color",
+        "optional": true,
+        "extends_schema": false,
+        "hint": "html hex color code #ff6347"
+       }
+      ],
+      "of": "object"
+     },
+     {
+      "control_type": "checkbox",
+      "label": "Sch run",
+      "type": "boolean",
+      "name": "sch_run",
+      "optional": true,
+      "extends_schema": false,
+      "render_input": "boolean_conversion",
+      "parse_output": "boolean_conversion",
+      "toggle_hint": "Select from option list",
+      "toggle_field": {
+       "label": "Sch run",
+       "control_type": "text",
+       "toggle_hint": "Use custom value",
+       "name": "sch_run",
+       "type": "boolean",
+       "optional": true
+      }
+     },
+     {
+      "control_type": "checkbox",
+      "label": "Reprocess",
+      "type": "boolean",
+      "name": "reprocess",
+      "optional": true,
+      "extends_schema": false,
+      "render_input": "boolean_conversion",
+      "parse_output": "boolean_conversion",
+      "toggle_hint": "Select from option list",
+      "toggle_field": {
+       "label": "Reprocess",
+       "control_type": "text",
+       "toggle_hint": "Use custom value",
+       "name": "reprocess",
+       "type": "boolean",
+       "optional": true
+      }
+     },
+     {
+      "control_type": "text",
+      "label": "Calling Master Job id",
+      "type": "string",
+      "name": "calling_master_job_id",
+      "optional": true,
+      "extends_schema": false
+     },
+     {
+      "control_type": "checkbox",
+      "label": "Is repeated",
+      "type": "boolean",
+      "name": "is_Repeated",
+      "optional": true,
+      "extends_schema": false,
+      "render_input": "boolean_conversion",
+      "parse_output": "boolean_conversion",
+      "toggle_hint": "Select from option list",
+      "toggle_field": {
+       "label": "Is repeated",
+       "control_type": "text",
+       "toggle_hint": "Use custom value",
+       "name": "is_Repeated",
+       "type": "boolean",
+       "optional": true
+      }
+     }
+    ],
+    "type": "object"
+   }
+  ],
+  "comment": "Send an email notification about errors encountered during recipe execution for visibility.",
+  "uuid": "3771d4ef-79d5-404b-8245-befbc2cc96ba",
+  "skip": false,
+  "title": null,
+  "description": "Call <span class=\"provider\">Notify Via Email - Callable v2</span> (async)"
+ },
+ "py_extended_input_schema": [
+  {
+   "control_type": "form-schema-builder",
+   "hint": "Define the input fields that will be passed to your Python code",
+   "label": "Input fields",
+   "name": "code_input",
+   "optional": true,
+   "override": true,
+   "properties": [
+    {
+     "control_type": "text",
+     "label": "Schema",
+     "extends_schema": true,
+     "type": "string",
+     "name": "schema"
+    },
+    {
+     "properties": [],
+     "label": "Data",
+     "type": "object",
+     "name": "data"
+    }
+   ],
+   "sticky": true,
+   "type": "object"
+  }
+ ],
+ "py_extended_output_schema": [
+  {
+   "label": "Output",
+   "name": "output",
+   "properties": [],
+   "type": "object"
+  }
+ ],
+ "slack_bot_account_id": 12477069,
+ "clock_weekly_trigger": {
+  "number": 0,
+  "provider": "clock",
+  "name": "scheduled_event",
+  "as": "c957db4f",
+  "keyword": "trigger",
+  "dynamicPickListSelection": {
+   "time_unit": "Weeks",
+   "timezone": "Asia/Kolkata (+05:30)",
+   "days_of_week": [
+    {
+     "label": "Monday",
+     "value": "1"
+    }
+   ]
+  },
+  "input": {
+   "time_unit": "weeks",
+   "trigger_every": "1",
+   "trigger_at": "14:00:00.000",
+   "timezone": "Asia/Kolkata",
+   "days_of_week": "1"
+  },
+  "extended_input_schema": [
+   {
+    "control_type": "integer",
+    "default": "5",
+    "enforce_template_mode": true,
+    "extends_schema": true,
+    "hint": "Define repeating schedule. Enter whole numbers only.This field can be set to a minimum of 5 minutes.",
+    "label": "Trigger every",
+    "name": "trigger_every",
+    "optional": false,
+    "suffix": {
+     "text": "weeks"
+    },
+    "type": "string"
+   },
+   {
+    "control_type": "multiselect",
+    "delimiter": ",",
+    "extends_schema": true,
+    "hint": "Select the days on which your schedule should repeat.",
+    "label": "Days of the week",
+    "name": "days_of_week",
+    "optional": false,
+    "pick_list": "days_of_week",
+    "type": "string"
+   },
+   {
+    "change_on_blur": true,
+    "control_type": "time",
+    "enforce_template_mode": true,
+    "extends_schema": true,
+    "hint": "Set a time to schedule the job using supported formats only. <a href=\"https://docs.workato.com/features/scheduler.html#supported-datetime-formats\" target=\"_blank\">Learn more</a>",
+    "label": "Trigger at",
+    "name": "trigger_at",
+    "optional": false,
+    "type": "string"
+   },
+   {
+    "control_type": "select",
+    "hint": "Select the timezone to use. Leave it blank to use <b>{{authUser.account_timezone}}</b>",
+    "label": "Timezone",
+    "name": "timezone",
+    "optional": true,
+    "pick_list": "timezone_id_global_pick_list",
+    "pick_list_connection_less": true,
+    "type": "string"
+   },
+   {
+    "control_type": "date_time",
+    "enforce_template_mode": true,
+    "extends_schema": true,
+    "hint": "Set date and time to start or leave blank to start immediately. <b>Once recipe has been run or tested, value cannot be changed.</b>",
+    "label": "Start after",
+    "name": "start_after",
+    "optional": true,
+    "parse_output": "date_time_conversion",
+    "since_field": true,
+    "type": "date_time",
+    "ignore_timezone": true,
+    "render_input": "date_time_conversion"
+   }
+  ],
+  "visible_config_fields": [
+   "time_unit",
+   "trigger_every",
+   "trigger_at",
+   "timezone"
+  ],
+  "uuid": "e0250f80-add5-4d4e-91cb-273e28a24dd4",
+  "unfinished": false,
+  "title": null,
+  "description": "<span class=\"provider\">Trigger</span> every 1 weeks at <span class=\"provider\">02:00:00 PM</span> on Monday"
+ }
+}

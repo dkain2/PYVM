@@ -1663,7 +1663,7 @@ class AskStepSecrets(unittest.TestCase):
     def test_redact_off_preserves_the_question_and_omits_the_secrets_note(self):
         off = self.run_ask("SNAP why AKIAIOSFODNN7EXAMPLE?", redact="off", bold="off", kb_mention="say",
                             ids_note="off", offers_note="off", length_note="off",
-                           check_note="off", emoji_note="off")
+                           check_note="off", emoji_note="off", table_note="off")
         self.assertNotIn("secrets_note", off["task_instructions"])
         self.assertNotIn("format_note", off["task_instructions"])
         self.assertIn("AKIAIOSFODNN7EXAMPLE", off["question"])
@@ -3054,6 +3054,110 @@ class GenieReviewActions(unittest.TestCase):
                     "SELECT * FROM prod.eds.course JOIN prod.eds.program ON 1=1",
                     "SELECT * FROM prod.eds.course; SELECT * FROM prod.eds.program"):
             self.assertEqual(r._single_stored_source(sql), "")
+
+
+class LongAnswersAndTables(unittest.TestCase):
+    """2026-12-08 live: asked for 'all field mapping', the genie summarised ('... and more'), the review cut it to one
+    paragraph, then replaced it with 'I couldn't verify the full answer'. The user's rules: everything asked for is
+    kept, tables for item lists, a long table also as a file."""
+    QUESTION = "can you tell me all field mapping between them?"
+    MAPPING = ("**Opportunity -> Programs**\n\n| Salesforce | Airtable |\n|---|---|\n"
+               + "\n".join("| `Field_{0}__c` | `fld{0:04d}` |".format(i) for i in range(45))
+               + "\n\n**Content_Management__c -> Programs**\n\n| Salesforce | Airtable |\n|---|---|\n| `Content_Slug__c` | `Content_Slug` |")
+    CONTEXT = {"question": QUESTION, "task_instructions": "Use the registered projects.", "projects_json": '[{"id":9}]'}
+
+    def review(self, score, answer=None, **inputs):
+        answer = answer or self.MAPPING
+        ctx = dict(self.CONTEXT, **inputs)
+        with patch.object(r, "_review_table_api", return_value={"data": []}):
+            state = r.main(dict(ctx, action="review_prepare", genie_response=answer + "\n\n[[REVIEW_NEEDED]]"))
+            for _ in range(3):
+                if not state.get("continue_review"):
+                    break
+                state = r.main(dict(ctx, action="review_advance", review_state_json=state["review_state_json"],
+                                    genie_response=json.dumps({"answer": answer, "score": score, "grounded": True,
+                                                               "finding": "One recipe was not visible."})))
+        return state
+
+    def test_notes_ask_for_every_item_and_for_tables(self):
+        task = r.task_instructions({}, self.QUESTION, length_note=True, table_note=True)
+        self.assertIn("table_note: " + r.TABLE_NOTE, task)
+        self.assertIn("Never shorten such a list with 'and more'", task)
+        old = r.task_instructions({}, self.QUESTION, length_note=True, length_old=True)
+        self.assertIn("length_note: " + r.LENGTH_NOTE_OLD, old)
+        self.assertNotIn("Never shorten", old)
+        self.assertEqual([r.table_note_mode(v) for v in ("", "off", "x")], ["on", "off", "on"])
+        self.assertEqual([r.length_note_mode(v) for v in ("", "old", "off")], ["on", "old", "off"])
+
+    def test_a_request_for_everything_keeps_the_whole_answer_after_review(self):
+        passed = self.review(95)
+        self.assertIn("Field_44__c", passed["review_answer"])
+        self.assertIn("Content_Slug__c", passed["review_answer"])
+        cut = self.review(95, keep_answer="off")
+        self.assertNotIn("Content_Slug__c", cut["review_answer"])          # the old cut to the first part
+
+    def test_a_failed_review_keeps_an_answer_with_content_and_says_what_was_not_checked(self):
+        failed = self.review(60)
+        self.assertIn("Field_44__c", failed["review_answer"])
+        self.assertIn(":warning: Not everything here could be checked: One recipe was not visible.", failed["review_answer"])
+        self.assertNotIn("I couldn’t verify the full answer", failed["review_answer"])
+        old = self.review(60, keep_answer="off")
+        self.assertTrue(old["review_answer"].startswith("I couldn’t verify the full answer"))
+
+    def test_markdown_tables_and_csv(self):
+        tables = r.markdown_tables(self.MAPPING)
+        self.assertEqual([(h, len(rows)) for h, _hd, rows in tables],
+                         [("Opportunity -> Programs", 45), ("Content_Management__c -> Programs", 1)])
+        self.assertEqual(tables[0][1], ["Salesforce", "Airtable"])
+        self.assertEqual(tables[0][2][0], ["Field_0__c", "fld0000"])
+        self.assertTrue(r.table_csv(["a", "b"], [["1", "x,y"]]).startswith('a,b\r\n1,"x,y"'))
+
+    def test_a_long_table_is_also_attached_as_a_file_and_a_refusal_is_only_a_warning(self):
+        class Up(object):
+            def __init__(self, error=""):
+                self.files, self.error = [], error
+            def upload_file(self, channel, thread_ts, filename, content, title, comment=""):
+                self.files.append((filename, title, content.count("\n")))
+                return self.error
+        up, result = Up(), {}
+        self.assertEqual(r.attach_long_tables({"genie_name": "AT <> SF"}, up, result, self.MAPPING, "C1", "1.2"), 1)
+        self.assertEqual(up.files, [("at-sf-opportunity-programs.csv", "Opportunity -> Programs", 46)])
+        refused, result2 = Up("slack.files.getUploadURLExternal: missing_scope"), {}
+        r.attach_long_tables({}, refused, result2, self.MAPPING, "C1", "1.2")
+        self.assertIn("missing_scope", json.dumps(result2))
+        off = Up()
+        self.assertEqual(r.attach_long_tables({"attach_tables": "off"}, off, {}, self.MAPPING, "C1", "1.2"), 0)
+        self.assertEqual(off.files, [])
+
+    def test_the_reply_step_attaches_a_long_table_after_posting(self):
+        uploads = []
+        slack = ReplyFallback.FakeSlack()
+        slack.upload_file = lambda channel, thread_ts, filename, content, title, comment="": uploads.append(
+            (channel, thread_ts, title)) or ""
+        result = {"channel": "C1", "reply_thread_ts": "1.0", "warnings": [], "dm_sent": []}
+        r.reply({"genie_response": self.MAPPING, "genie_name": "SNAP", "thinking_ts": "1.1"}, FakeTable(), slack, result)
+        self.assertTrue(result["posted"])
+        self.assertEqual(uploads, [("C1", "1.0", "Opportunity -> Programs")])
+        self.assertEqual(result["tables_attached"], 1)
+
+    def test_upload_file_follows_slacks_three_steps(self):
+        slack = r.Slack("xoxb-test")
+        calls = []
+        def fake_get(method, params):
+            calls.append((method, params)); return {"ok": True, "upload_url": "https://files.slack.com/upload/x", "file_id": "F1"}
+        def fake_call(method, payload):
+            calls.append((method, payload)); return {"ok": True}
+        class Resp(object):
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+            def read(self): return b"OK"
+        with patch.object(slack, "_get", fake_get), patch.object(slack, "_call", fake_call), \
+                patch.object(r.urllib.request, "urlopen", lambda req, timeout=None: Resp()):
+            self.assertEqual(slack.upload_file("C1", "1.2", "t.csv", "a,b\n", "T", "c"), "")
+        self.assertEqual(calls[0], ("files.getUploadURLExternal", {"filename": "t.csv", "length": 4}))
+        self.assertEqual(calls[1][0], "files.completeUploadExternal")
+        self.assertEqual(calls[1][1]["files"], [{"id": "F1", "title": "T"}])
+        self.assertEqual(calls[1][1]["thread_ts"], "1.2")
 
 
 if __name__ == "__main__":
