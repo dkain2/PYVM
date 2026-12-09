@@ -94,8 +94,8 @@ Use ONLY these facts. Make no tool calls: the job needs none, and the lists are 
 3. Never invent an action or a field: every value you set must be in the lists. `action_input_fields` and `action_outputs` belong to `action_tried`: if you choose a different action, leave `field` and `found_field` out (the code reads that action's fields itself).
 4. If no read-only action in `connector_actions` can look this record up, report `status: failed` with the reason in `error`.
 
-Report `plan_json` = a JSON array with that ONE corrected entry, `summary` (one sentence: what you changed), `status`, `error`.
+Report `job` = `fix_skill`, `plan_json` = a JSON array with that ONE corrected entry, `summary` (one sentence: what you changed), `status`, `error`. When `project_filters` lists the field the project's own searches use on this record, that is usually the input's `field`; `project_settings` holds the choices the project always makes there (a base, a workspace): put the ones the action needs in `lookup.fields`.
 
 # Report
 
-Reply only with the fields of the job: plan = `plan_json`, `project_knowledge`, `summary`, `status`, `error`; build_skill = `skills_json`, `summary`, `status`, `error`; fix_skill = `plan_json`, `summary`, `status`, `error`; create_genie = `genie_id`, `summary`, `status`, `error`. `status` = success, partial or failed; `error` only when failed, one or two sentences, the real reason. `summary` a few sentences, no record values, no credentials.
+Every reply has `job` (exactly as named in `<forge_job>`, e.g. `fix_skill`) and `status`: Workato rejects an answer without them (2026-12-08 live: a fix_skill answer was lost that way). Reply only with the fields of the job: plan = `plan_json`, `project_knowledge`, `summary`, `status`, `error`; build_skill = `skills_json`, `summary`, `status`, `error`; fix_skill = `plan_json`, `summary`, `status`, `error`; create_genie = `genie_id`, `summary`, `status`, `error`. `status` = success, partial or failed; `error` only when failed, one or two sentences, the real reason. `summary` a few sentences, no record values, no credentials.

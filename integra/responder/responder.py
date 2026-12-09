@@ -1926,6 +1926,27 @@ def post_hello(slack, result, projects, look):
 # ask: match the message, post thinking
 # --------------------------------------------------------------------------
 
+# `thread_stick` = on | off, blank = on: off = a keyword anywhere in a follow-up switches the thread's genie (as before).
+THREAD_STICK_MODES = ("on", "off")
+THREAD_STICK_DEFAULT = "on"
+
+
+def thread_stick_mode(value):
+    """"on" or "off": the `thread_stick` input, blank = THREAD_STICK_DEFAULT."""
+    value = str(value or "").strip().lower()
+    return value if value in THREAD_STICK_MODES else THREAD_STICK_DEFAULT
+
+
+def opens_message(text, match):
+    """True when the keyword match opens the message: nothing before it but mentions, greetings and punctuation
+    ("EOI: why?", "@Integra eoi, why?", "hey EOI ..."). A keyword in the middle of a sentence is just a word."""
+    if match is None:
+        return False
+    before = re.sub(r"<@[A-Z0-9]+>|<!\w+>", " ", text[:match.start()])
+    before = re.sub(r"(?i)\b(?:hey|hi|hello|ok|okay|please|thanks|thank you)\b", " ", before)
+    return not re.sub(r"[\s:,\-\u2013\u2014.!?]+", "", before)
+
+
 def find_keyword(text, rows):
     """(row, match) for the keyword that appears first in the text, as a whole
     word. Longest keyword wins a tie, so "SNAP2" is not read as "SNAP"."""
@@ -2615,6 +2636,14 @@ def ask(input, table, slack, result):
         conversation = found[0] if found else None
     result["conversation_found"] = bool(conversation)
     conv_keyword = ((conversation or {}).get("invoke_keyword") or "").upper()
+    if (row is not None and conversation and conv_keyword and thread_stick_mode(input.get("thread_stick")) == "on"
+            and (row.get("invoke_keyword") or "").upper() != conv_keyword and not opens_message(text, match)):
+        # 2026-12-08 live: a follow-up in a Degrees thread said "eoi sync", the EOI genie's keyword, and the EOI genie
+        # took the thread. Another genie's keyword switches an existing thread only when it opens the message.
+        result["warnings"].append("'{}' appears mid-sentence in a thread of {}: the thread keeps its genie".format(
+            row.get("invoke_keyword"), conv_keyword))
+        row, match = None, None
+        result.update(matched=False, genie_name="", keyword="")
 
     if row is None and conversation and FOLLOWUP_WITHOUT_KEYWORD:
         if conv_keyword:

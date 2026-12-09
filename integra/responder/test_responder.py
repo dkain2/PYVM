@@ -2649,6 +2649,24 @@ class MaintenanceAlerts(unittest.TestCase):
                 self.assertTrue(out["conversation_found"])
                 self.assertIn("Snap", self.assert_notice(out, slack))
 
+    def test_another_genies_keyword_mid_sentence_does_not_take_the_thread(self):
+        """2026-12-08 live: 'What is the Mapping for both scheduled and realtime eoi sync's' in a Degrees thread
+        was answered by the EOI genie."""
+        degrees = dict(self.ACTIVE, invoke_keyword="DEGREES", id="gin-deg", genie_name="Degrees Genie", record_key="DEGREES:C1")
+        eoi = dict(self.ACTIVE, invoke_keyword="EOI", id="gin-eoi", genie_name="EOI Genie", record_key="EOI:C1")
+        thread = {"record_key": "conv:C1:1.0", "invoke_keyword": "DEGREES", "id": "conv-deg", "genie_name": "Degrees Genie"}
+        question = "What is the Mapping for both scheduled and realtime eoi sync's"
+        out, _ = self.run_main(self.Registry([degrees, eoi, thread]), thread_ts="1.0", message_ts="1.9", text=question)
+        self.assertEqual((out["genie_handle"], out["is_followup"], out["conversation_id"]), ("gin-deg", True, "conv-deg"))
+        self.assertIn("eoi sync", out["question"])
+        for opening in ("EOI: what is the mapping?", "<@UAPP1> eoi, what is the mapping?", "hey EOI what is the mapping?"):
+            out, _ = self.run_main(self.Registry([degrees, eoi, thread]), thread_ts="1.0", message_ts="1.9", text=opening)
+            self.assertEqual(out["genie_handle"], "gin-eoi", opening)
+        out, _ = self.run_main(self.Registry([degrees, eoi, thread]), thread_ts="1.0", message_ts="1.9", text=question,
+                               thread_stick="off")
+        self.assertEqual(out["genie_handle"], "gin-eoi")
+        self.assertEqual([r.thread_stick_mode(v) for v in ("", "off", "x")], ["on", "off", "on"])
+
     def test_mapped_keyword_or_bot_mention_works_during_a_registry_outage(self):
         table = self.Registry(registry_error="table.query HTTP 503")
         for extra in ({"text": "SNAP show the jobs", "keyword": "SNAP"},

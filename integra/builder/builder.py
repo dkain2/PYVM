@@ -2842,8 +2842,10 @@ def digest_recipe(recipe, names=None, facts=None):
             if provider not in DIGEST_NOT_APPS and obj and "_dp(" not in obj and recipe.get("id"):
                 facts.setdefault("touch", {}).setdefault((provider, obj.strip().lower()), set()).add(recipe["id"])
                 filters = facts.setdefault("filters", {}).setdefault((provider, obj.strip().lower()), set())
-                for skey, sval in data.items():          # search_fields: {fldX: <pill>} = the project searches on fldX
-                    if isinstance(sval, dict):
+                reads_here = keyword == "action" and READ_ONLY_WORDS.search(action.replace("_", " ")) \
+                    and not NOT_READ_ONLY.search(action.replace("_", " "))
+                for skey, sval in data.items():          # a search's search_fields: {fldX: <pill>} = it looks up by fldX
+                    if reads_here and isinstance(sval, dict):
                         filters.update("{}.{}".format(skey, ck) for ck, cv in sval.items() if "_dp(" in str(cv))
                 plain = facts.setdefault("settings", {}).setdefault((provider, obj.strip().lower()), {})
                 for skey, sval in data.items():         # the step's own fixed choices (a base, a workspace...)
@@ -3333,7 +3335,7 @@ def skill_tester(ctx, row, state, spec, deadline=None):
             prefer = [str(r.get("name")) for r in spec.get("returns") or [] if isinstance(r, dict) and r.get("name")]
             sample = find_sample(ctx.workato_token, ids, app, obj, list(dict.fromkeys(mapped.values())),
                                  prefer=prefer) if mapped else {}
-            record = (record_word(obj) or "record").replace("_", " ")
+            record = (record_word(obj, spec.get("name")) or "record").replace("_", " ")
             return test_skill(mcp, recipe_id, mapped, sample, record, deadline=deadline)
         except Exception as exc:                                                  # noqa: BLE001
             return {"ok": True, "text": "Not tested: " + _text("{}: {}".format(type(exc).__name__, exc), 200)}
@@ -3754,9 +3756,15 @@ def record_formula(key, pills):
         ", ".join(parts), ", ".join('"{}": {}'.format(n, p) for n, p in binds.items()))
 
 
-def record_word(obj):
-    """The record's own name as a snake_case word: SBQQ__Quote__c -> quote, Bill_to_Account__c -> bill_to_account."""
+def record_word(obj, name=""):
+    """The record's own name as a snake_case word: SBQQ__Quote__c -> quote, Bill_to_Account__c -> bill_to_account.
+    An object that is an opaque ID (Airtable's tblDzBbwG1vyTBsMT) takes the record from the skill's name instead
+    ('Find program from Airtable' -> program), when one is given."""
     base = re.sub(r"__c$", "", str(obj or "").strip()).split("__")[-1]
+    if name and re.fullmatch(r"[A-Za-z]{2,4}[A-Za-z0-9]{10,}", base) and re.search(r"\d", base):
+        said = re.match(r"^\s*\w+\s+(.+?)\s+(?:from|in|on)\s+\S", str(name), re.I)
+        if said:
+            base = re.sub(r"\bby\s+\w+$", "", said.group(1)).strip()
     spaced = re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", base)
     return "_".join(re.findall(r"[a-z0-9]+", spaced.lower()))
 
@@ -3883,7 +3891,8 @@ def choose_operation(operations, spec):
     obj = re.sub(r"[^a-z0-9]+", " ", str(spec.get("object") or "").lower().replace("__c", "")).strip()
     # a lookup by the record's OWN id only (id, record_id, <record>_id): an `opportunity_id` on a Program is another
     # record's ID stored on it, which needs a search (2026-12-08 live, Airtable)
-    own_id = {"id", "recordid", norm(record_word(spec.get("object") or "")) + "id"} if spec.get("object") else {"id", "recordid"}
+    own_id = ({"id", "recordid", norm(record_word(spec.get("object") or "", spec.get("name") or "")) + "id"}
+              if spec.get("object") else {"id", "recordid"})
     only_id = all(norm(i.get("name")) in own_id or (not spec.get("object") and re.search(r"(^|_)id$", str(i.get("name") or "")))
                   for i in spec.get("inputs") or []) and bool(spec.get("inputs"))
     scored = []
@@ -4316,7 +4325,7 @@ def build_skill(mcp, spec, genie_name, folder_id, connections=None, clock=None, 
     inputs = plain_inputs(spec.get("inputs"))
     if not inputs:
         raise SkillUnsupported("the plan has no inputs, or an input with a name that is not a plain word")
-    own = record_word(spec.get("object"))
+    own = record_word(spec.get("object"), spec.get("name"))
     if shape == "simple" and own and connector not in NO_CONNECTION_APPS and len(inputs) < 3 \
             and not any(norm(i["name"]) in ("id", norm(own) + "id") for i in inputs) \
             and own + "_id" not in (ck.get("dropped") or []) and re.match(r"^[a-z][a-z0-9_]*$", own + "_id"):
@@ -4450,7 +4459,17 @@ def build_skill(mcp, spec, genie_name, folder_id, connections=None, clock=None, 
             fields.update(read_schema(mcp, LOOK, tick))
         mapped, referenced = {}, set(re.findall(r"\{input:([A-Za-z0-9_]+)\}", json.dumps(fixed)))
 
+        def project_key():
+            """The project's own search key for this record: when exactly one input has no field and the project's
+            searches on this record filter on exactly one field that this action has, that input filters on it."""
+            filters = [f for f in (spec.get("project_filters") or []) if f in fields]
+            loose = [i for i in inputs if i["name"] not in referenced and not i.get("auto")
+                     and not str(i.get("field") or "").strip() and not match_field(i["name"], fields, spec.get("object"))]
+            if len(filters) == 1 and len(loose) == 1:
+                loose[0]["field"] = filters[0]
+
         def inputs_map():
+            project_key()
             for item in inputs:
                 if item["name"] in referenced or item.get("auto"):
                     continue
@@ -4482,6 +4501,7 @@ def build_skill(mcp, spec, genie_name, folder_id, connections=None, clock=None, 
                     raise SkillUnsupported("{} refused {!r} for {!r}".format(action, obj, gate))
                 fields.clear()
                 fields.update(read_schema(mcp, LOOK, tick))
+                facts["input_fields"] = ranked_fields(fields, inputs, spec)
                 if not inputs_map():
                     raise SkillUnsupported("an input matches no field of {} {!r}: the plan has to say which field it filters on".format(
                         gate.replace("_", " "), obj))
@@ -4492,6 +4512,7 @@ def build_skill(mcp, spec, genie_name, folder_id, connections=None, clock=None, 
                 # Airtable's base_id): that is the project's choice, not a guess
                 fields.clear()
                 fields.update(read_schema(mcp, LOOK, tick))
+                facts["input_fields"] = ranked_fields(fields, inputs, spec)
                 fixed[gate] = project_value
                 continue
             if inputs_map():
@@ -4513,6 +4534,7 @@ def build_skill(mcp, spec, genie_name, folder_id, connections=None, clock=None, 
                                        "lookup.fields".format(gate))
             tick("choosing {}".format(gate))
         facts["input_fields"] = ranked_fields(fields, inputs, spec)
+        project_key()
         dropped = []
         for item in inputs:
             if item["name"] in referenced:                   # the plan already wired this input into a setting

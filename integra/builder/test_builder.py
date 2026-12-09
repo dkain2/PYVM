@@ -4306,6 +4306,107 @@ twice = builder.loading_blocks(builder.loading_blocks([{"type": "section", "text
 check("loading_blocks: a loading line already there is replaced, never added to",
       sum(1 for b in twice if builder.is_loading_line(b)) == 1 and len(twice) == 2, twice)
 
+# ---------------------------------------------------------------------------
+# 2026-12-08 live, Airtable: base from the project, nested search columns, the project's own search key
+# ---------------------------------------------------------------------------
+AIR_SCHEMA = """Schema for step 3
+
+```yaml
+base_id:
+  optional: false
+  label: Base
+  type: string
+  control_type: select
+search_fields:
+  optional: true
+  label: Search fields
+  type: object
+  properties:
+    fldYksaIfUwSKogdk:
+      optional: true
+      label: SFDC Opportunity ID
+      type: string
+      control_type: text
+    fld4Qa63YA5aY13ZZ:
+      info: Toggle fields
+      primary:
+        optional: true
+        label: Complexity (Temp)
+        type: string
+        control_type: select
+  hint: Search for records that exactly match all of the search values below.
+table_id:
+  optional: false
+  label: Table
+  type: string
+  control_type: select
+```
+(page 1/1, 4 total)"""
+ps = builder.parse_schema(AIR_SCHEMA)
+check("parse_schema: one nested level as parent.child with its label; the parent's own settings stay the parent's",
+      ps["search_fields.fldYksaIfUwSKogdk"]["label"] == "SFDC Opportunity ID" and ps["search_fields.fld4Qa63YA5aY13ZZ"]["label"] == "Complexity (Temp)"
+      and ps["search_fields"]["label"] == "Search fields" and ps["table_id"]["control"] == "select" and ps["base_id"]["label"] == "Base", ps)
+rk = builder.ranked_fields(ps, [{"name": "opportunity_id", "description": "Salesforce Opportunity ID"}], {})
+check("ranked_fields: the fields that share a word with the inputs come first (Airtable has hundreds)",
+      rk[0] == "search_fields.fldYksaIfUwSKogdk (SFDC Opportunity ID)", rk)
+air_code = {"keyword": "trigger", "provider": "salesforce", "name": "updated_custom_object", "input": {"sobject_name": "Content_Management__c"},
+            "block": [step_node("airtable", "search_records", {"base_id": "apphq2", "table_id": "tblDz",
+                                                                 "search_fields": {"fldYksa": "#{_dp('{\"path\":[\"Opportunity__c\"]}')}"}}),
+                      step_node("airtable", "update_record", {"base_id": "apphq2", "table_id": "tblDz",
+                                                                "fields": {"fldWrite": "#{_dp('{\"path\":[\"Name\"]}')}"}}),
+                      step_node("airtable", "upsert_record", {"base_id": "apphq2", "table_id": "tblOther"})]}
+facts_a = {"selected": {}, "used": {}, "set": {}}
+builder.digest_recipe({"id": 9, "name": "R", "code": json.dumps(air_code)}, {}, facts_a)
+check("digest: a search's nested filter is the project's search key; what an update writes is not",
+      facts_a["filters"][("airtable", "tbldz")] == {"search_fields.fldYksa"}, facts_a.get("filters"))
+check("digest: the plain settings the steps give on each record (the base)",
+      facts_a["settings"][("airtable", "tbldz")]["base_id"] == {"apphq2"}, facts_a.get("settings"))
+AIR_OPS = [("get_records", "Get record"), ("list_records", "List records"), ("search_records", "Search records"),
+           ("create_record", "Create record")]
+check("choose_operation: 'opportunity_id' on a Program is another record's ID: a search, not 'Get record' by the Program's ID",
+      builder.choose_operation(AIR_OPS, {"name": "Find program from Airtable", "object": "tblDzBbwG1vyTBsMT",
+                                         "inputs": [{"name": "opportunity_id"}]}) == "search_records"
+      and builder.choose_operation(AIR_OPS, {"name": "Get program from Airtable", "object": "tblDzBbwG1vyTBsMT",
+                                             "inputs": [{"name": "program_id"}]}) == "get_records")
+check("record_word: an opaque object ID takes the record from the skill's name",
+      builder.record_word("tblDzBbwG1vyTBsMT", "Find program from Airtable") == "program"
+      and builder.record_word("SBQQ__Quote__c", "Get quote by ID from Salesforce") == "quote")
+
+class AirMcp(FakeMcp):
+    """Airtable's search: a base and a table picker, then the columns under search_fields."""
+    def call(self, tool, **args):
+        if tool == "recipe_builder_get_input_schema" and self.steps.get(args["step"], {}).get("connector") == "airtable":
+            self.read.add(args["step"])
+            nested = "".join("    {}:\n      optional: true\n      label: {}\n      type: string\n      control_type: text\n".format(k, l)
+                             for k, l in (("fldYksa", "SFDC Opportunity ID"), ("fldName", "Program Name")))
+            return ("```yaml\nbase_id:\n  optional: false\n  label: Base\n  type: string\n  control_type: text\n"
+                    "table_id:\n  optional: false\n  label: Table\n  type: string\n  control_type: text\n"
+                    "search_fields:\n  optional: true\n  label: Search fields\n  type: object\n  properties:\n" + nested + "```\n(page 1/1, 3 total)")
+        if tool == "recipe_builder_get_datapills" and self.steps.get(args.get("for_step"), None) is not None:
+            var = "search_records_{}".format(self.lookup_step())
+            return ("Datapills\n\n- {0}['records'] — Records (type: \"array\")\n- {0}['records'][0]['id'] — Record ID (type: \"string\")\n"
+                    "- {0}['records'][0]['fields'] — Fields (type: \"object\")\n\n(page 1/1, 3 total)").format(var)
+        return FakeMcp.call(self, tool, **args)
+air_spec = {"name": "Find program from Airtable", "connector": "airtable", "object": "tblDz", "action": "search_records",
+            "inputs": [{"name": "opportunity_id"}], "returns": [{"name": "id"}],
+            "project_filters": ["search_fields.fldYksa"], "project_settings": {"base_id": "apphq2", "table_id": "tblDz"}}
+ma = AirMcp(actions="**Actions** (1)\n- `search_records`: Search records\n", required=("base_id",))
+out_a = builder.build_skill(ma, air_spec, "snap", 123, connections={"airtable": {"id": 99}}, shape="simple", returns_mode="record")
+mapped_a = {path: v for st, path, v, m in ma.set_fields if st == 3 and m == "datapill"}
+check("build: the input with no field of its own filters on the project's search key (search_fields.fldYksa)",
+      "search_fields.fldYksa" in mapped_a and "opportunity_id" in mapped_a["search_fields.fldYksa"], mapped_a)
+check("build: Airtable's skill is pushed and returns the whole record", out_a["save_status"] == "PLATFORM" and "whole record" in out_a["summary"])
+check("build: a required setting the plan does not give is taken from the project's recipes (the base)",
+      (3, "base_id", "apphq2") in [(st, path, v) for st, path, v, m in ma.set_fields], [x for x in ma.set_fields if x[1] == "base_id"])
+try:
+    builder.build_skill(AirMcp(actions="**Actions** (1)\n- `search_records`: Search records\n", required=("base_id",)),
+                        dict(air_spec, project_settings={}), "snap", 123, connections={"airtable": {"id": 99}}, shape="simple",
+                        returns_mode="record")
+    no_base = ""
+except builder.SkillUnsupported as exc:
+    no_base = str(exc)
+check("build: without the project's value it is still not guessed", "requires 'base_id'" in no_base, no_base)
+
 print()
 print("{} failed: {}".format(len(failures), ", ".join(failures)) if failures else "all passed")
 sys.exit(1 if failures else 0)
