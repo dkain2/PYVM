@@ -122,6 +122,7 @@ SETTINGS = (
     ("test_send_to", "str", ""),
     ("owner_slack_map", "str", OWNER_SLACK_MAP),
     ("owner_email_domain", "str", "coursera.org"),
+    ("show_last_updater", "bool", True),
     ("owner_calls", "int", 150, 0, 1000),
     ("stale_days", "int", 90, 1, 3650),
     ("fallback_channel", "str", FALLBACK_CHANNEL),
@@ -169,6 +170,8 @@ INPUT_HELP = {
     "owner_slack_map": ("Owner Slack ids", "JSON {email: Slack id} used before looking the email up in Slack"),
     "owner_email_domain": ("Owner email domain", "The owner is the author of the first version written by this "
                                                  "domain. Default coursera.org. none = the author of version 1"),
+    "show_last_updater": ("Show last updater", "yes (default) or no: also name who last updated the recipe (the newest "
+                          "version by the owner email domain), when that is not the owner"),
     "owner_calls": ("Owner lookups", "Most API calls spent finding owners not remembered yet. Default 150"),
     "stale_days": ("Active within (days)", "An owner with no Workato activity for longer goes to fallback_channel. "
                                            "Default 90"),
@@ -941,6 +944,40 @@ def find_owner(ctx, rec, budget, start=1):
     return None, newest
 
 
+UPDATER_MAX_VERSIONS = 10      # how far back from the current version the last updater is looked for
+
+
+def other_updater(ctx, rec, owner_email):
+    """user, 2026-12-10: who last updated the recipe, when that is someone other than the owner, else "". Counted down
+    from the current version to the newest one written by an owner_email_domain address; the current version's author
+    comes free with the recipe. No owner = nobody from the domain ever saved it, so nothing is looked up."""
+    owner_email = text_of(owner_email).strip().lower()
+    if not (ctx.cfg["show_last_updater"] and owner_email):
+        return ""
+    domain = owner_domain(ctx)
+    if not rec.get("version_no"):
+        body, err, _ = workato(ctx, "GET", "/recipes/{}".format(rec.get("id")), {"exclude_code": "yes"})
+        if err or not isinstance(body, dict):
+            return ""
+        rec = dict(body, id=rec.get("id"))
+    newest = to_int(rec.get("version_no"), 1) or 1
+    for version_no in range(newest, max(newest - UPDATER_MAX_VERSIONS, 0), -1):
+        name, email = rec.get("version_author_name"), rec.get("version_author_email")
+        if version_no != newest or not email:
+            body, err, status = workato(ctx, "GET", "/recipes/{}".format(rec.get("id")),
+                                        {"exclude_code": "yes", "version_no": version_no})
+            if status == 404:            # a gap in the version history
+                continue
+            if err or not isinstance(body, dict):
+                return ""
+            body = body["result"] if isinstance(body.get("result"), dict) else body
+            name, email = body.get("version_author_name"), body.get("version_author_email")
+        email = text_of(email).strip().lower()
+        if email and (not domain or email.endswith("@" + domain)):
+            return "" if email == owner_email else text_of(name).strip() or email
+    return ""
+
+
 def resolve_owners(ctx, records, recs):
     """{recipe id: {name, email}} for the given recipes, from the shared cache, looking up only what it lacks."""
     domain = owner_domain(ctx)
@@ -1103,6 +1140,8 @@ def card(ctx, item, mention, to_owner, reason="", test=False):
              "{} step{}".format(len(findings), "" if len(findings) == 1 else "s")]
     if item.get("owner") or item.get("owner_email"):
         facts.append(":bust_in_silhouette: " + mrkdwn(item.get("owner") or item.get("owner_email")))
+    if item.get("updater"):
+        facts.append(":pencil2: Last updated by " + mrkdwn(item["updater"]))
     if item.get("reminder"):
         first = parse_day(item.get("first_seen"))
         facts.append("Reminder · found {}".format(short_day(ctx, first) if first else "earlier"))
@@ -1464,6 +1503,7 @@ def run(ctx, result):
                                              (f.get("unmasked") or [])}))[:500],
                  "new": is_new, "sent_to": "", "message_ts": "", "note": ""}
         if can_send:
+            item["updater"] = other_updater(ctx, results[rid]["rec"] if rid in results else {"id": rid}, owner.get("email"))
             target, to_owner, mention, reason = route(ctx, owner.get("email"), members, smap)
             blocks, text, color = card(ctx, item, mention, to_owner, reason,
                                        test=bool(tests or cfg["test_send_to"]))

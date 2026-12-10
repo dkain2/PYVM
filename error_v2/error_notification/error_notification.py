@@ -285,6 +285,8 @@ SETTINGS = (
     ("workato_api_base", "str", WORKATO_API),
     ("show_editor", "bool", False),
     ("show_developer", "bool", False),
+    ("show_last_updater", "bool", True),
+    ("details_layout", "str", "compact"),
     ("azure_url", "str", AZURE_URL),
     ("ai_temperature", "float", 0.2, 0.0, 1.0),
     ("ai_max_tokens", "int", 900, 200, 2000),
@@ -335,7 +337,7 @@ SETTINGS = (
     ("now", "str", ""),
     ("data_tables_base", "str", DATA_TABLES_API),
 )
-CONFIG_ONLY = {"data_tables_base"}
+CONFIG_ONLY = {"data_tables_base", "show_last_updater", "details_layout"}
 # run_mode: alert (default: one error, as the error recipe has always been called) | summary | repeat. The scheduler recipes
 # call the same error recipe with summary (daily) or repeat (every 3 hours); see SCHEDULED RUNS below.
 RUN_MODES = ("alert", "summary", "repeat")
@@ -359,9 +361,10 @@ INPUT_NAMES = tuple(BASE_INPUTS) + EXTRA_INPUTS + tuple(s[0] for s in SETTINGS i
 # Errors that usually clear up when the same job simply runs again.
 TRANSIENT = {"timeout", "rate_limit", "network", "server_error", "record_lock"}
 # How the reprocess decision is named in the email.
-# The developer of a recipe: Workato has no owner field, so it is the author of the recipe's first version written by an
-# address at this domain (versions by contractors or service accounts are skipped). The same rule as the genie console's
-# responder; at most this many versions are walked.
+# Workato has no owner field. Only authors at this domain count (versions by contractors or service accounts are skipped):
+# the owner (output developer_*) wrote the first such version, the last updater wrote the newest such one. The same rules
+# as the genie console's responder; at most this many versions are walked from each end. show_last_updater = no (config_json)
+# shows the owner only.
 DEVELOPER_EMAIL_DOMAIN = "coursera.org"
 DEVELOPER_MAX_VERSIONS = 30
 DECISION_SOURCES = {"ai": "AI", "ai+rules": "AI + rules", "rules": "rules", "input": "caller"}
@@ -406,6 +409,7 @@ OUTPUT_DEFAULTS = (
     ("history_7d", 0), ("history_trend", ""), ("first_seen", ""), ("last_seen", ""),
     ("is_recurring", False), ("other_recipes_affected", 0),
     ("job_context_used", False), ("recipe_running", ""), ("developer_name", ""), ("developer_email", ""),
+    ("last_updater_name", ""), ("last_updater_email", ""),
     ("recent_jobs_checked", 0),
     ("recent_jobs_failed", 0),
     ("signals", []), ("html_bytes", 0), ("elapsed_ms", 0),
@@ -1374,6 +1378,12 @@ def settings(inp):
     cfg["hero_layout"] = layout
     palette = cfg["palette"].lower()
     palette = PALETTE_ALIASES.get(palette, palette)
+    layout = text_of(cfg["details_layout"]).strip().lower()
+    layout = {"": "compact", "old": "columns", "wide": "columns"}.get(layout, layout)
+    if layout not in ("compact", "columns"):
+        warnings.append("details_layout '{}' is not compact or columns, so compact was used".format(cfg["details_layout"]))
+        layout = "compact"
+    cfg["details_layout"] = layout
     if palette not in ("blue", "severity"):
         warnings.append("palette '{}' is not blue or severity, so blue was used".format(cfg["palette"]))
         palette = "blue"
@@ -1703,7 +1713,7 @@ def build_context(inp, cfg, now):
     ctx.history = None
     ctx.cross = None
     ctx.recipe_info = ctx.job_info = ctx.jobs_info = None
-    ctx.developer = None
+    ctx.developer = ctx.last_updater = None
     ctx.hide_subs = set()
     ctx.history_rows = None
     ctx.cross_rows = None
@@ -1851,25 +1861,42 @@ def workato_get(cfg, path, deadline):
 
 
 def find_developer(cfg, ctx, deadline):
-    """{name, email} or None: who wrote the recipe (see DEVELOPER_EMAIL_DOMAIN). Usually one or two calls: the first
-    version is the developer's own."""
+    """(owner, last updater, why one of them is missing). Each person is {name, email} or None, and only
+    DEVELOPER_EMAIL_DOMAIN authors count: the owner is the author of the first such version (counting up from 1), the
+    last updater the author of the newest such one (counting down from the current version). No version is read twice;
+    usually one or two calls."""
     rid = urllib_parse.quote(ctx.recipe_id)
     latest = workato_get(cfg, "/recipes/{}?exclude_code=yes".format(rid), deadline)
     newest = to_int(latest.get("version_no"), 1) or 1
-    for version_no in range(1, min(newest, DEVELOPER_MAX_VERSIONS) + 1):
-        if version_no == newest:
-            recipe = latest
-        else:
-            try:
-                recipe = workato_get(cfg, "/recipes/{}?exclude_code=yes&version_no={}".format(rid, version_no), deadline)
-            except FetchError as exc:
-                if " 404:" in str(exc):          # a gap in the version history
-                    continue
-                raise
-        email = text_of(recipe.get("version_author_email")).strip().lower()
-        if email.endswith("@" + DEVELOPER_EMAIL_DOMAIN):
-            return {"name": text_of(recipe.get("version_author_name")).strip(), "email": email}
-    return None
+    read = {newest: latest}
+
+    def company_author(numbers):
+        for version_no in numbers:
+            if version_no not in read:
+                try:
+                    read[version_no] = workato_get(cfg, "/recipes/{}?exclude_code=yes&version_no={}".format(
+                        rid, version_no), deadline)
+                except FetchError as exc:
+                    if " 404:" not in str(exc):
+                        raise
+                    read[version_no] = {}            # a gap in the version history
+            email = text_of(read[version_no].get("version_author_email")).strip().lower()
+            if email.endswith("@" + DEVELOPER_EMAIL_DOMAIN):
+                return {"name": text_of(read[version_no].get("version_author_name")).strip(), "email": email}
+        return None
+
+    walks = [range(1, min(newest, DEVELOPER_MAX_VERSIONS) + 1)]
+    if cfg["show_last_updater"]:
+        walks.append(range(newest, max(newest - DEVELOPER_MAX_VERSIONS, 0), -1))
+    people, failed = [None, None], ""
+    for i, numbers in enumerate(walks):
+        try:
+            people[i] = company_author(numbers)
+        except FetchError as exc:
+            failed = str(exc)
+    if failed and not any(people):
+        raise FetchError(failed)
+    return people[0], people[1], failed
 
 
 def find_step(code, number):
@@ -2099,8 +2126,10 @@ def gather(ctx, deadline, warnings, need_history, need_job=False):
             elif name == "jobs":
                 ctx.jobs_info = parse_jobs(body, ctx)
             elif name == "developer":
-                ctx.developer = body
-                if not body:
+                ctx.developer, ctx.last_updater, failed = body
+                if failed:
+                    warnings.append("developer: " + clip(failed, 200))
+                elif not (ctx.developer or ctx.last_updater):
                     warnings.append("developer: no version of the recipe was written by a @{} address".format(
                         DEVELOPER_EMAIL_DOMAIN))
         except Exception as exc:  # noqa: BLE001
@@ -3640,6 +3669,16 @@ def kv_rows(pairs, label_width=150, gap=10):
         "".join(rows))
 
 
+def tight_rows(pairs, label_width):
+    """kv_rows for the compact technical details: a fixed label column (so the blocks line up), thin rows, 12 px text."""
+    rows = "".join(
+        ('<tr class="hv-row"><td valign="top" width="{w}" style="width:{w}px;padding:2px 8px 2px 0;font:600 12px/1.5 {f};'
+         'color:{m}">{l}</td><td valign="top" style="padding:2px 0;font:12px/1.5 {f};color:{i};word-break:break-word">'
+         '{v}</td></tr>').format(w=label_width, f=FONT, m=MUTED, l=esc(label), i=INK, v=value)
+        for label, value in pairs if value not in (None, ""))
+    return rows and '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">{}</table>'.format(rows)
+
+
 def mono(text):
     return '<span style="font-family:{};font-size:12px">{}</span>'.format(MONO, esc(text))
 
@@ -3658,16 +3697,21 @@ def panel(body):
             .format(SOFT, LINE, body))
 
 
+# user, 2026-12-10: the banner's cross and "Error alert" are red in the blue palette too. They are written as marks and
+# filled in after blue_palette has recoloured everything else.
+BANNER_REDS = (("__BANNER_CROSS__", "#DC2626"), ("__BANNER_LABEL__", "#DC2626"))
+
+
 def error_banner(ctx):
     """A red strip at the very top of the email: a cross in a red circle and "Error alert", so it reads as an error before
-    anything else is read. Switched by error_banner."""
+    anything else is read. Switched by error_banner. In the blue palette only the cross and "Error alert" stay red."""
     return ('<tr><td style="padding:0"><table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" '
             'bgcolor="#FEF2F2" style="background:#FEF2F2;border-bottom:1px solid #FECACA"><tr>'
             '<td class="px hv-banner" bgcolor="#FEF2F2" style="padding:11px 32px;background:#FEF2F2">'
-            '<span style="display:inline-block;width:22px;height:22px;border-radius:11px;background:#DC2626;color:#FFFFFF;'
+            '<span style="display:inline-block;width:22px;height:22px;border-radius:11px;background:__BANNER_CROSS__;color:#FFFFFF;'
             'font:800 13px/22px {f};text-align:center;vertical-align:middle">&#10005;</span>'
             '<span style="display:inline-block;vertical-align:middle;margin-left:10px;font:800 13px/1.3 {f};letter-spacing:.12em;'
-            'text-transform:uppercase;color:#991B1B">Error alert</span>'
+            'text-transform:uppercase;color:__BANNER_LABEL__">Error alert</span>'
             '<span class="hide-sm" style="display:inline-block;vertical-align:middle;margin-left:10px;font:500 13px/1.3 {f};'
             'color:#991B1B">A recipe run failed and needs attention</span>'
             '</td></tr></table></td></tr>').format(f=FONT)
@@ -4462,8 +4506,9 @@ def sec_details(ctx):
 
     master, handle = ctx.master, ctx.job_handle
     ids = [("Recipe", id_link(ctx.recipe_id, ctx.recipe_url) if ctx.recipe_id else "")]
-    if ctx.developer:
-        ids.append(("Developer", link(ctx.developer["name"] or ctx.developer["email"], "mailto:" + ctx.developer["email"])))
+    for label, person in (("Owner", ctx.developer), ("Last updated by", ctx.last_updater)):
+        if person:
+            ids.append((label, link(person["name"] or person["email"], "mailto:" + person["email"])))
     if master and handle and master != handle:
         ids.append(("Child job", id_link(handle, ctx.job_url or job_page(ctx, master, handle))))
         ids.append(("Parent job", id_link(master, job_page(ctx, master))))
@@ -4508,6 +4553,8 @@ def sec_details(ctx):
         handling.append(("Error file", link("View error file", ctx.error_file_url)))
     handling.append(("Reference", muted(mono("#" + ctx.signature + " · " + ctx.category))))
 
+    if ctx.cfg["details_layout"] == "compact":
+        return compact_details(ctx, failure, ids, systems, handling)
     left, right, rows_left, rows_right = [], [], 0, 0      # each block goes to the shorter column
     for title, pairs in (("Failure", failure), ("Workato", ids), ("Systems", systems), ("Handling", handling)):
         pairs = [(label, html) for label, html in pairs if html not in (None, "")]
@@ -4529,6 +4576,46 @@ def sec_details(ctx):
         return ""
     return section(heading(ctx, "details") + panel(
         '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0"><tr>{}</tr></table>'.format(cells)))
+
+
+def compact_details(ctx, failure, ids, systems, handling):
+    """user, 2026-12-10: the technical details were too big. No group headings: the failure on the left, the recipe and its
+    people on the right, long texts across the full width underneath. details_layout = columns keeps the old blocks."""
+    def kept(title, pairs):
+        if "details." + title.lower() in ctx.hide_subs:
+            return []
+        return [(label, html) for label, html in pairs if html not in (None, "")]
+    failure, ids, systems, handling = (kept(t, p) for t, p in (("Failure", failure), ("Workato", ids),
+                                                              ("Systems", systems), ("Handling", handling)))
+    facts, notes = dict(failure), dict(handling)
+    retries = facts.pop("Retries", "")
+    if retries and facts.get("Error time"):
+        facts["Error time"] += " · {} {}".format(retries, "retry" if retries == "1" else "retries")
+    elif retries:
+        facts["Retries"] = retries
+    if notes.get("Logged as") and notes.get("Reference"):
+        notes["Logged as"] += "&nbsp; " + notes.pop("Reference")
+    full = ("Retry", "Auto-retry", "File name", "Error file")        # long values get the whole width
+    left = list(facts.items()) + [(label, html) for label, html in notes.items() if label not in full]
+    right = sorted(ids, key=lambda pair: pair[0] in ("Owner", "Last updated by"))      # recipe and job, then people
+    wide = systems + [(label, html) for label, html in notes.items() if label in full]
+
+    cells = ""
+    if left:
+        cells += '<td class="stack dcol" width="{}" valign="top" style="padding:0 12px 0 0">{}</td>'.format(
+            "56%" if right else "100%", tight_rows(left, 92))
+    if right:
+        cells += '<td class="stack dcol" width="{}" valign="top" style="padding:0">{}</td>'.format(
+            "44%" if left else "100%", tight_rows(right, 98))
+    body = ""
+    if cells:
+        body += '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0"><tr>{}</tr></table>'.format(cells)
+    body += tight_rows(wide, 92)
+    if not body:
+        return ""
+    return section(heading(ctx, "details") + (
+        '<div class="hv-card" style="background:{};border:1px solid {};border-radius:10px;padding:8px 12px">{}</div>'
+    ).format(SOFT, LINE, body))
 
 
 def sec_actions(ctx):
@@ -4642,6 +4729,8 @@ def render_new(ctx, max_rows):
              ribbon=ribbon, body=body, foot=footer(ctx))
     if cfg["palette"] == "blue":
         html = blue_palette(html)
+    for mark, colour in BANNER_REDS:
+        html = html.replace(mark, colour)
     return html, rendered
 
 
@@ -5219,9 +5308,9 @@ def calm_details(ctx, ev):
         pairs.append(("Recipe version", esc(" · ".join(x for x in (
             "v{}".format(recipe["version"]) if recipe["version"] else "",
             "changed " + rel_age(recipe["updated_at"], ctx.now) if recipe["updated_at"] else "") if x))))
-    if ctx.developer:
-        pairs.append(("Recipe author", c_link(ctx.developer["name"] or ctx.developer["email"],
-                                              "mailto:" + ctx.developer["email"])))
+    for label, person in (("Recipe owner", ctx.developer), ("Last updated by", ctx.last_updater)):
+        if person:
+            pairs.append((label, c_link(person["name"] or person["email"], "mailto:" + person["email"])))
     if ctx.file_name:
         pairs.append(("File", c_mono(ctx.file_name)))
     extra = [c_link(text_of(b["label"]), b["url"]) for b in (ctx.extra.get("buttons") or [])
@@ -6947,6 +7036,8 @@ def fill_outputs(result, ctx):
         result["recipe_running"] = "yes" if ctx.recipe_info["running"] else "no"
     if ctx.developer:
         result["developer_name"], result["developer_email"] = ctx.developer["name"], ctx.developer["email"]
+    if ctx.last_updater:
+        result["last_updater_name"], result["last_updater_email"] = ctx.last_updater["name"], ctx.last_updater["email"]
     if ctx.jobs_info:
         result["recent_jobs_checked"] = len(ctx.jobs_info["jobs"])
         result["recent_jobs_failed"] = ctx.jobs_info["fail"]
@@ -7036,6 +7127,7 @@ def alert_facts(ctx):
         if ctx.error_file_expires_in else "",
         "logged_status": ctx.table_row.get("status", "") if ctx.table_row else "",
         "developer": (ctx.developer["name"] or ctx.developer["email"]) if ctx.developer else "",
+        "last_updater": (ctx.last_updater["name"] or ctx.last_updater["email"]) if ctx.last_updater else "",
         "reprocess_via_slack": bool(cfg["reprocess_via_slack"]),       # false: error_slack leaves the Reprocess button out
         "notify_via": cfg["notify_via"],                                 # email: error_slack posts nothing; slack: no email (html blank)
     }

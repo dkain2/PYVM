@@ -145,6 +145,14 @@
   },
   {
     "control_type": "text",
+    "label": "Show last updater",
+    "name": "show_last_updater",
+    "type": "string",
+    "optional": true,
+    "hint": "yes (default) or no: also name who last updated the recipe (the newest version by the owner email domain), when that is not the owner"
+  },
+  {
+    "control_type": "text",
     "label": "Owner lookups",
     "name": "owner_calls",
     "type": "string",

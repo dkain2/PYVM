@@ -201,6 +201,7 @@ SETTINGS = (
     ("declutter_max_calls", "int", 120, 0, 1000),
     ("declutter_owner", "bool", True),
     ("owner_email_domain", "str", "coursera.org"),
+    ("show_last_updater", "bool", True),
     ("declutter_owner_calls", "int", 150, 0, 1000),
     ("error_samples", "int", 5, 0, 15),
     ("title", "str", "Workato Task & Recipes Insights"),
@@ -321,6 +322,8 @@ INPUT_HELP = {
                                            "same rule as the error alerts. Blank when no such version is found"),
     "owner_email_domain": ("Owner email domain", "The email domain an owner must have. Default coursera.org. none = "
                                                  "anyone: the author of version 1"),
+    "show_last_updater": ("Show last updater", "yes (default) or no: also name who last updated the recipe (the newest "
+                          "version by the owner email domain), when that is not the owner"),
     "declutter_owner_calls": ("Declutter owner lookups", "Most API calls spent finding owners (usually one a recipe). "
                                                         "Default 150. Over it, the rest are left blank"),
     "include_connections": ("Connections", "yes (default) or no"),
@@ -1741,6 +1744,39 @@ def find_owner(ctx, api, rec, budget, start=1):
     return None, newest                      # none of them: look again only when the recipe gets new versions
 
 
+UPDATER_MAX_VERSIONS = 10      # how far back from the current version the last updater is looked for
+
+
+def other_updater(ctx, api, rec, owner_email, budget):
+    """user, 2026-12-10: who last updated the recipe, when that is someone other than the owner, else "". Counted down
+    from the current version to the newest one written by an owner_email_domain address; the current version's author
+    comes free with the recipe. No owner = nobody from the domain ever saved it, so nothing is looked up."""
+    owner_email = text_of(owner_email).strip().lower()
+    if not (ctx.cfg["show_last_updater"] and owner_email):
+        return ""
+    domain = owner_domain(ctx)
+    newest = to_int(rec.get("version"), 1) or 1
+    for version_no in range(newest, max(newest - UPDATER_MAX_VERSIONS, 0), -1):
+        name, email = rec.get("author"), rec.get("author_email")
+        if version_no != newest or not email:
+            with ctx.lock:
+                if budget["left"] <= 0:
+                    return ""
+                budget["left"] -= 1
+            body, err, status = api.get("/recipes/{}".format(rec["id"]),
+                                        {"exclude_code": "yes", "version_no": version_no})
+            if status == 404:            # a gap in the version history
+                continue
+            if err or not isinstance(body, dict):
+                return ""
+            body = body["result"] if isinstance(body.get("result"), dict) else body
+            name, email = body.get("version_author_name"), body.get("version_author_email")
+        email = text_of(email).strip().lower()
+        if email and (not domain or email.endswith("@" + domain)):
+            return "" if email == owner_email else text_of(name).strip() or email
+    return ""
+
+
 def declutter_owners(ctx, dev, rows, limit, store=None):
     """Fills owner / owner_email on the declutter rows. Owners are remembered in the records table (record_type
     recipe_owner, one row per env, {recipe id: [name, email, version checked]}): a known owner costs nothing, a recipe
@@ -1788,6 +1824,9 @@ def declutter_owners(ctx, dev, rows, limit, store=None):
         if checked is not None:
             cache[str(row["id"])] = [row["owner"], row["owner_email"], checked]
             changed = True
+    for row in rows[:limit]:                      # only the listed ones; shares the owner call limit
+        if by_id.get(row["id"]):
+            row["updater"] = other_updater(ctx, dev.api, by_id[row["id"]], row["owner_email"], budget)
     alive = {str(r["id"]) for r in dev.recipes}
     gone = [k for k in cache if k not in alive]          # deleted recipes leave the cache
     for k in gone:
@@ -2951,7 +2990,10 @@ def sec_declutter(ctx, m, lim, env=None):
                td(link(clip(x["name"], 100), x["url"]))]
         if owners:
             who = x.get("owner") or x.get("owner_email") or ""
-            row.append(td(esc(who) if who else '<span class="mut">unknown</span>'))
+            cell = esc(who) if who else '<span class="mut">unknown</span>'
+            if x.get("updater"):
+                cell += '<br><span class="mut">updated by {}</span>'.format(esc(x["updater"]))
+            row.append(td(cell))
         row.append(td("never ran" if x["last_run"] is None else x["last_run"].astimezone(ctx.tz).strftime("%Y-%m-%d"),
                       "mut", "white-space:nowrap;text-align:right"))
         rows.append(row)

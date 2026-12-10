@@ -18,7 +18,8 @@ THE GROUPS
     TestTechnicalDetails  grouped blocks, the id links (recipe, child job, parent job)
     TestHover          hover effects on every section; hover_effects switches them
     TestErrorBanner    the red 'Error alert' strip on top, error_banner switches it
-    TestDeveloper      show_developer: the first company author of the recipe, found through its versions
+    TestDeveloper      show_developer: owner (first company author) and last updater (newest), found through the versions
+    TestCompactDetails the short technical details box (details_layout = compact, the default)
     TestSectionNames   hiding sub-sections, unknown names, every name in the hints
     TestDeferred       frequency / error_limit: logged, never emailed, and nothing done that only an email needs
     TestTableReading   which column of a failed-records table is the error text, which hold ids
@@ -68,7 +69,7 @@ JOB = "j-TestJob1-abcdef-CD"
 
 # The defaults before 2026-12-07 (AI write-up on, every section, recipe line under the error card). The fixtures pin them,
 # as they pin the 2.0 look; TestAiAndSectionDefaults covers today's defaults.
-OLD_DEFAULTS = {"ai": "on", "show_sections": "all", "recipe_line": "top"}
+OLD_DEFAULTS = {"ai": "on", "show_sections": "all", "recipe_line": "top", "details_layout": "columns"}
 
 
 def sample(**extra):
@@ -1104,17 +1105,48 @@ class TestDeveloper(Patched):
     def test_off_by_default_and_no_calls(self):
         out, fake, det = self.details()
         self.assertEqual(fake.urls("exclude_code"), [])
-        self.assertNotIn(">Developer</td>", det)
-        self.assertEqual(out["developer_name"], "")
+        self.assertNotIn(">Owner</td>", det)
+        self.assertNotIn(">Last updated by</td>", det)
+        self.assertEqual((out["developer_name"], out["last_updater_name"]), ("", ""))
 
-    def test_the_first_company_author_is_the_developer(self):
+    def test_the_owner_is_the_first_company_author_and_the_updater_the_newest(self):
         out, fake, det = self.details(show_developer="yes")
         self.assertEqual(len(fake.urls("exclude_code")), 3)                # latest, version 1 (contractor), version 2
-        self.assertIn(">Developer</td>", det)
-        self.assertIn("Dev One", det)
+        self.assertLess(det.index(">Owner</td>"), det.index("Dev One"))
+        self.assertLess(det.index(">Last updated by</td>"), det.index("Later Editor"))
         self.assertIn('href="mailto:dev.one@coursera.org"', det)
+        self.assertIn('href="mailto:ed@coursera.org"', det)
         self.assertNotIn("Contractor", det)
         self.assertEqual((out["developer_name"], out["developer_email"]), ("Dev One", "dev.one@coursera.org"))
+        self.assertEqual((out["last_updater_name"], out["last_updater_email"]), ("Later Editor", "ed@coursera.org"))
+        self.assertEqual(json.loads(out["alert_json"])["last_updater"], "Later Editor")
+
+    def test_the_updater_is_found_counting_down_from_the_current_version(self):
+        class Contractors(DevFake):
+            AUTHORS = {1: ("Dev One", "dev.one@coursera.org"), 2: ("Mid", "mid@coursera.org"), 3: ("C", "c@agency.com")}
+        out, fake, det = self.details(Contractors(), show_developer="yes")
+        self.assertEqual((out["developer_name"], out["last_updater_name"]), ("Dev One", "Mid"))
+        self.assertEqual(len(fake.urls("exclude_code")), 3)                # latest, version 1, version 2
+
+    def test_one_person_is_both(self):
+        class Alone(DevFake):
+            AUTHORS = {v: ("Dev One", "dev.one@coursera.org") for v in (1, 2, 3)}
+        out, _, det = self.details(Alone(), show_developer="yes")
+        self.assertEqual((out["developer_name"], out["last_updater_name"]), ("Dev One", "Dev One"))
+        self.assertIn(">Last updated by</td>", det)
+
+    def test_the_updater_can_be_switched_off(self):
+        out, fake, det = self.details(show_developer="yes", config_json=json.dumps({"show_last_updater": "no"}))
+        self.assertIn(">Owner</td>", det)
+        self.assertNotIn(">Last updated by</td>", det)
+        self.assertEqual(out["last_updater_name"], "")
+
+    def test_the_calm_look_names_both(self):
+        data = simple(workato_api_token="t", ai="no", ai_reprocess="no", history="no", show_developer="yes", look="calm")
+        out, _ = self.run_main(data, DevFake())
+        self.assertIn("Recipe owner", out["html"])
+        self.assertIn("Last updated by", out["html"])
+        self.assertIn("Later Editor", out["html"])
 
     def test_no_token_or_no_company_author_is_only_a_warning(self):
         out = en.main(simple(ai="no", ai_reprocess="no", history="no", sections="details", show_developer="yes"))
@@ -1124,13 +1156,48 @@ class TestDeveloper(Patched):
         class Nobody(DevFake):
             AUTHORS = {1: ("A", "a@agency.com"), 2: ("B", "b@agency.com"), 3: ("C", "c@agency.com")}
         out, _, det = self.details(Nobody(), show_developer="yes")
-        self.assertNotIn(">Developer</td>", det)
+        self.assertNotIn(">Owner</td>", det)
+        self.assertNotIn(">Last updated by</td>", det)
         self.assertTrue(any("no version of the recipe" in w for w in out["warnings"]))
 
     def test_not_looked_up_when_technical_details_are_not_in_the_email(self):
         data = simple(workato_api_token="t", ai="no", ai_reprocess="no", history="no", show_developer="yes", detail="brief")
         _, fake = self.run_main(data, DevFake())
         self.assertEqual(fake.urls("exclude_code"), [])
+
+
+class TestCompactDetails(Patched):
+    def details(self, **extra):
+        data = simple(**dict({"workato_api_token": "t", "ai": "no", "ai_reprocess": "no", "history": "no",
+                              "show_developer": "yes", "details_layout": "", "retry_count": "3", "sections": "details"}, **extra))
+        out, _ = self.run_main(data, DevFake())
+        html = out["html"]
+        return out, html[html.index("Technical details"):html.index("Automated alert")]
+
+    def test_no_group_headings_and_the_retries_sit_with_the_time(self):
+        _, det = self.details()
+        for heading in (">Failure<", ">Workato<", ">Handling<", ">Systems<", ">Retries</td>"):
+            self.assertNotIn(heading, det)
+        self.assertIn("3 retries", det)
+        for label in ("Failed at", "Recipe", "Job", "Owner", "Last updated by", "Retry"):
+            self.assertIn(">{}</td>".format(label), det)
+        self.assertLess(det.index(">Job</td>"), det.index(">Owner</td>"))
+
+    def test_the_retry_reason_has_the_whole_width(self):
+        _, det = self.details()
+        self.assertGreater(det.index(">Retry</td>"), det.index(">Last updated by</td>"))    # after both columns
+
+    def test_columns_is_the_old_box_and_hidden_groups_stay_hidden(self):
+        _, det = self.details(details_layout="old")
+        self.assertIn(">Retries</td>", det)
+        _, det = self.details(hide_sections="details.workato")
+        self.assertNotIn(">Recipe</td>", det)
+        self.assertIn(">Failed at</td>", det)
+
+    def test_a_bad_value_falls_back_with_a_warning(self):
+        out, det = self.details(details_layout="tiny")
+        self.assertTrue(any("not compact or columns" in w for w in out["warnings"]))
+        self.assertIn("3 retries", det)
 
 
 class TestSectionNames(Patched):
@@ -1203,6 +1270,14 @@ class TestErrorBanner(Patched):
             self.assertIn("&#10005;", html, layout)                           # the cross
             self.assertLess(html.index("Error alert"), html.index("coursera"), layout)       # above the logos
             self.assertLess(html.index("Error alert"), html.index("Error message"), layout)
+
+    def test_the_cross_and_error_alert_stay_red_in_the_blue_palette(self):
+        for extra in ({"hero_layout": "error"}, {"hero_layout": "error", "hide_sections": "hero"}):
+            html = self.body(palette="blue", **extra)
+            self.assertIn("border-radius:11px;background:#DC2626", html, extra)
+            self.assertIn('color:#DC2626">Error alert</span>', html, extra)
+            self.assertEqual(html.count("#DC2626"), 2, extra)                  # nothing else turns red
+            self.assertNotIn("__BANNER", html, extra)
 
     def test_it_can_be_switched_off(self):
         for layout in ("new", "classic"):
@@ -2261,7 +2336,8 @@ class TestErrorFirst(Patched):
         for data in (self.data(), self.data(priority="Critical", env="dev"), simple(look="", hero_layout="", palette="", ai="no", ai_reprocess="no"),
                      self.data(is_Repeated=True, priority="Low")):
             html = en.main(data)["html"]
-            for colour in set(re.findall(r"#[0-9A-Fa-f]{6}(?![0-9A-Fa-f])", html)):
+            self.assertEqual(html.count("#DC2626"), 2)             # the banner's cross and "Error alert" stay red
+            for colour in set(re.findall(r"#[0-9A-Fa-f]{6}(?![0-9A-Fa-f])", html.replace("#DC2626", ""))):
                 r, g, b = (int(colour[i:i + 2], 16) / 255.0 for i in (1, 3, 5))
                 hue, _, sat = en.colorsys.rgb_to_hls(r, g, b)
                 self.assertTrue(sat < 0.12 or 190 <= hue * 360 <= 250, (colour, data.get("priority")))

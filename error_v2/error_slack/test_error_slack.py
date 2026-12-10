@@ -3946,8 +3946,41 @@ class EditorWorld(World):
     def __call__(self, method, url, headers, payload=None, timeout=12):
         if "/recipes/" in url and "exclude_code" in url:
             self.calls.append((method, url, payload))
-            return {"version_author_name": "Grace Hopper", "version_author_email": "grace@example.com"}, None
+            return {"version_author_name": "Grace Hopper", "version_author_email": "grace@coursera.org"}, None
         return World.__call__(self, method, url, headers, payload, timeout)
+
+
+class TestLastUpdater(unittest.TestCase):
+    """user, 2026-12-10: the Jira assignee is the newest @coursera.org author, counting down from the current version."""
+    CFG = {"workato_api_token": "t", "workato_api_base": "https://app.workato.com/api"}
+
+    def editor(self, authors, gone=()):
+        calls = []
+
+        def get(cfg, path, deadline):
+            calls.append(path)
+            version = int(path.split("version_no=")[1]) if "version_no=" in path else max(authors)
+            if version in gone:
+                raise ec.FetchError("GET 404: not found")
+            return {"version_no": max(authors), "version_author_name": "n%d" % version, "version_author_email": authors[version]}
+
+        real, ec.workato_get = ec.workato_get, get
+        try:
+            return ec.recipe_editor(self.CFG, "123", 0), len(calls)
+        finally:
+            ec.workato_get = real
+
+    def test_the_current_author_costs_one_call(self):
+        self.assertEqual(self.editor({1: "a@coursera.org", 2: "b@coursera.org"}), (("n2", "b@coursera.org", ""), 1))
+
+    def test_others_and_gaps_are_skipped(self):
+        found, calls = self.editor({1: "a@coursera.org", 2: "b@coursera.org", 3: "x@agency.com", 4: "bot@other.io"}, gone=(3,))
+        self.assertEqual((found, calls), (("n2", "b@coursera.org", ""), 3))
+
+    def test_nobody_from_the_company(self):
+        (name, email, why), _ = self.editor({1: "a@agency.com"})
+        self.assertEqual((name, email), ("", ""))
+        self.assertIn("@coursera.org", why)
 
 
 class TestSummaryMessage(PostCase):
@@ -4020,7 +4053,7 @@ class TestSummaryMessage(PostCase):
         blocks = self.sent(world)
         clicked, world = self.click_jira(blocks, world=EditorWorld())
         self.assertTrue(clicked["jira_requested"], clicked["error"])
-        self.assertEqual((clicked["jira_reporter_email"], clicked["jira_assignee_email"]), ("ada@example.com", "grace@example.com"))
+        self.assertEqual((clicked["jira_reporter_email"], clicked["jira_assignee_email"]), ("ada@example.com", "grace@coursera.org"))
         self.assertEqual((clicked["jira_attachment_path"], clicked["jira_attachment_name"]), (CSV_PATH, CSV_PATH.rsplit("/", 1)[1]))
         self.assertTrue(clicked["jira_description"].endswith(CSV_URL))
         self.assertIn("3 errors", clicked["jira_summary"])
@@ -4043,7 +4076,7 @@ class TestSummaryMessage(PostCase):
     def test_an_ordinary_alert_ticket_also_names_the_two_people(self):
         blocks, _ = self.alert()
         clicked, _ = self.click_jira(blocks, world=EditorWorld(stored=stored_row()))
-        self.assertEqual((clicked["jira_reporter_email"], clicked["jira_assignee_email"]), ("ada@example.com", "grace@example.com"))
+        self.assertEqual((clicked["jira_reporter_email"], clicked["jira_assignee_email"]), ("ada@example.com", "grace@coursera.org"))
         self.assertEqual(clicked["jira_attachment_path"], "")
 
 

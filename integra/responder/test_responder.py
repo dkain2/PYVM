@@ -2579,6 +2579,174 @@ class JobsInTheThread(unittest.TestCase):
         self.assertEqual((told, said, result.get("asker_is_owner")), (False, [], True))
 
 
+class LookUpwardAndLoop(unittest.TestCase):
+    """2026-12-10 live: asked how many objects a sync carries, the genie asked which recipe. The schedulers that loop
+    over the object list are read, and a question that can be read for is not posted."""
+
+    ASK = "how many sfdc objects are we syncing from salesforce enterprsie to s3"
+    RECIPES = [{"id": 7300001, "name": "Enterprise - SCH hourly", "project_id": 9, "running": True, "trigger_application": "clock"},
+               {"id": 7300002, "name": "Enterprise - SCH daily", "project_id": 9, "running": True, "trigger_application": "clock"},
+               {"id": 7300003, "name": "Enterprise - Function", "project_id": 9, "running": True,
+                "trigger_application": "workato_recipe_function"}]
+    COLUMNS = json.dumps([{"name": "col1", "label": "Object name"}, {"name": "col6", "label": "Frequency"}])
+    ROWS = [{"data": {"col1": n, "col6": f}} for n, f in (("Account", "hour"), ("Contact", "day"), ("Lead", "day"))]
+
+    def code(self, frequency):
+        return {"provider": "clock", "input": {"time_unit": "hours" if frequency == "hour" else "days"}, "block": [
+            {"provider": "lookup_table", "name": "search_entries", "as": "abc", "input": {
+                "lookup_table_id": "55", "parameters": {"col6": frequency}}},
+            {"keyword": "foreach", "source": "#{_dp('{\"line\":\"abc\"}')}", "block": [
+                {"provider": "workato_recipe_function", "name": "call_recipe", "input": {"flow_id": "7300003"}}]}]}
+
+    def api(self, url, headers, payload=None, method="GET", timeout=None):
+        if "/lookup_tables?" in url:
+            return [{"id": 55, "name": "Sync Objects", "schema": self.COLUMNS}], None
+        if "/lookup_tables/55/rows" in url:
+            return self.ROWS, None
+        for number, frequency in ((7300001, "hour"), (7300002, "day")):
+            if url.endswith("/recipes/{}".format(number)):
+                return {"code": json.dumps(self.code(frequency)), "name": str(number)}, None
+        if url.endswith("/recipes/7300003"):
+            return {"code": json.dumps({"provider": "workato_recipe_function"})}, None
+        return {}, None
+
+    def read(self):
+        found = r.new_dig()
+        with patch.object(r, "_request", self.api), patch.object(r, "workspace_recipes", lambda t: (self.RECIPES, None)):
+            self.assertTrue(r.read_flows("t", [7300003], found, []))
+        return found
+
+    def test_only_a_looped_table_is_a_list(self):
+        code = {"block": [{"provider": "lookup_table", "name": "search_entries", "as": "x", "input": {"lookup_table_id": "5"}}]}
+        self.assertEqual(r.list_reads(code), [])
+        self.assertEqual(r.list_reads(self.code("day")), [(55, {"col6": "day"})])
+
+    def test_the_schedulers_and_what_is_in_their_list(self):
+        flows = self.read()["flows"]
+        self.assertEqual([f["recipe"] for f in flows], ["Enterprise - SCH daily", "Enterprise - SCH hourly"])
+        self.assertEqual(flows[0]["loops_over"][0]["names"], ["Contact", "Lead"])
+        self.assertEqual(flows[0]["calls"], ["Enterprise - Function"])
+        self.assertEqual(flows[0]["loops_over"][0]["filter"], {"Frequency": "day"})
+
+    def test_the_app_counts(self):
+        answer = r.inventory_answer(self.read())
+        self.assertIn("**3 objects** are synced, from the lookup table *Sync Objects*", answer)
+        self.assertLess(answer.index("**2**"), answer.index("**1**"))
+        self.assertEqual(r.inventory_answer(r.new_dig()), "")
+
+    def test_stopped_schedulers_are_read_when_nothing_running_starts_it(self):
+        self.RECIPES = [dict(x, running=x["trigger_application"] != "clock") for x in LookUpwardAndLoop.RECIPES]
+        answer = r.inventory_answer(self.read())
+        self.assertIn("**3 objects** are listed to sync (the schedulers are **stopped** right now)", answer)
+
+    def test_a_question_back_is_looked_into_and_looped(self):
+        task = r.task_instructions({}, self.ASK, direct={"asked_in": "direct message", "search": {}})
+        genie = ("I can't tell which one defines the objects. Which one should I use: 1. "
+                 "[Enterprise - Function](https://app.workato.com/recipes/7300003)?")
+        given = {"action": "review_prepare", "genie_response": genie, "question": self.ASK, "task_instructions": task,
+                 "workato_api_token": "t"}
+        with patch.object(r, "_request", self.api), patch.object(r, "workspace_recipes", lambda t: (self.RECIPES, None)):
+            first = r._prepare_genie_review(given)
+            self.assertTrue(first["continue_review"])
+            self.assertIn("do not ask the person which recipe", first["review_prompt"])
+            self.assertIn("Sync Objects", first["review_prompt"])
+            self.assertNotIn("clarify_note", first["review_prompt"])
+            again = dict(given, review_state_json=first["review_state_json"],
+                         genie_response=json.dumps({"answer": "Which recipe do you mean?", "score": 10, "need": []}))
+            last = r._advance_genie_review(again)
+        self.assertFalse(last["continue_review"])
+        self.assertIn("**3 objects**", last["review_answer"])
+
+    def test_the_genie_s_own_answer_is_kept(self):
+        state = {"answer": "3 objects are synced.", "dig": self.read()}
+        out = r._dig_result({"question": self.ASK}, dict(state, attempt=1, score=95, stage="dig"), False)
+        self.assertEqual(out["review_answer"], "3 objects are synced.")
+
+    def test_a_typo_still_finds_the_project(self):
+        self.assertEqual(r.spelled("enterprsie", {"enterprise", "services"}), "enterprise")
+        self.assertEqual(r.spelled("invoice", {"enterprise"}), "invoice")
+
+    def test_a_backup_copy_is_not_the_project(self):
+        search = {"workspace_search": {"words": ["enterprise"], "systems": ["salesforce"]},
+                  "candidate_projects": [{"name": "Salesforce Backup Project"}, {"name": "Salesforce - Enterprise to EDS"}],
+                  "candidate_recipes": [{"id": 1, "project": "Salesforce Backup Project"},
+                                        {"id": 2, "project": "Salesforce - Enterprise to EDS"}]}
+        self.assertEqual(r.flow_seeds(search), [2])
+
+
+class ObjectNamesAreNotSecrets(unittest.TestCase):
+    """2026-12-10 live: an object called Account_Key_Fields_Change__c got "oneHour" wiped from every row."""
+
+    TABLE = ("| Object name | Frequency | Date column name |\n|---|---|---|\n| Contact | `oneHour` | `SystemModstamp` |\n"
+             "| Account_Key_Fields_Change__c | `oneHour` | `SystemModstamp` |\n| OauthToken | `Daily` | `CreatedDate` |")
+
+    def test_the_list_comes_through_whole(self):
+        self.assertEqual(r.redact_text(self.TABLE), (self.TABLE, 0))
+
+    def test_the_same_name_in_a_short_table_or_a_list(self):
+        for text in ("| Object | Frequency |\n|---|---|\n| Account_Key_Fields_Change__c | oneHour |",
+                     "- Account_Key_Fields_Change__c: `oneHour`\n- Contact: `oneHour`"):
+            self.assertEqual(r.redact_text(text)[0], text)
+
+    def test_real_secrets_are_still_wiped(self):
+        for text, secret in (("| password | hunter2 |", "hunter2"),
+                             ("| API_Key__c | abcDEF |", "abcDEF"),
+                             ("| account_key | Zk9q8w7e6r |", "Zk9q8w7e6r"),
+                             ("Account_Key_Backup__c: Zk9q8w7e6r", "Zk9q8w7e6r"),
+                             ("Password_Reset_Token__c: sunshine", "sunshine"),
+                             ("| Setting | Prod | Dev |\n|---|---|---|\n| password | hunter2 | x |", "hunter2"),
+                             ("| Object name | Value | Note |\n|---|---|---|\n| client_secret | hunter2 | x |", "hunter2"),
+                             ("| Field | Prod | Dev |\n|---|---|---|\n| api_key | hunter2 | x |", "hunter2")):
+            self.assertNotIn(secret, r.redact_text(text)[0], text)
+
+
+class GroupedNames(unittest.TestCase):
+    """2026-12-10 live: "frequency wise" became one table of the first group and two walls of names."""
+
+    HOURLY = ["Contact", "Lead", "Opportunity", "Task", "CampaignMember", "OpportunitySplit", "Account_Key__c"]
+    FOUR = ["Campaign", "Account", "Contract"]
+    DAILY = ["Note", "User", "Event", "Product2", "Pricebook2", "EmailMessage", "UserLogin", "Dashboard"]
+
+    def sentence(self):
+        names = lambda group: ", ".join("`%s`" % n for n in group)
+        link = lambda name, n: "**[%s](https://app.workato.com/recipes/700000%d)**" % (name, n)
+        return ("In %s, the sync runs **every hour** in %s for %s; **every 4 hours** in %s for %s; and **once a day at "
+                "08:00 UTC** in %s for %s." % (link("Enterprise Sync", 1), link("SCH | 1 Hour", 1), names(self.HOURLY),
+                                                link("SCH | 4 Hour", 2), names(self.FOUR), link("SCH | Daily", 3),
+                                                names(self.DAILY)))
+
+    def test_one_table_with_a_row_for_each_group(self):
+        lines = r.names_to_tables(self.sentence()).split("\n")
+        self.assertTrue(lines[0].endswith("the sync runs:"), lines[0])
+        rows = [line for line in lines if line.startswith("|")]
+        self.assertEqual(rows[0], "| Frequency | Count | Objects |")
+        for row, (label, group) in zip(rows[2:], (("every hour", self.HOURLY), ("every 4 hours", self.FOUR),
+                                                  ("once a day at 08:00 UTC", self.DAILY))):
+            self.assertTrue(row.startswith("| %s \u00b7 [SCH" % label), row)
+            self.assertIn("| %d |" % len(group), row)
+            for name in group:
+                self.assertIn("`%s`" % name, row)
+        self.assertEqual(len(rows), 5)
+        blocks = r.styled_blocks(r.names_to_tables(self.sentence()))
+        self.assertEqual(len([b for b in blocks if b["type"] == "table"][0]["rows"]), 4)
+
+    def test_a_group_per_line_is_one_table_too(self):
+        text = ("It runs in groups.\n\n- **Every hour:** %s\n- **Daily:** %s" %
+                (", ".join("`%s`" % n for n in self.HOURLY), ", ".join("`%s`" % n for n in self.DAILY)))
+        out = r.names_to_tables(text)
+        self.assertEqual(out.count("|---|---|---|"), 1)
+        self.assertIn("| Every hour | 7 |", out)
+        self.assertIn("| Daily | 8 |", out)
+
+    def test_two_lists_with_no_names_for_them_are_left_whole(self):
+        line = "Keys %s come from %s." % (", ".join("`k%d`" % n for n in range(7)), ", ".join("`s%d`" % n for n in range(7)))
+        self.assertEqual(r.names_to_tables(line), line)
+
+    def test_one_list_of_objects_is_headed_object(self):
+        out = r.names_to_tables("It syncs %s." % ", ".join("`%s`" % n for n in self.HOURLY))
+        self.assertIn("| # | Object |", out)
+
+
 class ProdColumns(unittest.TestCase):
     def test_person_columns_use_each_tables_own_ids(self):
         dev, prod = r.Table("t", table_id=r.DEV_TABLE_ID), r.Table("t", table_id=r.PROD_TABLE_ID)

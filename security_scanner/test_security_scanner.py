@@ -478,5 +478,42 @@ class Schemas(unittest.TestCase):
                                                               "--write-schemas")
 
 
+class TestLastUpdater(unittest.TestCase):
+    """user, 2026-12-10: the card also names the last updater (newest @coursera.org version) when it is not the owner."""
+
+    def ctx(self, versions, show=True):
+        calls = []
+
+        def get(ctx, method, path, query=None, *a, **k):
+            calls.append(query)
+            body = versions.get(query.get("version_no", max(versions)))
+            return (body, None, 200) if body else (None, "not found", 404)
+
+        ctx = type("C", (), {"cfg": {"show_last_updater": show, "owner_email_domain": "coursera.org"}})()
+        return ctx, get, calls
+
+    def who(self, authors, owner="a@coursera.org", show=True):
+        versions = {v: {"version_no": max(authors), "version_author_name": "n%d" % v, "version_author_email": e}
+                    for v, e in authors.items() if e}
+        ctx, get, calls = self.ctx(versions, show)
+        rec = dict(versions[max(versions)], id=1)
+        real, ss.workato = ss.workato, get
+        try:
+            return ss.other_updater(ctx, rec, owner), len(calls)
+        finally:
+            ss.workato = real
+
+    def test_the_current_author_is_free(self):
+        self.assertEqual(self.who({1: "a@coursera.org", 2: "b@coursera.org"}), ("n2", 0))
+
+    def test_others_are_skipped_counting_down(self):
+        self.assertEqual(self.who({1: "a@coursera.org", 2: "b@coursera.org", 3: "", 4: "x@vendor.com"}), ("n2", 2))
+
+    def test_nothing_when_it_is_the_owner_or_there_is_none_or_switched_off(self):
+        self.assertEqual(self.who({1: "a@coursera.org", 2: "a@coursera.org"}), ("", 0))
+        self.assertEqual(self.who({1: "x@vendor.com"}, owner=""), ("", 0))
+        self.assertEqual(self.who({1: "a@coursera.org", 2: "b@coursera.org"}, show=False), ("", 0))
+
+
 if __name__ == "__main__":
     unittest.main()

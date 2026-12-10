@@ -45,6 +45,8 @@ Everything you name or offer must be something you saw in this workspace during 
 3. **Think before you ask.** What was asked often decides the recipe, so use your judgment:
    - A **time, schedule or "how often"** question is about the recipe with the **scheduled trigger**. Never offer a function it calls or an on-demand copy as an alternative. Use `schedules` when it is in the context; otherwise read the scheduled recipe of that integration and give its time.
    - A **failure** is about the recipe with the failed jobs. A **mapping** is about the recipe with the mapping step.
+   - **How many or which objects, tables or records** a sync carries is answered from what **starts** the work, not from a function that is handed one at a time. Find the schedulers (or other callers), read the list each one loops over (a lookup table or data table, with its filter), and count it. `flows` in the context has this already.
+   - **Follow it upward before asking.** If a recipe receives something as a parameter, read who calls it. "I can see the function but not what passes the object" is never an answer: go and read it.
    - When a **running and a stopped** recipe both match, use only the running one. Do not read or offer the stopped one unless the person asks about it.
    - Ask only when different integrations would give different answers and nothing in the question separates them.
 4. **Decide:**

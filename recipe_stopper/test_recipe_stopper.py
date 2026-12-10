@@ -400,24 +400,24 @@ class TestOwnerWalk(unittest.TestCase):
 
     def test_walks_past_version_30_until_a_coursera_author(self):
         w = self.many_versions()
-        out = run(w, recipe_ids="1")
+        out = run(w, recipe_ids="1", show_last_updater="no")
         self.assertEqual(self.asked(w), list(range(1, 36)))                       # v1 .. v35, then stops
         self.assertEqual(out["stopped"][0]["owner_email"], "real@coursera.org")
         self.assertEqual(w.posts[0]["channel"], "U35")
 
     def test_a_short_call_limit_carries_on_next_run(self):
         w = self.many_versions()
-        run(w, recipe_ids="1", owner_calls="10", dry_run="no")
+        run(w, recipe_ids="1", owner_calls="10", dry_run="no", show_last_updater="no")
         self.assertEqual(self.asked(w), list(range(1, 11)))
         cache = json.loads(w.kind("recipe_owners")[0]["payload"])["o"]
         self.assertEqual(cache["1"], ["", "", 10])                                 # how far it got
         w.calls = []
         w.recipes[0]["running"] = True
-        run(w, now="2026-12-08T07:30:00+00:00", recipe_ids="1", owner_calls="10")
+        run(w, now="2026-12-08T07:30:00+00:00", recipe_ids="1", owner_calls="10", show_last_updater="no")
         self.assertEqual(self.asked(w), list(range(11, 21)))                      # carries on, not from v1
         w.calls = []
         w.recipes[0]["running"] = True
-        out = run(w, now="2026-12-09T07:30:00+00:00", recipe_ids="1", owner_calls="50")
+        out = run(w, now="2026-12-09T07:30:00+00:00", recipe_ids="1", owner_calls="50", show_last_updater="no")
         self.assertEqual(self.asked(w), list(range(21, 36)))
         self.assertEqual(out["stopped"][0]["owner_email"], "real@coursera.org")
 
@@ -656,6 +656,43 @@ class TestSchemas(unittest.TestCase):
         self.assertIn("workato_api_token", out["error"])
         out = rs.main(None)                                                  # never raises, whatever the day
         self.assertIn("ok", out)
+
+
+class TestLastUpdater(unittest.TestCase):
+    """user, 2026-12-10: the card also names the last updater (newest @coursera.org version) when it is not the owner."""
+
+    def ctx(self, versions, show=True):
+        calls = []
+
+        def get(ctx, method, path, query=None, *a, **k):
+            calls.append(query)
+            body = versions.get(query.get("version_no", max(versions)))
+            return (body, None, 200) if body else (None, "not found", 404)
+
+        ctx = type("C", (), {"cfg": {"show_last_updater": show, "owner_email_domain": "coursera.org"}})()
+        return ctx, get, calls
+
+    def who(self, authors, owner="a@coursera.org", show=True):
+        versions = {v: {"version_no": max(authors), "version_author_name": "n%d" % v, "version_author_email": e}
+                    for v, e in authors.items() if e}
+        ctx, get, calls = self.ctx(versions, show)
+        rec = dict(versions[max(versions)], id=1)
+        real, rs.workato = rs.workato, get
+        try:
+            return rs.other_updater(ctx, rec, owner), len(calls)
+        finally:
+            rs.workato = real
+
+    def test_the_current_author_is_free(self):
+        self.assertEqual(self.who({1: "a@coursera.org", 2: "b@coursera.org"}), ("n2", 0))
+
+    def test_others_are_skipped_counting_down(self):
+        self.assertEqual(self.who({1: "a@coursera.org", 2: "b@coursera.org", 3: "", 4: "x@vendor.com"}), ("n2", 2))
+
+    def test_nothing_when_it_is_the_owner_or_there_is_none_or_switched_off(self):
+        self.assertEqual(self.who({1: "a@coursera.org", 2: "a@coursera.org"}), ("", 0))
+        self.assertEqual(self.who({1: "x@vendor.com"}, owner=""), ("", 0))
+        self.assertEqual(self.who({1: "a@coursera.org", 2: "b@coursera.org"}, show=False), ("", 0))
 
 
 if __name__ == "__main__":

@@ -977,7 +977,8 @@ class TestDeclutter(Base):
         html = out["html_full"]
         for head in (">Project</th>", ">Folder</th>", ">Recipe</th>", ">Owner</th>", ">Last run</th>"):
             self.assertIn(head, html)
-        self.assertIn(">Asha Rao</td>", html)
+        self.assertIn('>Asha Rao<br><span class="mut">updated by Dev Person</span></td>', html)   # a later editor
+        self.assertIn(">Dev Person</td>", html)                                  # owner = updater: named once
         self.assertIn(">unknown</span>", html)
         self.assertEqual(html.count('href="https://app.workato.com/recipes?fid=90">P1</a>'), 1)   # once per project
         # owner_email_domain none = the author of version 1, whoever it is
@@ -1024,12 +1025,12 @@ class TestDeclutter(Base):
             4: {"version_author_name": "Cara", "version_author_email": "cara@coursera.org"}}}
         w.env_data["dev"]["recipes"] = [dict(r, version_author_email="x@vendor.com")
                                         if r["id"] == 105 else r for r in w.env_data["dev"]["recipes"]]
-        run(w, DAY2, declutter_on="daily")
+        run(w, DAY2, declutter_on="daily", show_last_updater="no")      # the owner walk alone
         for r in w.env_data["dev"]["recipes"]:
             if r["id"] == 105:
                 r["version_no"], r["version_author_email"] = 5, "x@vendor.com"     # two new versions
         start = len(w.calls)
-        out = run(w, "2026-12-05T00:30:00+00:00", declutter_on="daily")
+        out = run(w, "2026-12-05T00:30:00+00:00", declutter_on="daily", show_last_updater="no")
         asked = [c[1] for c in w.calls[start:] if "/api/recipes/105?" in c[1]]
         self.assertEqual(sorted(re.search(r"version_no=(\d+)", u).group(1) for u in asked), ["4"])   # not 1-3 again
         self.assertEqual({x["name"]: x["owner"] for x in out["declutter"]}["Scratch One"], "Cara")

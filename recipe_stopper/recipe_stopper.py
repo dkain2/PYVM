@@ -103,6 +103,7 @@ SETTINGS = (
     ("check_jobs", "bool", True),
     ("stop_never_ran", "bool", False),
     ("owner_email_domain", "str", "coursera.org"),
+    ("show_last_updater", "bool", True),
     ("owner_calls", "int", 150, 0, 1000),
     ("dm_owner", "bool", True),
     ("fallback_channel", "str", FALLBACK_CHANNEL),
@@ -149,6 +150,8 @@ INPUT_HELP = {
                                                      "its creation. Default no (as before)"),
     "owner_email_domain": ("Owner email domain", "The owner is the author of the first version written by this "
                                                  "domain. Default coursera.org. none = the author of version 1"),
+    "show_last_updater": ("Show last updater", "yes (default) or no: also name who last updated the recipe (the newest "
+                          "version by the owner email domain), when that is not the owner"),
     "owner_calls": ("Owner lookups", "Most API calls spent finding owners not remembered yet. Default 150"),
     "dm_owner": ("Message the owner", "yes (default): a direct message to the owner; no = everything to "
                                       "fallback_channel"),
@@ -654,6 +657,35 @@ def find_owner(ctx, rec, budget, start=1):
     return None, newest
 
 
+UPDATER_MAX_VERSIONS = 10      # how far back from the current version the last updater is looked for
+
+
+def other_updater(ctx, rec, owner_email):
+    """user, 2026-12-10: who last updated the recipe, when that is someone other than the owner, else "". Counted down
+    from the current version to the newest one written by an owner_email_domain address; the current version's author
+    comes free with the recipe. No owner = nobody from the domain ever saved it, so nothing is looked up."""
+    owner_email = text_of(owner_email).strip().lower()
+    if not (ctx.cfg["show_last_updater"] and owner_email):
+        return ""
+    domain = owner_domain(ctx)
+    newest = to_int(rec.get("version_no"), 1) or 1
+    for version_no in range(newest, max(newest - UPDATER_MAX_VERSIONS, 0), -1):
+        name, email = rec.get("version_author_name"), rec.get("version_author_email")
+        if version_no != newest or not email:
+            body, err, status = workato(ctx, "GET", "/recipes/{}".format(rec.get("id")),
+                                        {"exclude_code": "yes", "version_no": version_no})
+            if status == 404:            # a gap in the version history
+                continue
+            if err or not isinstance(body, dict):
+                return ""
+            body = body["result"] if isinstance(body.get("result"), dict) else body
+            name, email = body.get("version_author_name"), body.get("version_author_email")
+        email = text_of(email).strip().lower()
+        if email and (not domain or email.endswith("@" + domain)):
+            return "" if email == owner_email else text_of(name).strip() or email
+    return ""
+
+
 def resolve_owners(ctx, records, recs):
     """{recipe id: {name, email}} for the given recipes, from the shared cache, looking up only what it lacks."""
     domain = owner_domain(ctx)
@@ -827,6 +859,8 @@ def stop_card(ctx, item, mention, to_owner, preview=False):
     facts = [(":calendar: " if item.get("kept_until") else ":hourglass_flowing_sand: ") + idle]
     if item.get("owner") or item.get("owner_email"):
         facts.append(":bust_in_silhouette: " + mrkdwn(item.get("owner") or item.get("owner_email")))
+    if item.get("updater"):
+        facts.append(":pencil2: Last updated by " + mrkdwn(item["updater"]))
     facts.append("{} jobs · {} tasks".format(fmt_int(item.get("succeeded")), fmt_int(item.get("tasks"))))
     facts.append(mrkdwn(cfg["env_label"]).upper())
     if preview:
@@ -943,6 +977,8 @@ def summary_blocks(ctx, done, dry):
     lines = []
     for d in stopped[:40]:
         who = mrkdwn(d["owner"] or d["owner_email"] or "owner unknown")
+        if d.get("updater"):
+            who += " (updated by {})".format(mrkdwn(d["updater"]))
         lines.append("• <{}|{}> · {} · {} days".format(d["url"], mrkdwn(clip(d["name"], 80)), who, d["idle_days"]))
     if len(stopped) > 40:
         lines.append("…and {} more".format(len(stopped) - 40))
@@ -1091,7 +1127,8 @@ def make_item(ctx, r, last, owner):
             "idle_days": max(0, (ctx.now - base).days), "last_activity": last.astimezone(ctx.tz).date() if last else None,
             "succeeded": succeeded, "tasks": tasks,
             "avg": int(round(float(tasks) / succeeded)) if succeeded and tasks is not None else None,
-            "owner": owner["name"], "owner_email": owner["email"], "status": "", "channel": "", "message_ts": "",
+            "owner": owner["name"], "owner_email": owner["email"], "updater": other_updater(ctx, r, owner["email"]),
+            "status": "", "channel": "", "message_ts": "",
             "note": "", "test": False}
 
 

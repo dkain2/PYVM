@@ -591,6 +591,20 @@
     "optional": true
   },
   {
+    "control_type": "text",
+    "label": "Last updater name",
+    "name": "last_updater_name",
+    "type": "string",
+    "optional": true
+  },
+  {
+    "control_type": "text",
+    "label": "Last updater email",
+    "name": "last_updater_email",
+    "type": "string",
+    "optional": true
+  },
+  {
     "control_type": "integer",
     "label": "Recent runs checked",
     "name": "recent_jobs_checked",

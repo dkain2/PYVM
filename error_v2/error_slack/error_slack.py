@@ -2247,16 +2247,33 @@ def jira_edit(cfg, channel, ts, message, line, deadline, add=None):
     return send_edited(cfg, channel, ts, message, top, attachments, deadline)
 
 
+COMPANY_EMAIL_DOMAIN = "coursera.org"     # only these authors count as a recipe's last updater
+EDITOR_MAX_VERSIONS = 30                  # how far back to look for one
+
+
 def recipe_editor(cfg, recipe_id, deadline):
-    """(name, email, note) of who saved the recipe last: the ticket's assignee (user, 2026-12-02)."""
+    """(name, email, note) of the ticket's assignee: who last updated the recipe (user, 2026-12-02), counting down from the
+    current version to the newest one written by a COMPANY_EMAIL_DOMAIN address (user, 2026-12-10)."""
     if not (cfg["workato_api_token"] and recipe_id):
         return "", "", "no workato_api_token or recipe id: the recipe's last editor was not read"
+    path = "/recipes/{}?exclude_code=yes".format(urllib_parse.quote(recipe_id))
     try:
-        body = workato_get(cfg, "/recipes/{}?exclude_code=yes".format(urllib_parse.quote(recipe_id)), deadline)
+        body = workato_get(cfg, path, deadline)
+        newest = to_int(body.get("version_no"), 1) or 1
+        for version_no in range(newest, max(newest - EDITOR_MAX_VERSIONS, 0), -1):
+            if version_no != newest:
+                try:
+                    body = workato_get(cfg, "{}&version_no={}".format(path, version_no), deadline)
+                except FetchError as exc:
+                    if " 404:" in str(exc):          # a gap in the version history
+                        continue
+                    raise
+            email = text_of(body.get("version_author_email")).strip().lower()
+            if email.endswith("@" + COMPANY_EMAIL_DOMAIN):
+                return text_of(body.get("version_author_name")).strip(), email, ""
     except Exception as exc:  # noqa: BLE001
         return "", "", "the recipe's last editor was not read: " + clip(str(exc), 160)
-    email = text_of(body.get("version_author_email")).strip()
-    return text_of(body.get("version_author_name")).strip(), email, "" if email else "the recipe has no last editor email"
+    return "", "", "no version of the recipe was written by a @{} address".format(COMPANY_EMAIL_DOMAIN)
 
 
 AZURE_URL = ("https://cour-servicenow-1.openai.azure.com/openai/deployments/"
@@ -3300,8 +3317,9 @@ def b_technical(f, look, cfg):
         ids += [("Child job", sl_link(handle, g(f, "job_url"))), ("Parent job", mono_s(master))]
     elif handle or master:
         ids.append(("Job", sl_link(handle or master, g(f, "job_url"))))
-    if g(f, "developer"):
-        ids.append(("Developer", sx(f["developer"])))
+    for label, key in (("Owner", "developer"), ("Last updated by", "last_updater")):
+        if g(f, key):
+            ids.append((label, sx(f[key])))
     groups.append(("Workato", ids))
     groups.append(("Systems", [(label, "*{}*{}".format(sx(system) or "—", " › " + sx(obj) if obj else ""))
                                for label, system, obj in (("Source", g(f, "source"), g(f, "source_obj")),

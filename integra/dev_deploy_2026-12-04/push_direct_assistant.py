@@ -6,7 +6,7 @@ import json, os, sys, urllib.request
 HERE = os.path.dirname(os.path.abspath(__file__))
 GENIE = "gin-AccXxr3B-hBP9TL-CD"
 NEW = open(os.path.dirname(HERE) + "/workato_direct_assistant.md").read().rstrip("\n")
-SAVED = HERE + "/backup/direct_assistant_before_running_first.txt"
+SAVED = HERE + "/backup/direct_assistant_before_upward.txt"
 
 
 def call(method, body=None):
