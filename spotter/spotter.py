@@ -45,6 +45,14 @@ SETS ARE ADDED UP IN PYTHON (SUM_SETS_MODES)
     extraction and in the channel-record check; a total that disagrees with its sets is in the
     warnings. off is the old behaviour: the model's own total.
 
+THE PERSON'S EMAIL IS KEPT (SAVE_EMAIL_MODES)
+    Every log already asks Slack (users.info) who the poster is. Input `save_email` (on | off,
+    blank = on): on also saves the email Slack gives (the bot token needs users:read.email) in the
+    `email` column of the row being written, and writes it again whenever Slack says a different
+    one, so an address that changed (a merged company's new domain) follows the person the next
+    time they log. A person whose email Slack does not give is saved without one, and a warning
+    says so. off is the old behaviour: no email is read or written. No new output.
+
 Input and output schemas: spotter_input_schema.json / spotter_output_schema.json
 """
 
@@ -192,6 +200,8 @@ COLUMNS = {
     # events (see the events section): which event a row belongs to, and for which activity
     "group_id": "4c96f075-78db-41ac-bfc2-6ac195b8df2c",
     "grant_type": "355e769f-0aa3-46be-bea3-5c2b3442f658",
+    # the poster's email, kept on every row they log (see SAVE_EMAIL_MODES)
+    "email": "48b91349-87ee-40ab-ae0f-93c3810ac166",
     # weekly challenges (see the weekly challenge section): where an accepted goal is kept
     "content": "3c42b96c-a909-423b-8545-f438366b5702",
 }
@@ -232,6 +242,7 @@ COLUMN_TYPES = {
     "is_private": "boolean",
     "group_id": "string",
     "grant_type": "string",
+    "email": "string",
     "content": "string",
 }
 
@@ -4064,6 +4075,38 @@ CONFIRM_SETS_NOTE = (
     "in order as \"sets\": [..], copied and not added up; the number OF sets is not a set.")
 
 
+# >>> the poster's email, kept on their row
+# Slack's users.info already answers every log; its profile holds the email when the bot token has
+# users:read.email. `save_email` (on | off, blank = SAVE_EMAIL_DEFAULT):
+#   on   the email goes into the `email` column of the row being written, and is written again
+#        whenever Slack says a different one. No email from Slack: nothing is written over a
+#        saved one (a blip must not erase an address) and a warning says it was not given.
+#   off  the old behaviour: no email is read or written.
+SAVE_EMAIL_MODES = ("on", "off")
+SAVE_EMAIL_DEFAULT = "on"
+
+
+def save_email_mode(value):
+    """"on" or "off": the `save_email` input, blank = SAVE_EMAIL_DEFAULT."""
+    value = str(value or "").strip().lower()
+    return value if value in SAVE_EMAIL_MODES else SAVE_EMAIL_DEFAULT
+
+
+def email_of(user):
+    """The email in a users.info `user`, lower-case, or '' (not given, or not an address)."""
+    profile = (user or {}).get("profile") or {}
+    email = str(profile.get("email") or "").strip().lower()
+    return email if re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", email) else ""
+
+
+def email_fields(row, email):
+    """{"email": ...} when Slack's email is new or different from the one on the row, else {}."""
+    email = str(email or "").strip().lower()
+    if email and email != str((row or {}).get("email") or "").strip().lower():
+        return {"email": email}
+    return {}
+
+
 def sum_sets_mode(value):
     """"on" or "off": the `sum_sets` input, blank = SUM_SETS_DEFAULT."""
     value = str(value or "").strip().lower()
@@ -5887,7 +5930,7 @@ def slack_user(token, user_id):
     channel's zone if the call fails, so a Slack hiccup never blocks a log.
     """
     fallback = {"tz_offset": DEFAULT_TZ_OFFSET, "tz": "", "tz_label": "",
-                "real_name": "", "ok": False}
+                "real_name": "", "email": "", "ok": False}
     if not token or not user_id:
         return fallback
 
@@ -5925,6 +5968,7 @@ def slack_user(token, user_id):
         "tz": user.get("tz") or "",
         "tz_label": user.get("tz_label") or "",
         "real_name": name.strip(),
+        "email": email_of(user),
         "ok": True,
     }
 
@@ -6100,6 +6144,7 @@ def main(input):
     # The model lists each set and Python adds them up (see SUM_SETS_MODES).
     # on | off, blank = on; off takes the model's own total, as before.
     sum_sets = sum_sets_mode(input.get("sum_sets")) == "on"
+    save_email = save_email_mode(input.get("save_email")) == "on"
     # Name and timezone always come from users.info -- one source of truth, and
     # the timezone stays correct across DST without anyone updating a field.
     user_name = user_id
@@ -6190,6 +6235,8 @@ def main(input):
         result["warnings"].append(
             "users.info unavailable; dated in the channel's zone instead")
 
+    if save_email and who["ok"] and not who.get("email"):
+        result["warnings"].append("no email from Slack for this person (the bot token needs users:read.email); none saved")
     tz_offset = who["tz_offset"]
     today = local_today(tz_offset)
     result["user_name"] = user_name
@@ -6319,6 +6366,8 @@ def main(input):
                "user_id": user_id, "user_name": user_name,
                "message_ts": message_ts, "source": "channel"}
         fields, events, _ = fold_entries(row, entries, ctx)
+        if save_email:
+            fields.update(email_fields(row, who.get("email")))
 
         # A weekly challenge this person accepted is settled by this log, in the same write
         # that saves it. A first log has no row to have held one, so what they accepted

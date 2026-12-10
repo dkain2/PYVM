@@ -1,0 +1,98 @@
+[
+  {
+    "control_type": "password",
+    "label": "Workato API token",
+    "name": "workato_key",
+    "type": "string",
+    "optional": true,
+    "hint": "API client token that can read and write the data table (the table's workspace: dev token for the dev table). Required."
+  },
+  {
+    "control_type": "password",
+    "label": "Slack token",
+    "name": "slack_token",
+    "type": "string",
+    "optional": true,
+    "hint": "Slack token with users:read (Spotter's bot token usually has it). Needed unless members_json is given."
+  },
+  {
+    "control_type": "text",
+    "label": "Slack channel id",
+    "name": "channel",
+    "type": "string",
+    "optional": true,
+    "hint": "The channel whose members are the current people, e.g. C0BLM486NH2. Also the only channel whose rows are used, unless row_channels says otherwise. Leave empty only if you know every channel's rows may move."
+  },
+  {
+    "control_type": "text",
+    "label": "Row channels",
+    "name": "row_channels",
+    "type": "string",
+    "optional": true,
+    "hint": "Optional, comma separated. Only table rows written in these channels (or in none) are used. Default: channel."
+  },
+  {
+    "control_type": "text",
+    "label": "Members JSON",
+    "name": "members_json",
+    "type": "string",
+    "optional": true,
+    "hint": "Instead of a Slack token: a JSON list of current members, [{\"id\": \"U...\", \"name\": \"...\"}] (or Slack's users.list output)."
+  },
+  {
+    "control_type": "text",
+    "label": "Apply",
+    "name": "apply",
+    "type": "string",
+    "optional": true,
+    "hint": "yes = write the changes. Anything else (default) is a dry run that writes nothing."
+  },
+  {
+    "control_type": "text",
+    "label": "Sync monthly-summary profile emails",
+    "name": "sync_emails",
+    "type": "string",
+    "optional": true,
+    "hint": "Optional, off by default. yes = also bring the monthly summary's saved profile rows (row type plank_you_very_much_user) in line with Slack's current email: missing rows are created, changed addresses updated. This is NOT Spotter's own email saving (that is Spotter's save_email input). Needs a Slack token with users:read.email, or an email in members_json."
+  },
+  {
+    "control_type": "text",
+    "label": "Only this person",
+    "name": "only",
+    "type": "string",
+    "optional": true,
+    "hint": "A person's name as the report shows it, to try one person first."
+  },
+  {
+    "control_type": "text",
+    "label": "Table id",
+    "name": "table_id",
+    "type": "string",
+    "optional": true,
+    "hint": "The data table's id. Default: Spotter's table (workato_governance_unified, dev)."
+  },
+  {
+    "control_type": "text",
+    "label": "Row types to skip",
+    "name": "skip_row_types",
+    "type": "string",
+    "optional": true,
+    "hint": "Optional, comma separated: row types left out of the read. Default: the Workato governance reports (workato_recipe, recipe_security, ...). none = skip nothing."
+  },
+  {
+    "control_type": "text",
+    "label": "Time budget (seconds)",
+    "name": "time_budget",
+    "type": "string",
+    "optional": true,
+    "hint": "Seconds one run may use, 20-80. Default 65, because a Workato Python step is stopped at 90. A run that runs out stops cleanly; run it again."
+  },
+  {
+    "control_type": "text",
+    "label": "Undo JSON",
+    "name": "undo_json",
+    "type": "string",
+    "optional": true,
+    "hint": "The undo_json output of an earlier run. When set, that run is put back and nothing else happens."
+  }
+]

@@ -40,7 +40,7 @@ THE GROUPS
                        marked Notified; frequency / limit defaults, Failed Again, dry run, its own colours
     TestRepeat         run_mode = repeat: flagged rows rerun through repeat_jobs (one call per recipe), Reprocessed + count
     TestRunMode        blank / alert is the error alert as before; unknown modes and aliases
-    TestJira           the Jira ticket: off by default; allowed = the Slack button's fields in alert_json; auto = jira_create for a
+    TestJira           the Jira ticket: on by default (a false switch hides it); allowed = the Slack button's fields in alert_json; auto = jira_create for a
                        notified error only; priority map, labels, wiki markup escaped, emails masked, a failure never costs the email
     TestSchemas        the schema files match what main() reads and returns
     TestRealExport     the exported data table (skipped when the CSV isn't there)
@@ -2774,6 +2774,8 @@ class TestSummarySlack(Patched):
         document = [w for w in fake.writes if w[0] == "POST"][0][2]
         self.assertEqual((document["Alert Slack Channel"], document["Alert Jira Allowed"]), ("C0AAA", "yes"), out["warnings"])
         _, fake = self.alert_run(config_json=json.dumps({"slack_channel_id": "C0AAA"}))
+        self.assertEqual([w for w in fake.writes if w[0] == "POST"][0][2]["Alert Jira Allowed"], "yes")   # blank = on (2026-12-09)
+        _, fake = self.alert_run(slack_channel_id="C0AAA", allowed_jira_ticket_creation="false")
         self.assertEqual([w for w in fake.writes if w[0] == "POST"][0][2]["Alert Jira Allowed"], "no")
         _, fake = self.alert_run()
         self.assertNotIn("Alert Slack Channel", [w for w in fake.writes if w[0] == "POST"][0][2])
@@ -3110,11 +3112,24 @@ class TestJira(Patched):
     def facts(self, out):
         return json.loads(out["alert_json"])
 
-    def test_off_by_default(self):
+    def test_on_by_default(self):
+        # user, 2026-12-09: "Jira ticket should be there by default": blank switches = the button shows; a false hides it
         out, _ = self.run_main(sample(ai="no", ai_reprocess="no"))
-        self.assertEqual((out["jira_create"], out["jira_button"], out["jira_summary"], out["jira_description"]), (False, False, "", ""))
+        self.assertEqual((out["jira_create"], out["jira_button"]), (False, True))
+        self.assertTrue(out["jira_summary"].strip() and out["jira_description"].strip())
         facts = self.facts(out)
-        self.assertEqual((facts["jira"], facts["jira_button"], facts["jira_auto"], facts["jira_via_slack"]), (None, False, False, True))
+        self.assertEqual((facts["jira_button"], facts["jira_auto"], facts["jira_via_slack"]), (True, False, True))
+        self.assertTrue(facts["jira"])
+        for switch in ("allowed_jira_ticket_creation", "jira_ticket_via_slack"):
+            for value in ("false", "no", False):
+                out, _ = self.run_main(sample(ai="no", ai_reprocess="no", **{switch: value}))
+                self.assertEqual((out["jira_button"], out["jira_create"]), (False, False), (switch, value))
+        out, _ = self.run_main(sample(ai="no", ai_reprocess="no", allowed_jira_ticket_creation="false"))
+        self.assertEqual((out["jira_summary"], out["jira_description"]), ("", ""))           # not allowed: no ticket fields at all
+        out, _ = self.run_main(sample(ai="no", ai_reprocess="no", config_json=json.dumps({"allowed_jira_ticket_creation": "false"})))
+        self.assertFalse(out["jira_button"])                                                 # also inside config_json
+        out, _ = self.run_main(sample(ai="no", ai_reprocess="no", allowed_jira_ticket_creation="", jira_ticket_via_slack=""))
+        self.assertTrue(out["jira_button"])                                                  # the live recipe passes blanks
 
     def test_allowed_gives_the_button_and_the_fields(self):
         out, _ = self.run_main(sample(ai="no", ai_reprocess="no", allowed_jira_ticket_creation="true"))
@@ -3170,7 +3185,7 @@ class TestJira(Patched):
         out, _ = self.run_main(sample(ai="no", ai_reprocess="no", jira_ticket_via_slack="true", allowed_jira_ticket_creation="false"))
         self.assertEqual((out["jira_button"], out["jira_summary"]), (False, ""))   # "not allowed" wins
         out, _ = self.run_main(sample(ai="no", ai_reprocess="no", config_json=json.dumps({"jira_ticket_via_slack": "", "allowed_jira_ticket_creation": ""})))
-        self.assertEqual((out["jira_button"], out["jira_summary"]), (False, ""))   # both blank: off, as before
+        self.assertEqual(out["jira_button"], True)                                 # both blank: the button shows (2026-12-09)
 
     def test_auto_creates_for_a_notified_error_without_a_button(self):
         out, _ = self.run_main(sample(ai="no", ai_reprocess="no", auto_create_jira_ticket="true"))

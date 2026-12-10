@@ -177,7 +177,7 @@
     "details": {
       "real_name": "analyst_skill_handle"
     },
-    "hint": "Handle (skl-...) of the shared 'Workato \u00b7 Ask integration analyst' skill. Integra attaches it to every genie it builds, so the genie can hand recipe, job and table questions to the master genie. Same value in every Python step of the function recipe."
+    "hint": "Handle (skl-...) of the shared 'Workato · Ask integration analyst' skill. Integra attaches it to every genie it builds, so the genie can hand recipe, job and table questions to the master genie. Same value in every Python step of the function recipe."
   },
   {
     "control_type": "text",
@@ -493,6 +493,18 @@
   },
   {
     "control_type": "text",
+    "label": "skill_lookup",
+    "type": "string",
+    "name": "skill_lookup",
+    "optional": true,
+    "extends_schema": false,
+    "details": {
+      "real_name": "skill_lookup"
+    },
+    "hint": "Optional. query (the default; blank = query) or search. query: when the connector has a filter-only query action (Salesforce: Search records using SOQL query WHERE clause), a skill built by Python (skill_builder = python) uses it: the filter is written as a formula from the inputs that were given (joined with AND, text escaped and quoted, dates and numbers bare), and the object's field names come from the connector's structured search, added for a moment and removed. The plan's own action still wins. search: the structured search, every input matched to a field, as before. Needed on the forge_next call."
+  },
+  {
+    "control_type": "text",
     "label": "part_cleanup",
     "type": "string",
     "name": "part_cleanup",
@@ -502,6 +514,42 @@
       "real_name": "part_cleanup"
     },
     "hint": "Optional. on (the default; blank = on) or off. on: when a genie goes live (Confirm), the rows the build wrote only for itself are deleted from the data table (Integra's part rows: the plan of each skill and the project notes), and when an 'add skills' run ends, its part rows and the run's own copy of the genie's row are deleted. The live genie's row, its channel links (genie_channel), its knowledge-base documents (kb_doc) and the audit rows stay. A delete that fails is only a warning. off: every row is kept, as before. Needed on the click call (Confirm) and the forge_result call."
+  },
+  {
+    "control_type": "text",
+    "label": "edit_instructions",
+    "type": "string",
+    "name": "edit_instructions",
+    "optional": true,
+    "extends_schema": false,
+    "details": {
+      "real_name": "edit_instructions"
+    },
+    "hint": "Optional. on (the default; blank = on) or off. on: the Manage card of a live genie has an 'Edit instructions' button: the genie's instructions are read live from Workato, cut into parts (one per heading, long ones in pieces of 2,800 characters), and one part at a time can be changed in Slack, with a before/after card, a 'Restore previous' button, and a 'Download full text' file (needs the Slack scope files:write). The knowledge-base block and the build marker are never editable. off: no button, as before."
+  },
+  {
+    "control_type": "text",
+    "label": "hello_questions",
+    "type": "string",
+    "name": "hello_questions",
+    "optional": true,
+    "extends_schema": false,
+    "details": {
+      "real_name": "hello_questions"
+    },
+    "hint": "Optional. on (the default; blank = on) or off. on: the plan job asks Integra for 2-3 questions per project (ASK_ABOUT lines), kept with the genie and shown under each project in the genie's hello message. off: Integra is not asked and none are stored."
+  },
+  {
+    "control_type": "text",
+    "label": "plan_systems",
+    "type": "string",
+    "name": "plan_systems",
+    "optional": true,
+    "extends_schema": false,
+    "details": {
+      "real_name": "plan_systems"
+    },
+    "hint": "Optional. on (the default; blank = on) or off. on: after Integra's plan comes back the console checks that every system the project's recipes work with (source and target) has a skill in it: a system left out gets skills made from the recipes, skills the genie already has are dropped, and a plan over the limit is cut evenly across the systems. off: Integra's plan as it comes."
   },
   {
     "control_type": "text",

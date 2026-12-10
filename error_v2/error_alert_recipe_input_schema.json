@@ -672,7 +672,7 @@
       "type": "boolean",
       "optional": true
     },
-    "hint": "SLACK. Blank = false. true = the alert has a Create Jira ticket button."
+    "hint": "SLACK. Blank = true: the alert has a Create Jira ticket button. false = no button and no ticket fields."
   },
   {
     "control_type": "checkbox",
@@ -710,7 +710,7 @@
       "type": "boolean",
       "optional": true
     },
-    "hint": "SLACK. Blank = follows Allow Jira ticket creation. true = show the Create Jira ticket button. false = hide it."
+    "hint": "SLACK. Blank = true: the Create Jira ticket button shows. false = hide it (Allow Jira ticket creation = false hides it too)."
   },
   {
     "control_type": "text",

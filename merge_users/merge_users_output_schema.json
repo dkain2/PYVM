@@ -1,0 +1,181 @@
+[
+  {
+    "control_type": "checkbox",
+    "label": "Ok",
+    "name": "ok",
+    "type": "boolean",
+    "optional": true,
+    "render_input": "boolean_conversion",
+    "parse_output": "boolean_conversion"
+  },
+  {
+    "control_type": "text",
+    "label": "Error",
+    "name": "error",
+    "type": "string",
+    "optional": true
+  },
+  {
+    "control_type": "text",
+    "label": "Mode",
+    "name": "mode",
+    "type": "string",
+    "optional": true
+  },
+  {
+    "control_type": "checkbox",
+    "label": "Finished",
+    "name": "finished",
+    "type": "boolean",
+    "optional": true,
+    "render_input": "boolean_conversion",
+    "parse_output": "boolean_conversion"
+  },
+  {
+    "control_type": "text",
+    "label": "Summary",
+    "name": "summary",
+    "type": "string",
+    "optional": true
+  },
+  {
+    "control_type": "text",
+    "label": "Report",
+    "name": "report",
+    "type": "string",
+    "optional": true
+  },
+  {
+    "control_type": "integer",
+    "label": "People with an old id",
+    "name": "people",
+    "type": "integer",
+    "optional": true,
+    "parse_output": "integer_conversion"
+  },
+  {
+    "control_type": "integer",
+    "label": "People finished",
+    "name": "people_finished",
+    "type": "integer",
+    "optional": true,
+    "parse_output": "integer_conversion"
+  },
+  {
+    "control_type": "integer",
+    "label": "People remaining",
+    "name": "people_remaining",
+    "type": "integer",
+    "optional": true,
+    "parse_output": "integer_conversion"
+  },
+  {
+    "control_type": "integer",
+    "label": "Rows merged",
+    "name": "rows_merged",
+    "type": "integer",
+    "optional": true,
+    "parse_output": "integer_conversion"
+  },
+  {
+    "control_type": "integer",
+    "label": "Rows copied",
+    "name": "rows_copied",
+    "type": "integer",
+    "optional": true,
+    "parse_output": "integer_conversion"
+  },
+  {
+    "control_type": "integer",
+    "label": "Rows moved",
+    "name": "rows_moved",
+    "type": "integer",
+    "optional": true,
+    "parse_output": "integer_conversion"
+  },
+  {
+    "control_type": "integer",
+    "label": "Rows only marked",
+    "name": "rows_marked",
+    "type": "integer",
+    "optional": true,
+    "parse_output": "integer_conversion"
+  },
+  {
+    "control_type": "integer",
+    "label": "Rows left for you",
+    "name": "rows_manual",
+    "type": "integer",
+    "optional": true,
+    "parse_output": "integer_conversion"
+  },
+  {
+    "control_type": "integer",
+    "label": "Emails saved for the first time",
+    "name": "emails_created",
+    "type": "integer",
+    "optional": true,
+    "parse_output": "integer_conversion"
+  },
+  {
+    "control_type": "integer",
+    "label": "Emails changed",
+    "name": "emails_updated",
+    "type": "integer",
+    "optional": true,
+    "parse_output": "integer_conversion"
+  },
+  {
+    "control_type": "integer",
+    "label": "Emails already right",
+    "name": "emails_unchanged",
+    "type": "integer",
+    "optional": true,
+    "parse_output": "integer_conversion"
+  },
+  {
+    "control_type": "integer",
+    "label": "People with no address in Slack",
+    "name": "emails_missing",
+    "type": "integer",
+    "optional": true,
+    "parse_output": "integer_conversion"
+  },
+  {
+    "control_type": "integer",
+    "label": "Emails still to write",
+    "name": "emails_left",
+    "type": "integer",
+    "optional": true,
+    "parse_output": "integer_conversion"
+  },
+  {
+    "name": "skipped",
+    "label": "Skipped",
+    "type": "array",
+    "of": "string",
+    "optional": true
+  },
+  {
+    "name": "notes",
+    "label": "Notes",
+    "type": "array",
+    "of": "string",
+    "optional": true
+  },
+  {
+    "control_type": "text",
+    "label": "Undo JSON",
+    "name": "undo_json",
+    "type": "string",
+    "optional": true
+  },
+  {
+    "control_type": "integer",
+    "label": "Seconds",
+    "name": "seconds",
+    "type": "integer",
+    "optional": true,
+    "parse_output": "integer_conversion"
+  }
+]

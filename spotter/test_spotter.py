@@ -387,6 +387,110 @@ class SumSets(unittest.TestCase):
             self.assertEqual(spotter.sum_sets_mode(value), mode, value)
 
 
+class SaveEmail(unittest.TestCase):
+    """The poster's email is kept on the row they log, and refreshed when Slack says another."""
+
+    def test_the_address_in_a_users_info_answer(self):
+        user = {"profile": {"email": " Idil.Hanhan@Coursera.org "}}
+        self.assertEqual(spotter.email_of(user), "idil.hanhan@coursera.org")
+        for bad in ({}, {"profile": {}}, {"profile": {"email": "not an address"}}, None):
+            self.assertEqual(spotter.email_of(bad), "")
+
+    def test_only_a_new_or_different_address_is_written(self):
+        self.assertEqual(spotter.email_fields(None, "a@coursera.org"), {"email": "a@coursera.org"})
+        self.assertEqual(spotter.email_fields({"email": "a@udemy.com"}, "a@coursera.org"), {"email": "a@coursera.org"})
+        self.assertEqual(spotter.email_fields({"email": "A@Coursera.org"}, "a@coursera.org"), {})
+        # Slack not giving one must never erase a saved one
+        self.assertEqual(spotter.email_fields({"email": "a@coursera.org"}, ""), {})
+        self.assertEqual(spotter.email_fields(None, ""), {})
+
+    def test_switch(self):
+        for value, mode in ((None, "on"), ("", "on"), ("off", "off"), (" OFF", "off"), ("x", "on")):
+            self.assertEqual(spotter.save_email_mode(value), mode, value)
+
+    def test_the_email_column_is_known_to_the_table_code(self):
+        self.assertEqual(spotter.COLUMN_TYPES["email"], "string")
+        table = spotter.Table("t")
+        self.assertEqual(table._document({"email": "a@b.com"}), {"$" + spotter.COLUMNS["email"]: "a@b.com"})
+
+    def test_slack_user_hands_back_the_email(self):
+        class Reply(object):
+            def __init__(self, body): self.body = body
+            def read(self): return json.dumps(self.body).encode("utf-8")
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+        body = {"ok": True, "user": {"tz_offset": 0, "profile": {"real_name": "Idil", "email": "I@Coursera.org"}}}
+        real = spotter.urllib.request.urlopen
+        spotter.urllib.request.urlopen = lambda request, timeout=0: Reply(body)
+        try:
+            self.assertEqual(spotter.slack_user("x", "U1")["email"], "i@coursera.org")
+            body["ok"] = False
+            self.assertEqual(spotter.slack_user("x", "U1")["email"], "")
+        finally:
+            spotter.urllib.request.urlopen = real
+
+
+class SaveEmailInTheStep(unittest.TestCase):
+    """The whole step, in dry run, with Slack, the model and the table faked: what it WOULD write."""
+
+    COLUMNS = ["record_key", "row_type", "id", "name", "total", "heatmap_dates", "updated_at", "first_seen",
+               "current_streak", "longest_streak", "plank_tier", "email", "total_planks", "direct_grant_count",
+               "plank_duration", "personal_best_single_set", "week_count", "daily_post_count", "freeze_credits",
+               "current_value", "max_of_this_set"]
+
+    def run_step(self, email_from_slack, saved_row=None, **extra):
+        reply = json.dumps({"ISTEPS": {"entries": [{"day": "today", "total": 5000, "max_per_set": 5000}]}})
+        llm = FakeLLM([reply] * 3)
+        rows = [saved_row] if saved_row else []
+
+        def post(url, headers, payload, timeout=0):
+            if "tables" in url:
+                return ({"schema": [[{"name": c} for c in self.COLUMNS + ["$record_id"]]],
+                         "data": [[[r.get(c) for c in self.COLUMNS] + ["rec-1"]] for r in rows]}, None)
+            return ({"ok": True, "ts": "1"}, None)
+
+        saved = (spotter.Azure, spotter._post_json, spotter.slack_user)
+        spotter.Azure = lambda key, url=None: llm
+        spotter._post_json = post
+        spotter.slack_user = lambda token, uid: {"tz_offset": 0, "tz": "", "tz_label": "", "real_name": "Idil Hanhan",
+                                                 "email": email_from_slack, "ok": True}
+        try:
+            inp = {"text": "isteps 5000", "user_id": "U0TEST00001", "channel": "C1", "message_ts": "1796000000.000100",
+                   "slack_bot_token": "x", "workato_api_token": "t", "azure_api_key": "a",
+                   "dry_run": "true", "skip_post": "true"}
+            inp.update(extra)
+            return spotter.main(inp)
+        finally:
+            spotter.Azure, spotter._post_json, spotter.slack_user = saved
+
+    def written(self, result):
+        return result["would_write"][0]["fields"]
+
+    def test_a_first_log_saves_the_email(self):
+        result = self.run_step("idil@coursera.org")
+        self.assertEqual(self.written(result)["email"], "idil@coursera.org")
+
+    def test_a_changed_address_is_written_again(self):
+        old = {"record_key": "step_users_U0TEST00001", "row_type": "step_users", "id": "U0TEST00001", "name": "Idil Hanhan",
+               "total": "4000", "heatmap_dates": "2026-12-01", "updated_at": "2026-12-01", "first_seen": "2026-12-01",
+               "email": "idil@udemy.com", "plank_tier": "First Thousand", "current_streak": 1, "longest_streak": 1}
+        self.assertEqual(self.written(self.run_step("idil@coursera.org", old))["email"], "idil@coursera.org")
+
+    def test_an_unchanged_address_is_not_rewritten_and_none_from_slack_erases_nothing(self):
+        old = {"record_key": "step_users_U0TEST00001", "row_type": "step_users", "id": "U0TEST00001", "name": "Idil Hanhan",
+               "total": "4000", "heatmap_dates": "2026-12-01", "updated_at": "2026-12-01", "first_seen": "2026-12-01",
+               "email": "idil@coursera.org", "plank_tier": "First Thousand", "current_streak": 1, "longest_streak": 1}
+        self.assertNotIn("email", self.written(self.run_step("idil@coursera.org", old)))
+        result = self.run_step("", old)
+        self.assertNotIn("email", self.written(result))
+        self.assertTrue(any("no email from Slack" in w for w in result["warnings"]))
+
+    def test_off_is_the_old_behaviour(self):
+        result = self.run_step("idil@coursera.org", save_email="off")
+        self.assertNotIn("email", self.written(result))
+        self.assertFalse(any("email" in w for w in result["warnings"]))
+
+
 if __name__ == "__main__":
     random.seed(0)
     unittest.main(verbosity=2)

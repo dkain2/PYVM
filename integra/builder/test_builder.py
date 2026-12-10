@@ -623,10 +623,32 @@ heading = new_blocks[0]["text"]["text"]
 check("heading is one bold line, no stray asterisks",
       heading.startswith("*This channel already has 2 genies*") and heading.count("*") == 2, heading)
 info = [b["text"]["text"] for b in new_blocks if b["type"] == "section"][1:]
-check("each genie shows its linked name, keyword and facts", len(info) == 2
-      and "<https://app.workato.com/genies/gin-1/overview|snap>" in info[0] and "`SNAP`" in info[0]
-      and "Support  ·  2 skills  ·  knowledge base: Docs KB  ·  made by Dev K on 2026-11-17" in info[0], info[0])
-check("a bare genie still reads cleanly", info[1].endswith("Analyst  ·  no skills"), info[1])
+facts_lines = [b["elements"][0]["text"] for b in new_blocks if b["type"] == "context" and "skill" in b["elements"][0]["text"]]
+check("each genie shows its linked name and keyword in a section, and its facts as a context line under it", len(info) == 2
+      and "<https://app.workato.com/genies/gin-1/overview|snap>" in info[0] and "`SNAP`" in info[0] and "skills" not in info[0]
+      and facts_lines[0] == "Support  ·  2 skills  ·  knowledge base: Docs KB  ·  made by Dev K on 2026-11-17", (info, facts_lines))
+check("a bare genie still reads cleanly", facts_lines[1].endswith("Analyst  ·  no skills"), facts_lines)
+_kinds = [b["type"] for b in new_blocks]
+check("order per genie: divider, name section, facts context, Manage button", _kinds[1:5] == ["divider", "section", "context", "actions"], _kinds)
+_old_genie = dict(gold["genies"][0], creator_name="", creator_id="U42", created_at="2026-11-19T10:00:00Z")
+check("an older genie with no stored name shows the name looked up for its creator, as text and never a mention",
+      "made by Dev Kain on 2026-11-19" in builder.genie_facts(_old_genie, {"U42": "Dev Kain"}) and "<@" not in builder.genie_facts(_old_genie, {"U42": "Dev Kain"})
+      and builder.genie_facts(_old_genie, {}).endswith("made 2026-11-19") and builder.genie_facts(dict(_old_genie, creator_name="Stored N"), {"U42": "Other"}).endswith("made by Stored N on 2026-11-19"))
+class NameSlack(object):
+    errors = []
+    def __init__(self): self.looked = []
+    def user(self, uid): self.looked.append(uid); return {"name": {"U1": "Ann A", "U2": ""}.get(uid, "")}
+class NameCtx(object):
+    def __init__(self, slack): self.slack, self.warnings = slack, []
+_ns = NameSlack()
+_names = builder.creator_names(NameCtx(_ns), [{"creator_id": "U1"}, {"creator_id": "U1"}, {"creator_id": "U2"}, {"creator_id": "U3", "creator_name": "Has name"}, {}])
+check("creator_names: one lookup per person without a stored name, nobody found is left out",
+      _names == {"U1": "Ann A"} and _ns.looked == ["U1", "U2"], (_names, _ns.looked))
+class BoomSlack(object):
+    errors = []
+    def user(self, uid): raise RuntimeError("slack down")
+_bc = NameCtx(BoomSlack())
+check("creator_names: a failed lookup is a warning, the chooser still posts", builder.creator_names(_bc, [{"creator_id": "U1"}]) == {} and _bc.warnings)
 manage = [e for b in new_blocks if b["type"] == "actions" for e in b["elements"] if e["action_id"] == builder.ACTION_MANAGE]
 check("one Manage button per genie, in its own block, carrying the row key",
       [m["value"] for m in manage] == ["SNAP:C1", "OPS:C1"]
@@ -698,7 +720,7 @@ builder.MANAGE_KB_ADD = False
 off_card = builder.manage_blocks("SNAP:C1", GENIE, [])
 check("manage_kb off: the card still offers the other manage actions",
       action_ids(off_card) == [builder.ACTION_DESC, builder.ACTION_CHANNELS,
-                               builder.ACTION_PROJECTS_ADD, builder.ACTION_SKILLS_ADD],
+                               builder.ACTION_PROJECTS_ADD, builder.ACTION_SKILLS_ADD, builder.ACTION_INSTR],
       action_ids(off_card))
 builder.MANAGE_KB_ADD = True
 check("manage_kb input: on / off, blank = on", [builder.manage_kb_mode(v) for v in ("off", " OFF ", "on", "", None, "x")]
@@ -936,7 +958,7 @@ m = Manager(GENIE, kb_instructions="off")
 builder.handle_kb_add_save(m)
 check("save with kb_instructions off: the instructions are left alone, the knowledge base is still made",
       m.instructed is None and m.created and "kb-9" in json.dumps(m.shown[-1][1])
-      and "instructions" not in json.dumps(m.shown[-1][1]).replace("Add documents", ""), json.dumps(m.shown[-1][1])[-400:])
+      and "instructions" not in json.dumps(m.shown[-1][1]).replace("Add documents", "").replace("Edit job instructions", ""), json.dumps(m.shown[-1][1])[-400:])
 m = Manager(GENIE, instructions_error="couldn't read the genie's instructions: HTTP 403")
 builder.handle_kb_add_save(m)
 card = json.dumps(m.shown[-1][1])
@@ -1409,7 +1431,7 @@ check("Manage groups all available controls into rows of at most three buttons",
       [[element["action_id"] for element in row] for row in action_rows] == [
           [builder.ACTION_RESYNC, builder.ACTION_DOCS, builder.ACTION_DESC],
           [builder.ACTION_CHANNELS, builder.ACTION_PROJECTS_ADD, builder.ACTION_PROJECTS_REMOVE],
-          [builder.ACTION_SKILLS_ADD, builder.ACTION_SKILLS_REMOVE],
+          [builder.ACTION_SKILLS_ADD, builder.ACTION_SKILLS_REMOVE, builder.ACTION_INSTR],
           [builder.ACTION_PAUSE, builder.ACTION_DELETE],
       ])
 alternate_manage = builder.manage_blocks("SNAP:C1", dict(LIVE, status=builder.STATUS_PAUSED), [])
@@ -4406,6 +4428,970 @@ try:
 except builder.SkillUnsupported as exc:
     no_base = str(exc)
 check("build: without the project's value it is still not guessed", "requires 'base_id'" in no_base, no_base)
+
+# ---------------------------------------------------------------------------
+# 2026-12-08: skill_lookup = query - the skill is built on the connector's filter-only query action
+# ---------------------------------------------------------------------------
+import ast as _ast
+check("skill_lookup input: query / search, blank = query",
+      [builder.skill_lookup_mode(v) for v in ("search", " SEARCH ", "query", "", None, "x")] == ["search", "search", "query", "query", "query", "query"])
+check("is_where_query_op: a filter-only query action; a full-statement query, a plain search and a write are not",
+      builder.is_where_query_op("search_sobjects_soql", "Search records using SOQL query WHERE clause")
+      and not builder.is_where_query_op("search_sobjects_soql_v2", "Search records using SOQL query")
+      and not builder.is_where_query_op("search_sobjects", "Search records")
+      and not builder.is_where_query_op("update_by_query", "Update records by query where clause"))
+check("choose_operation: query first when the connector has one; search = as before; the plan's own action wins",
+      builder.choose_operation(SF_REAL, {"object": "Contact", "inputs": [{"name": "email"}], "lookup_style": "query"}) == "search_sobjects_soql"
+      and builder.choose_operation(SF_REAL, {"object": "Contact", "inputs": [{"name": "email"}], "lookup_style": "search"}) == "search_sobjects"
+      and builder.choose_operation(SF_REAL, {"object": "Contact", "inputs": [{"name": "email"}], "lookup_style": "query",
+                                             "action": "search_sobjects"}) == "search_sobjects"
+      and builder.choose_operation(NS_REAL, {"object": "customer", "inputs": [{"name": "customer_id"}], "lookup_style": "query"}) == "get_record")
+
+def dsl_ruby(parts):
+    f = builder.query_formula(parts, lambda n: "start_workflow_1['parameters']['{}']".format(n))
+    return _ast.literal_eval(re.match(r"ruby\((.*), bindings=", f).group(1)), f
+src_s, full_s = dsl_ruby([("lead_email", "Lead_Email__c", "=", "string"), ("created_after", "CreatedDate", ">=", "datetime"),
+                          ("created_before", "CreatedDate", "<=", "datetime"), ("opt_in", "Opt_In__c", "=", "boolean"),
+                          ("score", "Score__c", ">=", "number"), ("start", "Start__c", ">=", "date")])
+check("query_formula: strings escaped (backslash, then quote) and quoted; date-times get the start / end of the day",
+      r'''.gsub("\\", "\\\\\\\\").gsub("'", "\\\\'")''' in src_s and '"\'" + bindings.b0.to_s' in src_s
+      and '"CreatedDate >= " + bindings.b1.to_s.split("T").first.gsub(/[^0-9-]/, "") + "T00:00:00Z"' in src_s
+      and '"T23:59:59Z"' in src_s and '.downcase == "true"' in src_s and '"Score__c >= " + bindings.b4.to_s.gsub(/[^0-9.-]/, "")' in src_s
+      and '"Start__c >= " + bindings.b5.to_s.split("T").first.gsub(/[^0-9-]/, "")' in src_s, src_s)
+check("query_formula: only the inputs given (each guarded by present?), joined with AND, no chr, bindings are the pills",
+      src_s.count(".present? ?") == 6 and 'compact.join(" AND ")' in src_s and "chr" not in src_s
+      and '"b0": start_workflow_1[\'parameters\'][\'lead_email\']' in full_s, src_s)
+QD = {"CreatedById": {"label": "Created By ID", "type": "string", "control": "text"},
+      "CreatedDate": {"label": "Created Date", "type": "date_time", "control": "date_time"},
+      "Lead_Email__c": {"label": "Lead Email", "type": "string", "control": "text"},
+      "Program_Name__c": {"label": "Program Name", "type": "string", "control": "text"},
+      "Contact_Coursera_Id__c": {"label": "Coursera ID", "type": "string", "control": "text"}}
+qp, qd = builder.query_parts([{"name": "lead_email"}, {"name": "program_name"}, {"name": "created_after"}, {"name": "coursera_id"}], QD, "X__c")
+check("query_parts: a range input is a date field (created_after -> CreatedDate >=, not CreatedById); a name with extra words in the field still matches",
+      [(n, f, o, k) for n, f, o, k in qp] == [("lead_email", "Lead_Email__c", "=", "string"), ("program_name", "Program_Name__c", "=", "string"),
+                                                ("created_after", "CreatedDate", ">=", "datetime"), ("coursera_id", "Contact_Coursera_Id__c", "=", "string")], qp)
+try:
+    builder.query_parts([{"name": "program_slug"}], QD, "Program_Interest__c")
+    no_field = ""
+except builder.SkillUnsupported as exc:
+    no_field = str(exc)
+check("query_parts: an input with no field on the object is refused, not guessed (live: program_slug)", "program_slug matches no field" in no_field, no_field)
+INTEREST = [("MC4SF__MC_Interest_Group__c", "MC Interest Group"), ("Program_Interest__c", "Program Interest"),
+            ("Program_Interest__History", "'History: Program Interest'"), ("Program_Interest__Share", "'Share: Program Interest'"),
+            ("Account__c", "Account")]
+check("close_objects: Interest__c -> the objects that hold the word, system ones (History, Share) left out",
+      [o[0] for o in builder.close_objects(INTEREST, "Interest__c")] == ["MC4SF__MC_Interest_Group__c", "Program_Interest__c"])
+
+class QueryMcp(FakeMcp):
+    """Salesforce with a query action: the filter goes in a variable step, the object's fields come from a throwaway search."""
+    def lookup_step(self):
+        return next(n for n, st in sorted(self.steps.items(), reverse=True) if st.get("connector") == "salesforce")
+    def call(self, tool, **args):
+        if tool == "recipe_builder_remove_step":
+            self.removed = getattr(self, "removed", []) + [args["position"]]
+            self.steps.pop(args["position"], None)
+            return "Step removed"
+        if tool == "recipe_builder_get_picklist":
+            return "Found 2 options\n\n- id: Program_Interest__c\n  label: Program Interest\n- id: Program_Interest__Share\n  label: 'Share: Program Interest'\n"
+        if tool == "recipe_builder_get_input_schema" and args["step"] in self.steps:
+            st = self.steps[args["step"]]
+            self.read.add(args["step"])
+            if st.get("connector") == "workato_variable":
+                return "Schema for step\n\nNo schema available."
+            if st.get("connector") == "salesforce":
+                head = "sobject_name:\n  optional: false\n  label: Object\n  type: string\n  control_type: select\n"
+                if st.get("action") == "search_sobjects_soql":
+                    return "```yaml\n" + head + "limit:\n  label: Limit\n  type: integer\n  control_type: integer\nquery:\n  optional: false\n  label: SOQL WHERE clause\n  type: string\n  control_type: code\n```\n(page 1/1, 3 total)"
+                body = "".join("{}:\n  optional: true\n  label: {}\n  type: {}\n  control_type: {}\n".format(k, l, t, c) for k, l, t, c in (
+                    ("Lead_Email__c", "Lead Email", "string", "text"), ("CreatedById", "Created By ID", "string", "text"),
+                    ("CreatedDate", "Created Date", "date_time", "date_time"), ("Id", "Record ID", "string", "text")))
+                return "```yaml\n" + head + (body if self.object else "") + "```\n(page 1/1, 5 total)"
+        if tool == "recipe_builder_get_datapills" and args.get("for_step") in self.steps:
+            var = "search_sobjects_soql_{}".format(self.lookup_step())
+            return ("Datapills\n\n- {0}['records'] — Records (type: \"array\")\n- {0}['records'][0]['Id'] — Record ID (type: \"string\")\n"
+                    "- {0}['records'][0]['Name'] — Name (type: \"string\")\n\n(page 1/1, 3 total)").format(var)
+        return FakeMcp.call(self, tool, **args)
+SOQL_OPS = "**Actions** (3)\n- `search_sobjects`: Search records\n- `search_sobjects_soql`: Search records using SOQL query WHERE clause\n- `search_sobjects_soql_v2`: Search records using SOQL query\n"
+q_spec = {"name": "Search program interests from Salesforce", "connector": "salesforce", "object": "Interest__c",
+          "project_objects": ["Program_Interest__c"], "inputs": [{"name": "lead_email"}, {"name": "created_after"}], "returns": [{"name": "Id"}]}
+mq = QueryMcp(actions=SOQL_OPS, required=("sobject_name",))
+out_q = builder.build_skill(mq, q_spec, "snap", 123, connections=CONNS, shape="simple", returns_mode="record", lookup_style="query")
+steps_q = {n: (st["type"], st.get("action")) for n, st in mq.steps.items()}
+check("query build: guard, the filter variable, the query search, one return, else, ask (the throwaway step is gone)",
+      steps_q == {1: ("trigger", None), 2: ("if", None), 3: ("action", "declare_variable"), 4: ("action", "search_sobjects_soql"),
+                  5: ("action", "workflow_return_result"), 6: ("else", None), 7: ("action", "workflow_return_result")}
+      and mq.removed == [5], (steps_q, getattr(mq, "removed", None)))
+sets_q = [(st, path, m) for st, path, v, m in mq.set_fields]
+formula_q = [v for st, path, v, m in mq.set_fields if st == 3 and path == "value"]
+check("query build: the variable holds the formula (ruby), the search's query is that variable (datapill), the object is the project's",
+      (3, "value", "ruby") in sets_q and (4, "query", "datapill") in sets_q and "Lead_Email__c = " in formula_q[0]
+      and "CreatedDate >= " in formula_q[0]
+      and [v for st, path, v, m in mq.set_fields if st == 4 and path == "query"] == ["declare_variable_3['value']"]
+      and [v for st, path, v, m in mq.set_fields if st == 4 and path == "sobject_name"] == ["Program_Interest__c"], mq.set_fields)
+check("query build: pushed, returns the whole record, and the test knows what each input filters on",
+      out_q["save_status"] == "PLATFORM" and "whole record" in out_q["summary"], out_q)
+mq2 = QueryMcp(actions=SOQL_OPS, required=("sobject_name",))
+builder.build_skill(mq2, dict(q_spec, name="Search x from Salesforce", inputs=[{"name": "lead_email"}]), "snap", 123, connections=CONNS, shape="simple", returns_mode="record",
+                    lookup_style="search")
+check("search style: the structured search as before, no filter variable", not any(a == "declare_variable" for _t, a in
+      [(st["type"], st.get("action")) for st in mq2.steps.values()]))
+ck_q = builder.build_skill(QueryMcp(actions=SOQL_OPS, required=("sobject_name",)), q_spec, "snap", 123, connections=CONNS, shape="simple", returns_mode="record",
+                           lookup_style="query", yield_after=0)
+check("query build: the checkpoint says it is a query, so a later call lays the steps out the same way",
+      ck_q["checkpoint"].get("query_mode") is True)
+try:
+    builder.build_skill(QueryMcp(actions=SOQL_OPS, required=("sobject_name",)), dict(q_spec, project_objects=[], inputs=[{"name": "program_slug"}]), "snap", 123,
+                        connections=CONNS, shape="simple", returns_mode="record", lookup_style="query")
+    near_err = ""
+except builder.SkillUnsupported as exc:
+    near_err = str(exc)
+check("query build: an object that does not exist and no project hint: the error lists the close options for the repair",
+      "close ones: Program_Interest__c" in near_err, near_err)
+
+# 2026-12-09: hello questions - Integra writes ASK_ABOUT lines, the console keeps them, Confirm puts them on the projects
+raw_notes = ("Config table holds sync settings.\n"
+             "ASK_ABOUT Salesforce - EDS to SFDC Services EOI Sync - SCH => What does the EOI sync do? | 1. Show the field mapping of the EOI Lead recipe | "
+             "- Where does an EOI record go? | Which fields are skipped?\n"
+             "  * ask about marketing sfdc to braze => How does the Braze flow start? | x\n"
+             "Recipes move leads.\n")
+notes_q, asked_q = builder.split_ask_lines(raw_notes)
+check("split_ask_lines: the ASK_ABOUT lines leave the notes, the facts stay",
+      notes_q == "Config table holds sync settings.\nRecipes move leads." and "ASK_ABOUT" not in notes_q, notes_q)
+check("split_ask_lines: up to 3 cleaned questions per project (numbering and bullets gone), too-short ones dropped",
+      asked_q == {"Salesforce - EDS to SFDC Services EOI Sync - SCH": [
+          "What does the EOI sync do?", "Show the field mapping of the EOI Lead recipe", "Where does an EOI record go?"],
+          "marketing sfdc to braze": ["How does the Braze flow start?"]}, asked_q)
+check("split_ask_lines: no lines, nothing stored; None and empty are fine",
+      builder.split_ask_lines("just facts") == ("just facts", {}) and builder.split_ask_lines(None) == ("", {}))
+check("split_ask_lines: a flood of projects is cut to what fits the column, whole projects only",
+      len(json.dumps(builder.split_ask_lines("\n".join("ASK_ABOUT P{} => {}".format(i, " | ".join("Question number {} about project {}?".format(k, i) for k in range(3)))
+                                                        for i in range(60)))[1])) <= builder.ASK_COLUMN_MAX)
+PROJ_Q = [{"id": 1, "folder_id": 11, "name": "Salesforce - EDS to SFDC Services EOI Sync - SCH"},
+          {"id": 2, "folder_id": 12, "name": "Marketing - SFDC to Braze - Realtime"},
+          {"id": 3, "folder_id": 13, "name": "Salesforce - Slate Sync - NRT"}]
+check("project_for: same name aside from case and punctuation; a unique prefix; otherwise nothing",
+      builder.project_for("salesforce eds to sfdc services eoi sync sch", PROJ_Q)["id"] == 1
+      and builder.project_for("Marketing", PROJ_Q)["id"] == 2
+      and builder.project_for("Salesforce", PROJ_Q) is None and builder.project_for("Other", PROJ_Q) is None
+      and builder.project_for("", PROJ_Q) is None)
+done_q, count_q = builder.with_questions(PROJ_Q, asked_q)
+check("with_questions: put on the matching projects only; the input is not changed",
+      count_q == 2 and done_q[0]["questions"][0] == "What does the EOI sync do?" and len(done_q[1]["questions"]) == 1
+      and "questions" not in done_q[2] and "questions" not in PROJ_Q[0])
+keep_q, count_k = builder.with_questions([dict(PROJ_Q[0], questions=["Mine?"])], asked_q)
+check("with_questions: questions a project already has are kept", count_k == 0 and keep_q[0]["questions"] == ["Mine?"])
+huge_q = [dict(PROJ_Q[0], blob="x" * (builder.COLUMN_LIMIT - 120))]
+check("with_questions: a column that would overflow is left as it was",
+      builder.with_questions(huge_q, asked_q) == (huge_q, 0))
+
+task_plan = builder.integra_task(ROW, "draft:1.2", dict(STATE, job=builder.JOB_PLAN), ask_questions=True)
+check("plan task: asks for the hello questions only when on, for a new genie that is not data-tables-only",
+      "hello_questions: " in task_plan and "ASK_ABOUT" in task_plan
+      and "hello_questions" not in builder.integra_task(ROW, "draft:1.2", dict(STATE, job=builder.JOB_PLAN))
+      and "hello_questions" not in builder.integra_task(ROW, "draft:1.2", dict(STATE, job=builder.JOB_PLAN, add_to="x:C1"), ask_questions=True)
+      and "hello_questions" not in builder.integra_task(ROW, "draft:1.2", dict(STATE, job=builder.JOB_PLAN, data_tables_only=True), ask_questions=True)
+      and "hello_questions" not in builder.integra_task(ROW, "draft:1.2", dict(STATE, job=builder.JOB_SKILL), ask_questions=True))
+check("hello_questions input: on / off, blank = on",
+      [builder.hello_questions_mode(v) for v in ("off", " OFF ", "on", "", None, "x")] == ["off", "off", "on", "on", "on", "on"])
+
+stub_q = PlanStub(plan_row)
+stub_q.input = dict(stub_q.input, forge_project_knowledge=raw_notes)
+builder.handle_integra_result(stub_q)
+check("plan result: the notes part keeps the facts without the ASK lines, and the questions beside them",
+      stub_q.parts["notes"]["text"] == "Config table holds sync settings.\nRecipes move leads."
+      and stub_q.parts["notes"]["ask"] == asked_q, stub_q.parts.get("notes"))
+stub_n = PlanStub(plan_row)
+builder.handle_integra_result(stub_n)
+check("plan result: no ASK lines, no `ask` in the notes part", "ask" not in stub_n.parts["notes"])
+
+class QuestionCtx(object):
+    def __init__(self, notes, inputs=None):
+        self.notes, self.input, self.warnings = notes, inputs or {}, []
+    def part(self, name):
+        if isinstance(self.notes, Exception):
+            raise self.notes
+        return {"text": "t", "ask": self.notes} if name == "notes" else {}
+row_q = {"workato_projects": json.dumps(PROJ_Q)}
+got_q = builder.hello_question_fields(QuestionCtx(asked_q), row_q)
+check("Confirm: the genie row's projects get the questions (as the list the responder reads)",
+      [p.get("questions") for p in got_q["workato_projects"]][:2] == [asked_q[list(asked_q)[0]], asked_q[list(asked_q)[1]]]
+      and "questions" not in got_q["workato_projects"][2])
+check("Confirm: switch off, no questions, a table error: nothing added, never an error",
+      builder.hello_question_fields(QuestionCtx(asked_q, {"hello_questions": "off"}), row_q) == {}
+      and builder.hello_question_fields(QuestionCtx({}), row_q) == {}
+      and builder.hello_question_fields(QuestionCtx(None), row_q) == {}
+      and builder.hello_question_fields(QuestionCtx(builder.StepError("HTTP 503")), row_q) == {})
+qe = QuestionCtx(builder.StepError("HTTP 503"))
+builder.hello_question_fields(qe, row_q)
+check("Confirm: a table error is a warning", qe.warnings and "hello questions" in qe.warnings[0])
+
+# 2026-12-09: editing a genie's instructions from Slack (split / join, the editor's screens and handlers)
+import random as _random
+
+_rng = _random.Random(7)
+_bits = ["# What's my job?", "## Sub", "text line", "", "  ", "\n", "```", "# in fence", "- item", "x" * 3500, "word " * 900,
+         "<!-- genie-console:build abc -->", builder.KB_SECTION_START, builder.KB_SECTION_END, "# Your knowledge base",
+         "Para one.\n\nPara two.", "\r"]
+_bad = 0
+for _n in range(1500):
+    _t = "".join(_rng.choice(_bits) + _rng.choice(["", "\n", "\n\n", " "]) for _ in range(_rng.randint(0, 14)))
+    _segs = builder.split_instructions(_t)
+    _bad += builder.join_instructions(_segs) != _t
+    _bad += sum(1000 for _s in _segs if _s["kind"] == "edit" and len(_s["text"]) > builder.INSTR_PART_MAX)
+check("instructions: joining the split gives back any text exactly, and no part is over the limit", _bad == 0, _bad)
+
+KBX = {"id": "kb1", "name": "K", "about": "a", "use_when": "u"}
+REAL = builder.genie_instructions({"persona": "support", "workato_projects": '[{"name":"P"}]', "genie_purpose": "help"},
+                                  "draft:1.2", kb=KBX)
+REAL_SEGS = builder.split_instructions(REAL)
+UNITS = builder.edit_units(REAL_SEGS)
+check("instructions: every section of a genie Integra built is a part, in order: skills and the knowledge base have their own",
+      [l for _i, l in UNITS] == ["1. What's my job?", "2. Who will need my help?", "3. How do I get things done?",
+                                "4. What skills do I have?", "5. What should I avoid?", "6. What results do you want me to track?",
+                                "7. How should I talk to people?", "8. Any extra tips?", "9. Your knowledge base: check it first"], UNITS)
+_kept = "".join(sg["text"] for sg in REAL_SEGS if sg["kind"] == "keep")
+check("instructions: only the console's marker comments are kept (the two around the knowledge base, the build marker), never parts",
+      builder.KB_SECTION_START in _kept and builder.KB_SECTION_END in _kept and "genie-console:build draft:1.2" in _kept
+      and "You have a knowledge base" not in _kept and "You have a knowledge base" in REAL_SEGS[UNITS[8][0]]["text"])
+_kb_unit = UNITS[8][0]
+_kb_edit = builder.with_segment_text(REAL_SEGS, _kb_unit, "Use the runbook for sync rules.")
+check("instructions: the knowledge-base part can be edited, and the console still finds its section to rewrite afterwards",
+      "Use the runbook for sync rules." in _kb_edit and _kb_edit.count(builder.KB_SECTION_START) == 1
+      and builder.with_kb_section(_kb_edit, KBX).count("You have a knowledge base") == 1
+      and "Use the runbook" not in builder.with_kb_section(_kb_edit, KBX))
+_fenced = "# One\nbody\n```\n# not a heading\n```\n# Two\nmore"
+check("instructions: a # line inside a code fence is not a heading",
+      [l for _i, l in builder.edit_units(builder.split_instructions(_fenced))] == ["1. One", "2. Two"])
+_long = "# Big\n" + "\n\n".join("Paragraph {} ".format(n) + "word " * 120 for n in range(12))
+_long_segs = builder.split_instructions(_long)
+_long_units = builder.edit_units(_long_segs)
+check("instructions: a long section is cut at blank lines into parts that each fit a text box",
+      len(_long_units) > 1 and _long_units[0][1].startswith("1. Big (part 1 of") and _long_units[-1][1].endswith("of {})".format(len(_long_units)))
+      and builder.join_instructions(_long_segs) == _long
+      and all(len(_long_segs[i]["text"]) <= builder.INSTR_PART_MAX for i, _l in _long_units))
+_edited = builder.with_segment_text(REAL_SEGS, UNITS[1][0], "People in the channel.")
+_after = builder.split_instructions(_edited)
+check("instructions: changing one part changes nothing else (heading, other parts, kb block, marker)",
+      [sg["text"] for sg in _after if sg["text"] != "People in the channel."] ==
+      [sg["text"] for sg in REAL_SEGS if sg is not REAL_SEGS[UNITS[1][0]]]
+      and "People in the channel." in _edited and _edited.count("# Who will need my help?") == 1)
+check("instructions: opening text before the first heading is a part; no headings at all is one part; empty text has none",
+      [l for _i, l in builder.edit_units(builder.split_instructions("You are a helper.\n\n# Rules\nBe brief."))] == ["1. Opening text", "2. Rules"]
+      and len(builder.edit_units(builder.split_instructions("Just text."))) == 1 and builder.edit_units(builder.split_instructions("")) == [])
+check("check_instruction_text: trimmed text passes; empty, too long and console markers are refused",
+      builder.check_instruction_text("  ok\r\nthere ") == ("ok\nthere", None)
+      and builder.check_instruction_text("   ")[0] is None and builder.check_instruction_text("x" * 3001)[0] is None
+      and "genie-console" in builder.check_instruction_text("a <!-- genie-console:knowledge-base --> b")[1])
+_i1 = UNITS[0][0]
+check("find_unit: found by number and text hash; a changed text, a wrong number or a number out of range is None",
+      builder.find_unit(REAL_SEGS, 0, builder.text_hash(REAL_SEGS[_i1]["text"])) == _i1
+      and builder.find_unit(REAL_SEGS, 0, "deadbeef") is None and builder.find_unit(REAL_SEGS, 1, builder.text_hash(REAL_SEGS[_i1]["text"])) is None
+      and builder.find_unit(REAL_SEGS, 99, "x") is None and builder.find_unit(REAL_SEGS, -1, "x") is None)
+check("edit_instructions input: on / off, blank = on",
+      [builder.edit_instructions_mode(v) for v in ("off", " OFF ", "on", "", None, "x")] == ["off", "off", "on", "on", "on", "on"])
+
+# --- the screens
+_pick = builder.instr_picker_blocks("SNAP:C1", REAL_SEGS, note="a note")
+_sel = [b for b in _pick if b.get("type") == "input"][0]
+check("picker: a dropdown of the parts (values 0..n-1), Edit / Download / Back, within Slack's limits",
+      _sel["block_id"] == "gc_instr_pick" and [o["value"] for o in _sel["element"]["options"]] == [str(n) for n in range(9)]
+      and action_ids(_pick) == [builder.ACTION_INSTR_EDIT, builder.ACTION_INSTR_ADD, builder.ACTION_INSTR_SYNC, builder.ACTION_INSTR_FILE, builder.ACTION_MANAGE_DONE]
+      and all(len(o["text"]["text"]) <= 75 for o in _sel["element"]["options"]) and "a note" in json.dumps(_pick))
+check("picker: says only the marker lines are fixed, and warns that the knowledge-base part is rewritten when a knowledge base is added",
+      "console's marker lines" in json.dumps(_pick) and "written again" in json.dumps(_pick)
+      and "written again" not in json.dumps(builder.instr_picker_blocks("SNAP:C1", builder.split_instructions("# One\nbody"))))
+check("picker: no parts, no dropdown and no Edit button",
+      action_ids(builder.instr_picker_blocks("SNAP:C1", [])) == [builder.ACTION_INSTR_ADD, builder.ACTION_INSTR_SYNC, builder.ACTION_INSTR_FILE, builder.ACTION_MANAGE_DONE])
+_form = builder.instr_form_blocks("SNAP:C1", 3, "4. What should I avoid?", "Guessing.", "abcd1234")
+_box = [b for b in _form if b.get("type") == "input"][0]["element"]
+check("form: a multiline box of at most 3,000 characters with the text in it; Save carries the key, the part and its hash",
+      _box["multiline"] and _box["max_length"] == 3000 and _box["initial_value"] == "Guessing."
+      and [e["value"] for b in _form if b["type"] == "actions" for e in b["elements"]][0] == "SNAP:C1|3|abcd1234")
+_conf = json.dumps(builder.instr_confirm_blocks("SNAP:C1", "4. Avoid", "old ``` text", "new text\nline 2"))
+check("confirm: now and new in code blocks (a triple backtick inside cannot break them), the line change, Apply and Cancel",
+      "old ''' text" in _conf and "+2 lines, -1 line" in _conf
+      and action_ids(builder.instr_confirm_blocks("SNAP:C1", "x", "a", "b")) == [builder.ACTION_INSTR_APPLY, builder.ACTION_INSTR])
+
+# --- Workato read / write with a fake API
+class FakeWorkato(object):
+    def __init__(self, text):
+        self.text, self.puts, self.fail_put, self.drop_write, self.no_field = text, [], "", False, False
+    def __call__(self, url, headers, payload=None, method="GET"):
+        if method == "PUT":
+            self.puts.append(payload)
+            if self.fail_put:
+                return None, self.fail_put
+            if not self.drop_write:
+                self.text = payload["instructions"]
+            return {"data": {}}, None
+        if "/agentic/skills" in url:
+            if getattr(self, "skills_error", ""):
+                return None, self.skills_error
+            return {"data": list(getattr(self, "skills", []))}, None
+        return ({"data": {}} if self.no_field else {"data": {"instructions": self.text}}), None
+
+_real_request = builder._request
+
+class Ctx(object):
+    """Just enough of Context for the instructions editor: the real read / write, a fake table, Slack and clicks."""
+    read_instructions, write_instructions = builder.Context.read_instructions, builder.Context.write_instructions
+    attached_skills = builder.Context.attached_skills
+    audit = builder.Context.audit
+    def __init__(self, row=None, user="U1", state=None, arg="", **inputs):
+        self.row = dict(row or GENIE, forge_state=json.dumps({}))
+        self.key, self.warnings, self.result, self.input = "SNAP:C1", [], {}, inputs
+        self.workato_token, self.dry_run = "t", False
+        self.click = {"key": "SNAP:C1", "user_id": user, "channel": "C1", "message_ts": "9.9", "thread_ts": "1.2",
+                      "state": state or {}, "blocks": [], "arg": arg, "action_id": ""}
+        self.shown, self.posted, self.saved, self.rows, self.uploads, self.upload_error = [], [], [], {}, [], ""
+        self.table = type("T", (), {"written": []})()
+        outer = self
+        class Slack(object):
+            def post(self, channel, thread, text, blocks, attachments=None): outer.posted.append((text, blocks)); return "5.5"
+            def upload_file(self, *a): outer.uploads.append(a); return outer.upload_error
+        self.slack = Slack()
+    def load(self, key, required=True):
+        return self.row if key == "SNAP:C1" else self.rows.get(key)
+    def require_manager(self, row): return builder.Context.require_manager(self, row)
+    def show(self, text, blocks): self.shown.append((text, blocks))
+    def save(self, row, fields):
+        self.table.written.append(sorted(fields))                  # the real table counts its writes: audit keys use the count
+        if row is None:
+            self.rows[fields["record_key"]] = dict(fields, forge_state=json.dumps(fields["forge_state"])); return
+        state = fields.get("forge_state")
+        row.update(fields)
+        if isinstance(state, dict):
+            row["forge_state"] = json.dumps(state)
+    def last(self): return json.dumps(self.shown[-1][1])
+
+def with_workato(text, fn):
+    fake = FakeWorkato(text)
+    builder._request = fake
+    try:
+        return fake, fn(fake)
+    finally:
+        builder._request = _real_request
+
+def pick_state(n): return {"gc_instr_pick": {"gc_instr_pick_select": {"selected_option": {"value": str(n)}}}}
+def text_state(t): return {"gc_instr_text": {"gc_instr_text_input": {"value": t}}}
+
+def flow(text, new_text, part=1, mid=None):
+    """open -> pick -> save -> apply with a fake Workato; returns (fake, ctx, outcomes)."""
+    ctx = Ctx(state=pick_state(part))
+    def run(fake):
+        out = {}
+        out["open"] = builder.handle_instr(ctx)
+        builder.handle_instr_edit(ctx)
+        segs = builder.split_instructions(text)
+        idx = builder.edit_units(segs)[part][0]
+        ctx.click["arg"] = "{}|{}".format(part, builder.text_hash(segs[idx]["text"]))
+        ctx.click["state"] = text_state(new_text)
+        builder.handle_instr_save(ctx)
+        out["pending"] = builder.integra_state(ctx.row).get("pending_instr")
+        if mid:
+            mid(fake)
+        builder.handle_instr_apply(ctx)
+        return out
+    fake, out = with_workato(text, run)
+    return fake, ctx, out
+
+_fake, _c, _out = flow(REAL, "People in the Slack channel who know their own work.")
+check("editor flow: open, pick, save, apply writes only the picked part to Workato and reads it back",
+      _fake.text == builder.with_segment_text(REAL_SEGS, UNITS[1][0], "People in the Slack channel who know their own work.")
+      and len(_fake.puts) == 1 and _fake.text.count("# Who will need my help?") == 1 and builder.KB_SECTION_START in _fake.text
+      and "genie-console:build draft:1.2" in _fake.text, _fake.text[:200])
+check("editor flow: the confirm card shows before and after; the pending text is gone after Apply",
+      "Apply this change?" in [t for t, _b in _c.shown] and "People in the Slack channel" in json.dumps(_c.shown[-3][1])
+      and _out["pending"]["new"].startswith("People in") and "pending_instr" not in json.loads(_c.row["forge_state"]))
+_audit = [json.loads(r["forge_state"]) for r in _c.rows.values()]
+check("editor flow: audited with the old and new text of the part, and the thread gets a Restore previous button",
+      len(_audit) == 1 and _audit[0]["instr"]["old"].startswith("People in the Slack channel asking") and _audit[0]["instr"]["new"].startswith("People in the Slack channel who")
+      and _c.posted and builder.ACTION_INSTR_RESTORE in action_ids(_c.posted[0][1]), _audit)
+
+# restore: back to the original, then a second restore does nothing
+_akey = list(_c.rows)[0]
+_c.click["arg"] = _akey
+_fake2, _ = with_workato(_fake.text, lambda f: (builder.handle_instr_restore(_c), setattr(f, "after1", f.text), setattr(f, "first_note", _c.last()),
+                                              builder.handle_instr_restore(_c)))
+check("restore: the part is put back exactly (the whole text equals the original), the reply is a plain note, and a second restore changes nothing",
+      _fake2.after1 == REAL and _fake2.text == REAL and len(_fake2.puts) == 1 and "no longer reads" in _c.last()
+      and "is back as it was, by <@U1>" in _fake2.first_note and action_ids(_c.shown[-1][1]) == [])
+_c.rows = {"audit:x:1": {"forge_state": json.dumps({"genie": "OTHER:C9", "instr": {"unit": 1, "new": "a", "old": "b"}})}}
+_c.click["arg"] = "audit:x:1"
+with_workato(REAL, lambda f: builder.handle_instr_restore(_c))
+_other = "isn't in the log" in _c.last()
+_c.click["arg"] = "SNAP:C1"
+with_workato(REAL, lambda f: builder.handle_instr_restore(_c))
+check("restore: another genie's log row, or a key that is not a log row, is refused with a message",
+      _other and "isn't in the log" in _c.last())
+
+# races and refusals
+def edited_in_workato(f): f.text = f.text.replace("Plain, short", "Plain and short")
+_f3, _c3, _o3 = flow(REAL, "New text here.", part=6, mid=edited_in_workato)
+check("a change made in Workato between Save and Apply is not overwritten: nothing is written",
+      not _f3.puts and "changed in Workato while you were confirming" in _c3.last(), _c3.last()[:300])
+_c4 = Ctx(state=text_state("New text."), arg="1|00000000")
+_f4, _ = with_workato(REAL, lambda f: builder.handle_instr_save(_c4))
+check("Save: a form built from an older text (hash differs) writes nothing and says so",
+      not _f4.puts and "changed in Workato while this form was open" in _c4.last() and "pending_instr" not in _c4.row["forge_state"])
+_c5 = Ctx(user="U9", state=pick_state(0))
+try:
+    with_workato(REAL, lambda f: builder.handle_instr(_c5)); _refused = ""
+except builder.StepError as _e:
+    _refused = str(_e)
+check("only the creator or a project owner can open it", "Only the person who created" in _refused)
+for _what, _row in (("not live yet", dict(GENIE, status="draft")), ("no genie id", dict(GENIE, id=""))):
+    try:
+        with_workato(REAL, lambda f: builder.handle_instr(Ctx(row=_row))); _msg = ""
+    except builder.StepError as _e:
+        _msg = str(_e)
+    check("refused when the genie is " + _what, "Confirm the genie" in _msg, _msg)
+builder.MANAGE_INSTRUCTIONS = False
+try:
+    with_workato(REAL, lambda f: builder.handle_instr(Ctx())); _msg = ""
+except builder.StepError as _e:
+    _msg = str(_e)
+_hidden = builder.ACTION_INSTR not in action_ids(builder.manage_blocks("SNAP:C1", GENIE, []))
+builder.MANAGE_INSTRUCTIONS = True
+check("edit_instructions off: the editor is refused and the manage card has no Edit instructions button", "switched off" in _msg and _hidden)
+check("no button for a genie that is not live or has no id, a button for a live one",
+      builder.ACTION_INSTR not in action_ids(builder.manage_blocks("SNAP:C1", dict(GENIE, id=""), []))
+      and builder.ACTION_INSTR not in action_ids(builder.manage_blocks("SNAP:C1", dict(GENIE, status="draft"), []))
+      and builder.ACTION_INSTR in action_ids(builder.manage_blocks("SNAP:C1", GENIE, [])))
+_c6 = Ctx(state={"gc_instr_pick": {"gc_instr_pick_select": {}}})
+with_workato(REAL, lambda f: builder.handle_instr_edit(_c6))
+check("Edit this part without picking one: asks to pick first", "Pick a part first." in _c6.last())
+_c7 = Ctx(state=text_state("   "), arg="0|{}".format(builder.text_hash(REAL_SEGS[UNITS[0][0]]["text"])))
+with_workato(REAL, lambda f: builder.handle_instr_save(_c7))
+check("Save an empty text: the form comes back with the reason and nothing is kept", "can't be empty" in _c7.last() and "pending_instr" not in _c7.row["forge_state"])
+_c8 = Ctx(state=text_state(REAL_SEGS[UNITS[0][0]]["text"] + "\n"), arg="0|{}".format(builder.text_hash(REAL_SEGS[UNITS[0][0]]["text"])))
+_f8, _ = with_workato(REAL, lambda f: builder.handle_instr_save(_c8))
+check("Save the same text: 'unchanged', no confirm card, no write", "That part is unchanged." in _c8.last() and not _f8.puts)
+_c9 = Ctx(state=text_state("x <!-- genie-console:build zzz --> y"), arg="0|{}".format(builder.text_hash(REAL_SEGS[UNITS[0][0]]["text"])))
+with_workato(REAL, lambda f: builder.handle_instr_save(_c9))
+check("Save text with a console marker in it: refused, the form comes back", "genie-console:" in _c9.last() and "pending_instr" not in _c9.row["forge_state"])
+
+# the real write: guards
+_cw = Ctx()
+_fw, _r1 = with_workato(REAL, lambda f: _cw.write_instructions("gin-abc", "new text", REAL))
+check("write: the text goes in and is read back", _r1 == "" and _fw.text == "new text")
+_fw, _r2 = with_workato("changed meanwhile", lambda f: _cw.write_instructions("gin-abc", "new text", REAL))
+check("write: not when Workato's text is no longer the one the edit was made on", "changed in Workato" in _r2 and not _fw.puts)
+_fw, _r3 = with_workato(REAL, lambda f: _cw.write_instructions("gin-abc", "   ", REAL))
+check("write: never an empty text", "empty" in _r3 and not _fw.puts)
+_fw = FakeWorkato(REAL); _fw.fail_put = "HTTP 403 PUT www.workato.com: no"; builder._request = _fw
+_r4 = _cw.write_instructions("gin-abc", "new", REAL); builder._request = _real_request
+check("write: a refused PUT is reported and nothing is claimed", "403" in _r4)
+_fw = FakeWorkato(REAL); _fw.drop_write = True; builder._request = _fw
+_r5 = _cw.write_instructions("gin-abc", "new", REAL); builder._request = _real_request
+check("write: Workato not keeping the text is caught by the read-back", "did not keep" in _r5)
+_fw = FakeWorkato(REAL); _fw.no_field = True; builder._request = _fw
+_r6 = _cw.read_instructions("gin-abc"); builder._request = _real_request
+check("read: an answer with no instructions field is an error, not an empty text", _r6[0] == "" and "no instructions" in _r6[1]
+      and _cw.read_instructions("not-a-genie")[1] == "this setup has no genie ID")
+
+# the file download
+_cf = Ctx()
+_ff, _ = with_workato(REAL, lambda f: builder.handle_instr_file(_cf))
+check("download: the full text goes to the thread as a .md file named after the keyword, and the card says so",
+      _cf.uploads and _cf.uploads[0][2] == "SNAP-instructions.md" and _cf.uploads[0][3] == REAL and "attached in this thread" in _cf.last())
+_cf = Ctx(); _cf.upload_error = "missing_scope"
+with_workato(REAL, lambda f: builder.handle_instr_file(_cf))
+check("download: without files:write the card says so and the parts can still be edited",
+      "files:write" in _cf.last() and "missing_scope" in _cf.last() and builder.ACTION_INSTR_EDIT in action_ids(_cf.shown[-1][1]))
+
+# Slack.upload_file against a fake Slack
+_calls = []
+def fake_slack_request(url, headers, payload=None, method="GET"):
+    _calls.append(url.split("?")[0].rsplit("/", 1)[-1])
+    if "getUploadURLExternal" in url:
+        return {"ok": True, "upload_url": "https://files.slack.test/up", "file_id": "F1"}, None
+    return {"ok": True}, None
+class _Resp(object):
+    def __enter__(self): return self
+    def __exit__(self, *a): return False
+    def read(self): return b"ok"
+_real_open = builder.urllib.request.urlopen
+builder.urllib.request.urlopen = lambda req, timeout=0: _Resp()
+builder._request = fake_slack_request
+_sl = builder.Slack("xoxb-test")
+_up = _sl.upload_file("C1", "1.2", "a.md", "hello", "A")
+builder._request = lambda url, headers, payload=None, method="GET": ({"ok": False, "error": "missing_scope"}, None)
+_up2 = _sl.upload_file("C1", "1.2", "a.md", "hello", "A")
+builder._request, builder.urllib.request.urlopen = _real_request, _real_open
+check("Slack.upload_file: get a URL, send the bytes, complete it; a Slack refusal comes back as its reason",
+      _up == "" and _calls == ["files.getUploadURLExternal", "files.completeUploadExternal"] and _up2 == "missing_scope", (_up, _calls, _up2))
+
+# audit: returns its key and keeps the extra
+_ca = Ctx()
+_ca.save = lambda row, fields: _ca.rows.__setitem__(fields["record_key"], fields)
+_k1 = _ca.audit(GENIE, "x", {"instr": {"old": "a"}})
+check("audit: returns the key of the row it wrote; the extra is kept inside it",
+      _k1.startswith("audit:") and _ca.rows[_k1]["forge_state"]["instr"] == {"old": "a"} and _ca.rows[_k1]["forge_state"]["what"] == "x")
+def _boom(row, fields): raise builder.StepError("Could not save: full")
+_ca.save = _boom
+_soft = _ca.audit(GENIE, "x", {"instr": {}})
+try:
+    _ca.audit(GENIE, "y"); _raised = False
+except builder.StepError:
+    _raised = True
+check("audit: a failed write of an instructions change is a warning (the change is already made); a plain audit still raises",
+      _soft == "" and bool(_ca.warnings) and _raised)
+
+# 2026-12-09: a plan covers every system the recipes work with (the Airtable genie whose picker held only Salesforce skills)
+AT_RECIPE = {"id": 70317109, "name": "SFDC to Airtable Upsert Opportunity", "running": True, "code": json.dumps({
+    "provider": "salesforce", "keyword": "trigger", "name": "updated_record", "input": {"sobject_name": "Opportunity"},
+    "block": [{"provider": "airtable", "keyword": "action", "name": "search_records",
+               "input": {"base_id": "apphq2KmGz2HtzUZu", "table_id": "tblDzBbwG1vyTBsMT", "limit": 1},
+               "dynamicPickListSelection": {"base_id": "All Content Base", "table_id": "Programs"}}]})}
+at_facts = {"selected": {}, "used": {}, "set": {}}
+at_text, _skill = builder.digest_recipe(AT_RECIPE, {}, at_facts)
+check("digest: the readable name of a choice is shown after its ID (an Airtable table by its name)",
+      "table_id=tblDzBbwG1vyTBsMT (Programs)" in at_text and "base_id=apphq2KmGz2HtzUZu (All Content Base)" in at_text
+      and at_facts["labels"] == {("airtable", "tbldzbbwg1vytbsmt"): "Programs"}, at_text)
+check("digest: a choice with no readable name, or one equal to its value, is shown as before",
+      "(Opportunity)" not in at_text and "sobject_name=Opportunity" in at_text)
+at_facts["selected"][("airtable", "tblDzBbwG1vyTBsMT")] = {"Name", "Status"}
+check("digest fields: the group says which table it is", "selected airtable tblDzBbwG1vyTBsMT (Programs)" in builder.digest_fields(at_facts))
+
+builder._request = lambda url, headers, payload=None, method="GET": ({"id": 70317109, "code": AT_RECIPE["code"], "name": "x"}, None)
+class LabelCtx(object):
+    workato_token, warnings = "t", []
+st_lab = {}
+builder.project_read_actions(LabelCtx(), {"recipes": json.dumps([{"id": 70317109, "name": "x"}])}, st_lab)
+builder._request = _keep
+check("project_read_actions keeps the readable names as project_labels (app|object)",
+      st_lab["project_labels"] == {"airtable|tbldzbbwg1vytbsmt": "Programs"} and "airtable|tbldzbbwg1vytbsmt" in st_lab["project_touch"], st_lab)
+
+check("a table's readable name becomes one record word: Programs -> program, Categories -> category, Addresses -> address, Status stays",
+      [builder.record_word_of("tblX", s) for s in ("Programs", "Content Programs", "Categories", "Addresses", "Status", "Vendors")]
+      == ["program", "content_program", "category", "address", "status", "vendor"]
+      and builder.record_word_of("tblX", "People") == "person"
+      and builder.record_word_of("SBQQ__Quote__c") == "quote" and builder.record_word_of("Content_Management__c", "") == "content_management")
+
+AT_PROJ = {"project_reads": {"salesforce|opportunity": "search_sobjects", "airtable|tbldzbbwg1vytbsmt": "search_records"},
+           "project_touch": {"salesforce|opportunity": [1, 2], "salesforce|user": [3], "salesforce|vendor__c": [4],
+                             "airtable|tbldzbbwg1vytbsmt": [1, 5, 6], "airtable|tblxmtu4wh4gmip2o": [4]},
+           "project_fields": {"airtable|tbldzbbwg1vytbsmt": ["fldYksaIfUwSKogdk", "Name", "Status", "base_id", "fieldsToMergeOn", "typecast"], "salesforce|opportunity": ["Id", "Name"]},
+           "project_objects": {"salesforce|opportunity": "Opportunity", "salesforce|user": "User", "salesforce|vendor__c": "Vendor__c",
+                               "airtable|tbldzbbwg1vytbsmt": "tblDzBbwG1vyTBsMT", "airtable|tblxmtu4wh4gmip2o": "tblXMTU4WH4gMIP2O"},
+           "project_labels": {"airtable|tbldzbbwg1vytbsmt": "Programs", "airtable|tblxmtu4wh4gmip2o": "Vendors"}}
+at_plan, _n = builder.python_plan(ReadsCtx(), {}, dict(AT_PROJ), only_apps={"airtable"}, per_app=3)
+check("python_plan for one system: Airtable tables are named from their readable names, no opaque field IDs as returns",
+      [e["name"] for e in at_plan] == ["Get program from Airtable", "Get vendor from Airtable"]
+      and at_plan[0]["object"] == "tblDzBbwG1vyTBsMT" and [r["name"] for r in at_plan[0]["returns"]] == ["Name", "Status"], at_plan)   # no field IDs, no step settings
+check("python_plan: per_app caps one system's entries; only_apps leaves the others out",
+      len(builder.python_plan(ReadsCtx(), {}, dict(AT_PROJ), only_apps={"airtable"}, per_app=1)[0]) == 1
+      and {e["connector"] for e in builder.python_plan(ReadsCtx(), {}, dict(AT_PROJ))[0]} == {"airtable", "salesforce"})
+
+SF_ONLY = [{"name": n, "connector": "salesforce", "object": o, "inputs": [{"name": "x_id"}]}
+           for n, o in (("Get opportunity from Salesforce", "Opportunity"), ("Get user from Salesforce", "User"), ("Get vendor from Salesforce", "Vendor__c"))]
+done_plan, done_notes = builder.complete_plan(ReadsCtx(), {}, dict(AT_PROJ), list(SF_ONLY))
+check("complete_plan: a plan with Salesforce only gets the Airtable skills added, and says so",
+      [e["name"] for e in done_plan] == [e["name"] for e in SF_ONLY] + ["Get program from Airtable", "Get vendor from Airtable"]
+      and any("2 skills added for Airtable" in n for n in done_notes), (done_plan, done_notes))
+both = SF_ONLY + [{"name": "Find program from Airtable", "connector": "airtable", "object": "tblDzBbwG1vyTBsMT"}]
+check("complete_plan: a plan that already covers every system is left as it is",
+      builder.complete_plan(ReadsCtx(), {}, dict(AT_PROJ), list(both)) == (both, []))
+dup_plan, dup_notes = builder.complete_plan(ReadsCtx(), {}, dict(AT_PROJ, existing=["Get user from Salesforce", "Get vendor from Salesforce"]), list(SF_ONLY))
+check("complete_plan, add skills: skills the genie already has are dropped, and the missing system is still added",
+      [e["name"] for e in dup_plan][:1] == ["Get opportunity from Salesforce"] and "Get user from Salesforce" not in [e["name"] for e in dup_plan]
+      and "Get program from Airtable" in [e["name"] for e in dup_plan] and any("already has" in n for n in dup_notes), (dup_plan, dup_notes))
+only_dupes, _nn = builder.complete_plan(ReadsCtx(), {}, dict(AT_PROJ, existing=["Get opportunity from Salesforce", "Get user from Salesforce",
+                                                                            "Get vendor from Salesforce"]), list(SF_ONLY))
+check("complete_plan, add skills where everything Integra planned is already there: the missing Airtable skills are still offered",
+      [e["name"] for e in only_dupes] == ["Get program from Airtable", "Get vendor from Airtable"])
+check("complete_plan: a system the genie already has a skill for is not missing",
+      builder.complete_plan(ReadsCtx(), {}, dict(AT_PROJ, existing=["Get program from Airtable"]), list(SF_ONLY))[0] == SF_ONLY)
+check("complete_plan: never raises (a broken state is a warning and the plan stays)",
+      builder.complete_plan(ReadsCtx(), {}, {"project_touch": "bad", "project_reads": {}}, list(SF_ONLY))[0] == SF_ONLY)
+
+many = ([{"name": "S{}".format(n), "connector": "salesforce", "object": "O{}".format(n)} for n in range(18)]
+        + [{"name": "A{}".format(n), "connector": "airtable", "object": "T{}".format(n)} for n in range(4)])
+cut = builder.balanced(many, 20)
+check("balanced: over the limit, every system keeps its share in turn (not the first 20 by order), the order is kept",
+      len(cut) == 20 and sum(1 for e in cut if e["connector"] == "airtable") == 4 and [e["name"] for e in cut if e["connector"] == "salesforce"] == ["S{}".format(n) for n in range(16)]
+      and [e["name"] for e in cut] == [e["name"] for e in many if e in cut], [e["name"] for e in cut])
+check("balanced: under the limit nothing changes; with three systems each gets a third", builder.balanced(many[:5], 20) == many[:5]
+      and sorted({e["connector"] for e in builder.balanced(many + [{"name": "N", "connector": "netsuite"}], 3)}) == ["airtable", "netsuite", "salesforce"])
+check("plan_systems input: on / off, blank = on",
+      [builder.plan_systems_mode(v) for v in ("off", " OFF ", "on", "", None, "x")] == ["off", "off", "on", "on", "on", "on"])
+check("plan_notes_line: nothing, or one info line", builder.plan_notes_line([]) == "" and "Skills added" in builder.plan_notes_line(["skills added x"]))
+
+# the plan result: Integra's Salesforce-only plan gets the Airtable skills, the picker shows them
+class SysPlan(FallbackPlan):
+    def done(self, text): self.said.append(text)
+    def post(self, text, blocks, attachments=None): self.posted_blocks = blocks
+sf_json = json.dumps(SF_ONLY)
+def run_sys(inputs=None, state=None):
+    c = SysPlan(dict(ROW, status=builder.STATUS_BUILDING, forge_state=json.dumps(dict(AT_PROJ, job=builder.JOB_PLAN, skill_mode="pick", **(state or {})))),
+                dict({"forge_status": "success", "forge_plan_json": sf_json, "forge_summary": "", "forge_project_knowledge": "Facts."}, **(inputs or {})))
+    c.said = []; c.posted_blocks = []
+    builder.handle_integra_result(c)
+    return c
+sc = run_sys()
+st_sys = sc.saved.get("forge_state") or {}
+check("the plan result: the Airtable skills are in the plan and the picker, and the card says the console added them",
+      [e["name"] for e in st_sys.get("plan") or []] == [e["name"] for e in SF_ONLY] + ["Get program from Airtable", "Get vendor from Airtable"]
+      and "Get program from Airtable" in json.dumps(sc.posted_blocks) and any("added for Airtable" in t for t in sc.said)
+      and any(w.startswith("plan: ") for w in sc.warnings) and "added for Airtable" in st_sys.get("plan_notes", ""), (st_sys.get("plan"), sc.said))
+off = run_sys({"plan_systems": "off"})
+check("plan_systems off: Integra's plan as it comes", [e["name"] for e in (off.saved.get("forge_state") or {}).get("plan") or []] == [e["name"] for e in SF_ONLY])
+add = run_sys(state={"add_to": "AIRFORCE:C1", "existing": ["Get opportunity from Salesforce", "Get user from Salesforce", "Get vendor from Salesforce"]},
+              inputs={"forge_plan_json": "[]", "forge_summary": "Every object already has a skill."})
+st_add = add.saved.get("forge_state") or {}
+check("Add skills where Integra says nothing is missing but a system has no skill: the picker offers the missing system",
+      [e["name"] for e in st_add.get("plan") or []] == ["Get program from Airtable", "Get vendor from Airtable"] and st_add.get("choosing") is True
+      and not any("doesn't already have" in t for t in add.said), (st_add.get("plan"), add.said))
+# 2026-12-09: skills and what the genie knows are sections of their own; the buttons say what they edit
+_g = builder.genie_instructions(GROW, "draft:1.2", ATT, "- Quotes sync to Sales Orders.", SHARED, KB)
+_gp = {h: _g.find(h) for h in ("# How do I get things done?", "# What skills do I have?", "# What do I know about these projects?", "# What should I avoid?")}
+check("instructions built for a new genie: How -> Skills -> What I know -> Avoid, the skills and the notes each under their own heading",
+      list(_gp.values()) == sorted(_gp.values()) and min(_gp.values()) >= 0
+      and "Get quote from Salesforce" in _g[_gp["# What skills do I have?"]:_gp["# What do I know about these projects?"]]
+      and "Quotes sync to Sales Orders." in _g[_gp["# What do I know about these projects?"]:_gp["# What should I avoid?"]]
+      and "Get quote from Salesforce" not in _g[_gp["# How do I get things done?"]:_gp["# What skills do I have?"]])
+_g0 = builder.genie_instructions(GROW, "draft:1.2", (), "", (), None)
+check("instructions built with no notes and no skills: no 'What do I know' section, the skills section says so",
+      "# What do I know about these projects?" not in _g0 and "You have no lookup skills" in _g0.split("# What skills do I have?")[1].split("# What should I avoid?")[0])
+check("button names: 'Edit description' stays the short summary, the long text is 'Edit job instructions'",
+      [e["text"]["text"] for b in builder.manage_blocks("SNAP:C1", GENIE, []) if b["type"] == "actions" for e in b["elements"]
+       if e["action_id"] in (builder.ACTION_DESC, builder.ACTION_INSTR)] == [":apple_pencil: Edit description", ":memo: Edit job instructions"])
+check("the description form points to the job instructions button, the editor titles itself 'job instructions'",
+      "Edit job instructions" in json.dumps(builder.description_form_blocks("SNAP:C1", "x"))
+      and "job instructions" in json.dumps(builder.instr_picker_blocks("SNAP:C1", REAL_SEGS)))
+
+# 2026-12-09: "Add something new": placement, naming, a new section, exact removal, the whole flow, the read-back
+def place(text, segs=None):
+    return builder.suggest_placement(segs or REAL_SEGS, text)
+
+_p = place("Never share customer email addresses in a public channel.")
+check("placement: a rule about what not to do goes to 'What should I avoid?'",
+      _p["mode"] == "append" and _p["title"] == "What should I avoid?" and "`never`" in _p["reason"], _p)
+check("placement: tone and format go to 'How should I talk to people?'",
+      place("Answer in short bullet points and keep a friendly tone.")["title"] == "How should I talk to people?")
+check("placement: a mention of a skill goes to the skills part; a runbook or policy to the knowledge base part",
+      place("Use the Get quote skill first, then look it up in Salesforce.")["title"] == "What skills do I have?"
+      and place("Our refund policy is in the handbook; check it for exceptions.")["title"] == "Your knowledge base: check it first")
+check("placement: a metric goes to 'What results do you want me to track?'", place("Track how many records fail each week.")["title"] == "What results do you want me to track?")
+_n = place("Our fiscal year starts in February.")
+check("placement: a text that reads like no part starts a new section named from it, with the reason",
+      _n["mode"] == "new" and _n["unit"] is None and _n["heading"] == "Fiscal year starts in February" and "new section" in _n["reason"], _n)
+check("placement: a part the template does not have is found by the words it already uses",
+      place("The airtable base sync runs nightly for vendor records and vendor tables.", builder.split_instructions(
+          "# Airtable vendor sync\nThe vendor records of the airtable base are synced to Salesforce vendor tables nightly.\n\n# Tone\nBe nice."))["title"] == "Airtable vendor sync")
+check("naming: the topic without the filler a rule starts with",
+      [builder.suggest_heading(t) for t in (
+          "When someone asks about Airtable, always name the base and table.", "Please always include the job id.",
+          "- Our escalation contact is the data team.", "x", "")]
+      == ["Airtable", "Include the job id", "Escalation contact is the data team", "Extra guidance", "Extra guidance"]
+      and builder.suggest_heading("When asked about a degree program, always include the program code.") == "Degree program"
+      and builder.suggest_heading("If asked for the refund rules, quote the policy.") == "Refund rules")
+check("heading check: 3 to 60 characters, no console markers, not a name already used",
+      builder.check_heading("  ## Fiscal year ", REAL_SEGS) == ("Fiscal year", None) and builder.check_heading("ab", REAL_SEGS)[0] is None
+      and builder.check_heading("x" * 61, REAL_SEGS)[0] is None and builder.check_heading("a genie-console: b", REAL_SEGS)[0] is None
+      and "already a part called" in builder.check_heading("what should i avoid?", REAL_SEGS)[1])
+check("append_to_part: a blank line between paragraphs, the next line between two bullet lists",
+      builder.append_to_part("One.", "Two.") == "One.\n\nTwo." and builder.append_to_part("- a\n- b", "- c") == "- a\n- b\n- c"
+      and builder.append_to_part("- a", "Plain.") == "- a\n\nPlain." and builder.append_to_part("", " x ") == "x")
+
+_new_full, _ins = builder.insert_section_text(REAL, REAL_SEGS, "Fiscal year", "Our fiscal year starts in February.")
+_new_segs = builder.split_instructions(_new_full)
+_titles = [l for _i, l in builder.edit_units(_new_segs)]
+check("new section: goes after the last template section and before the knowledge-base part and the markers; nothing else changes",
+      _titles[-2:] == ["9. Fiscal year", "10. Your knowledge base: check it first"] and _titles[:8] == [l for _i, l in UNITS][:8]
+      and _new_full.replace(_ins, "", 1) == REAL and _new_full.count(_ins) == 1, _titles)
+_nokb = builder.genie_instructions(GROW, "draft:1.2", ATT, "", SHARED, None)
+_nokb_full, _nokb_ins = builder.insert_section_text(_nokb, builder.split_instructions(_nokb), "Extra", "Text.")
+check("new section: with no knowledge base it goes before the build marker; a text with no marker gets it at the end",
+      _nokb_full.index("# Extra") < _nokb_full.index("genie-console:build") and _nokb_full.replace(_nokb_ins, "", 1) == _nokb
+      and builder.insert_section_text("# A\nx", builder.split_instructions("# A\nx"), "B", "y")[0] == "# A\nx\n\n# B\ny")
+
+# --- the whole flow
+def add_flow(typed, choose=None, heading=None, mid=None, live=None):
+    ctx = Ctx(state=text_state(typed))
+    def run(fake):
+        out = {}
+        builder.handle_instr_add(ctx)
+        out["form"] = ctx.last()
+        ctx.click["state"] = {"gc_instr_new": {"gc_instr_new_input": {"value": typed}}}
+        builder.handle_instr_add_save(ctx)
+        out["place"] = ctx.last()
+        ctx.click["state"] = {}
+        if choose is not None:
+            ctx.click["state"]["gc_instr_where"] = {"gc_instr_where_select": {"selected_option": {"value": choose}}}
+        if heading is not None:
+            ctx.click["state"]["gc_instr_heading"] = {"gc_instr_heading_input": {"value": heading}}
+        builder.handle_instr_place(ctx)
+        out["confirm"] = ctx.last()
+        out["pending"] = builder.integra_state(ctx.row).get("pending_instr")
+        if mid:
+            mid(fake)
+        builder.handle_instr_apply(ctx)
+        return out
+    fake, out = with_workato(live or REAL, run)
+    return fake, ctx, out
+
+_fa, _ca1, _oa = add_flow("Never share customer email addresses in a public channel.")
+_avoid_old = REAL_SEGS[UNITS[4][0]]["text"]
+check("add flow, suggested part: the text is added to the end of the part it reads like, the rest of the instructions is untouched",
+      _fa.text == builder.with_segment_text(REAL_SEGS, UNITS[4][0], _avoid_old + "\n\nNever share customer email addresses in a public channel.")
+      and "Add to: What should I avoid?" in _oa["confirm"] and "gc_instr_where" in _oa["place"] and len(_fa.puts) == 1)
+check("add flow: the placement card pre-selects the suggestion and offers every part and 'A new section'; the form says what it is for",
+      '"initial_option": {"text": {"type": "plain_text", "text": "Add to: What should I avoid?"}' in _oa["place"]
+      and "A new section" in _oa["place"] and "fits none of the parts" in _oa["form"])
+_posted = json.dumps(_ca1.posted[0][1])
+check("add flow: the thread gets what Workato returned after the write, to verify, and a Restore button",
+      "Read back from Workato just now" in _posted and "Never share customer email addresses" in _posted
+      and builder.ACTION_INSTR_RESTORE in action_ids(_ca1.posted[0][1]) and "read back from it" in _ca1.last(), _posted[:300])
+
+_fb, _cb, _ob = add_flow("Our fiscal year starts in February.")
+check("add flow, new section: the suggested name is pre-filled, the section is written with its heading before the knowledge-base part",
+      _ob["pending"]["kind"] == "section" and _ob["pending"]["heading"] == "Fiscal year starts in February"
+      and "New section: Fiscal year starts in February" in _ob["confirm"] and "# Fiscal year starts in February\\nOur fiscal year starts in February." in _ob["confirm"]
+      and _fb.text.index("# Fiscal year starts in February") < _fb.text.index(builder.KB_SECTION_START)
+      and "Fiscal year starts in February" in json.dumps(_cb.posted[0][1]) and "added" in _cb.last())
+_fc, _cc, _oc = add_flow("Our fiscal year starts in February.", choose="new", heading="Finance calendar")
+check("add flow: the person's own section name is used", "# Finance calendar\n" in _fc.text and _oc["pending"]["heading"] == "Finance calendar")
+_fd, _cd, _od = add_flow("Our fiscal year starts in February.", choose="1")
+check("add flow: the person can pick another part than the suggestion",
+      _fd.text == builder.with_segment_text(REAL_SEGS, UNITS[1][0], REAL_SEGS[UNITS[1][0]]["text"] + "\n\nOur fiscal year starts in February.")
+      and "Add to: Who will need my help?" in _od["confirm"])
+_fe, _ce, _oe = add_flow("Rule.", )
+check("add flow: a too short text still goes through the same checks as an edit (no empty text); a normal short one is fine",
+      builder.check_instruction_text("   ")[0] is None and _fe.text != REAL)
+_c_err = Ctx(); _c_err.click["state"] = text_state("   ")
+_c_err.click["state"] = {"gc_instr_new": {"gc_instr_new_input": {"value": "   "}}}
+with_workato(REAL, lambda f: builder.handle_instr_add_save(_c_err))
+check("add: an empty text comes back to the form with the reason; a console marker in it is refused",
+      "can't be empty" in _c_err.last() and "gc_instr_new" in _c_err.last() and "pending_instr_new" not in _c_err.row["forge_state"])
+_c_mk = Ctx(); _c_mk.click["state"] = {"gc_instr_new": {"gc_instr_new_input": {"value": "x <!-- genie-console:build q --> y"}}}
+with_workato(REAL, lambda f: builder.handle_instr_add_save(_c_mk))
+check("add: a console marker in the text is refused", "genie-console:" in _c_mk.last() and "pending_instr_new" not in _c_mk.row["forge_state"])
+_cdup = Ctx(); _cdup.click["state"] = {"gc_instr_new": {"gc_instr_new_input": {"value": "Something new."}}}
+with_workato(REAL, lambda f: builder.handle_instr_add_save(_cdup))
+_cdup.click["state"] = {"gc_instr_where": {"gc_instr_where_select": {"selected_option": {"value": "new"}}},
+                        "gc_instr_heading": {"gc_instr_heading_input": {"value": "What should I avoid?"}}}
+_fdup, _ = with_workato(REAL, lambda f: builder.handle_instr_place(_cdup))
+check("a new section named like an existing part is refused, the card comes back with the reason, nothing is written",
+      "already a part called" in _cdup.last() and not _fdup.puts and json.loads(_cdup.row["forge_state"]).get("pending_instr") is None
+      and json.loads(_cdup.row["forge_state"]).get("pending_instr_new") == {"text": "Something new."})
+_cnone = Ctx(); _cnone.click["state"] = {}
+with_workato(REAL, lambda f: builder.handle_instr_place(_cnone))
+check("place with no text waiting: says so", "nothing waiting" in _cnone.last())
+
+def changed_meanwhile(f): f.text = f.text.replace("Plain, short", "Plain and short")
+_fr, _cr, _or = add_flow("Our fiscal year starts in February.", mid=changed_meanwhile)
+check("a new section is not written when the instructions changed between the preview and Apply", not _fr.puts and "changed in Workato while you were confirming" in _cr.last())
+
+# restore of a new section removes exactly what was added
+_cb.click["arg"] = list(_cb.rows)[0]
+_fr2, _ = with_workato(_fb.text, lambda f: builder.handle_instr_restore(_cb))
+check("restore of a new section: the section is removed again and the instructions equal the original, read back",
+      _fr2.text == REAL and "is gone again" in _cb.last())
+_cb.click["arg"] = list(_cb.rows)[0]
+_fr3, _ = with_workato(_fb.text.replace("# Fiscal year", "# Fiscal Year (edited)"), lambda f: builder.handle_instr_restore(_cb))
+check("restore of a new section that was edited since: nothing is changed", not _fr3.puts and "no longer reads as it was added" in _cb.last())
+# 2026-12-10: "Update skills & knowledge": a skills part (and a knowledge-base part) built from what is attached to the genie
+OLD_LAYOUT = "\n".join([
+    "# What's my job?", "You are a support engineer.", "",
+    "# Who will need my help?", "People in the Slack channel asking about AT.", "",
+    "# How do I get things done?",
+    "Each question arrives as `<genie_context>`.", "",
+    "Your skills:",
+    "- **Get quote from Salesforce**: Fetch a quote. Edited by a person: also try the number.",
+    "- **Workato · Ask integration analyst**: for questions about recipes, jobs and tables. Hand the question over and use what comes back.",
+    "- **Get old thing from Salesforce**: a skill that is no longer attached.", "",
+    "Look records up with a skill; never answer from memory what a skill can tell. Also check whether the id is internal or external.", "",
+    "What you know:", "- Quotes sync to Sales Orders.", "",
+    "Give a focused question a direct reply.", "",
+    "# What should I avoid?", "- Guessing.", "",
+    "# Any extra tips?", "None.", "",
+    "<!-- genie-console:build draft:9.9 -->"])
+SK_RAW = [
+    {"id": "skl-1", "name": "snap · Get quote from Salesforce", "trigger_description": "Use when someone asks about a Quote. Fetches a Salesforce Quote by its number."},
+    {"id": "skl-2", "name": "snap · Get account from Salesforce", "trigger_description": "Use when someone asks about an Account. Fetches an Account by Id. Returns its fields."},
+    {"id": "skl-3", "name": "Workato · Ask integration analyst", "trigger_description": "Use when the answer depends on Workato itself."},
+    {"id": "skl-4", "name": "snap · Get bare from Salesforce", "trigger_description": ""},
+]
+SKILLS = builder.skill_display(SK_RAW, "snap")
+check("skill_display: the genie's own prefix is dropped, the analyst skill keeps its name and goes last, the routing sentence is left out of the description",
+      [k["name"] for k in SKILLS] == ["Get account from Salesforce", "Get bare from Salesforce", "Get quote from Salesforce", "Workato · Ask integration analyst"]
+      and SKILLS[0]["description"] == "Fetches an Account by Id. Returns its fields." and SKILLS[1]["description"] == "Look up one record."
+      and SKILLS[3]["description"] == "Use when the answer depends on Workato itself." and SKILLS[0]["full_name"] == "snap · Get account from Salesforce")
+OL_SEGS = builder.split_instructions(OLD_LAYOUT)
+new_text, notes = builder.sync_sections(OLD_LAYOUT, OL_SEGS, SKILLS, {}, "snap")
+NS = builder.split_instructions(new_text)
+titles = [l for _i, l in builder.edit_units(NS)]
+check("sync, old layout: a 'What skills do I have?' part appears right after 'How do I get things done?'",
+      titles == ["1. What's my job?", "2. Who will need my help?", "3. How do I get things done?", "4. What skills do I have?",
+                 "5. What should I avoid?", "6. Any extra tips?"], titles)
+_how = NS[builder.edit_units(NS)[2][0]]["text"]
+_sk = NS[builder.edit_units(NS)[3][0]]["text"]
+check("sync, old layout: the old list is gone from 'How do I get things done?' and everything else there stays",
+      "Your skills:" not in _how and "Get quote from Salesforce" not in _how and "Each question arrives" in _how and "What you know:" in _how
+      and "Quotes sync to Sales Orders." in _how and "Give a focused question" in _how and "\n\n\n" not in _how, _how)
+check("sync, old layout: the skills part lists every attached skill; a line a person edited is kept as written; the missing ones are generated",
+      "Edited by a person: also try the number." in _sk and "- **Get account from Salesforce**: Fetches an Account by Id. Returns its fields." in _sk
+      and "- **Get bare from Salesforce**: Look up one record." in _sk and "Hand the question over" in _sk, _sk)
+check("sync, old layout: a line for a skill that is not attached is kept (check it), the reminder with the person's own sentence moves into the part",
+      "Get old thing from Salesforce" in _sk and "Also check whether the id is internal or external." in _sk and "Also check whether" not in _how
+      and any("match no attached skill" in n for n in notes), (notes, _sk))
+check("sync: nothing else changes: the other parts and the build marker are exactly as they were",
+      [NS[i]["text"] for i, _l in builder.edit_units(NS) if NS[i]["title"] in ("What's my job?", "Who will need my help?", "What should I avoid?", "Any extra tips?")]
+      == [OL_SEGS[i]["text"] for i, _l in builder.edit_units(OL_SEGS) if OL_SEGS[i]["title"] in ("What's my job?", "Who will need my help?", "What should I avoid?", "Any extra tips?")]
+      and new_text.rstrip().endswith("<!-- genie-console:build draft:9.9 -->"))
+_again, _n2 = builder.sync_sections(new_text, NS, SKILLS, {}, "snap")
+check("sync is idempotent: running it again changes nothing", _again == new_text and any("already lists every attached skill" in n for n in _n2), _n2)
+
+KBS = {"id": "kb1", "name": "Runbook", "about": "sync rules", "use_when": "a sync fails"}
+with_kb, notes_kb = builder.sync_sections(OLD_LAYOUT, OL_SEGS, SKILLS, KBS, "snap")
+KS = builder.split_instructions(with_kb)
+check("sync with a knowledge base: its part is added before the build marker, once, with its markers",
+      builder.edit_units(KS)[-1][1].endswith("Your knowledge base: check it first") and with_kb.count(builder.KB_SECTION_START) == 1
+      and with_kb.index(builder.KB_SECTION_END) < with_kb.index("genie-console:build") and any("Knowledge-base part added" in n for n in notes_kb)
+      and builder.sync_sections(with_kb, KS, SKILLS, KBS, "snap")[0] == with_kb)
+check("sync with no knowledge base: says why there is no such part, adds none", any("No knowledge base is attached" in n for n in notes) and builder.KB_SECTION_START not in new_text)
+
+# refresh a skills part that is already there
+NEWLAYOUT = builder.genie_instructions(GROW, "draft:1.2", ATT, "", (), None)
+NL_SEGS = builder.split_instructions(NEWLAYOUT)
+fresh, fresh_notes = builder.sync_sections(NEWLAYOUT, NL_SEGS, SKILLS, {}, "snap")
+FS = builder.split_instructions(fresh)
+_fsk = FS[[i for i, l in builder.edit_units(FS) if FS[i]["title"] == "What skills do I have?"][0]]["text"]
+check("sync, skills part already there: missing skills are added to its list, its other text stays, nothing is removed",
+      "- **Get account from Salesforce**" in _fsk and "- **Get quote from Salesforce**: Fetch a quote by number." in _fsk
+      and "Look records up with a skill" in _fsk and fresh.count("# What skills do I have?") == 1 and any("added" in n for n in fresh_notes), (_fsk, fresh_notes))
+_plain_how = "# What's my job?\nHelp.\n\n# How do I get things done?\nAnswer questions."
+check("sync with no skills attached (and none listed before): the part says so; lines a person wrote are never dropped when none are attached",
+      "You have no lookup skills" in builder.sync_sections(_plain_how, builder.split_instructions(_plain_how), [], {}, "snap")[0]
+      and "Get old thing from Salesforce" in builder.sync_sections(OLD_LAYOUT, OL_SEGS, [], {}, "snap")[0])
+
+# the patch: exact, in both directions, and strict
+_rng2 = _random.Random(11)
+_ok = True
+for _n in range(300):
+    a = "\n".join(_rng2.choice(["x", "y", "", "# h", "- a", "z z"]) for _ in range(_rng2.randint(0, 25)))
+    b = "\n".join(_rng2.choice(["x", "y", "", "# h", "- b", "new"]) for _ in range(_rng2.randint(0, 25)))
+    h = builder.make_patch(a, b)
+    _ok = _ok and builder.apply_patch(a, h) == b and builder.apply_patch(b, builder.reverse_patch(h)) == a
+check("patch: applying gives the new text and the reverse patch gives the old text back, for any two texts", _ok)
+check("patch: refuses when a line it expects is not there (the text changed)",
+      builder.apply_patch("a\nb\nc", [{"at": 1, "del": ["x"], "add": ["y"]}]) is None and builder.apply_patch("a\nb", []) == "a\nb")
+
+# --- the flow
+def sync_flow(live_text, skills_raw=SK_RAW, row=None, mid=None, skills_error="", kb=None):
+    ctx = Ctx(row=row)
+    if kb:
+        ctx.row["forge_state"] = json.dumps({"kb": kb})
+    def run(fake):
+        fake.skills = [dict(s, genies=[{"genie_id": "gin-abc"}]) for s in skills_raw] + [dict(skills_raw[0], id="skl-other", name="other", genies=[{"genie_id": "gin-zzz"}])]
+        fake.skills_error = skills_error
+        out = {}
+        builder.handle_instr_sync(ctx)
+        out["preview"] = ctx.last()
+        out["pending"] = builder.integra_state(ctx.row).get("pending_instr")
+        if mid:
+            mid(fake)
+        if out["pending"]:
+            builder.handle_instr_apply(ctx)
+        return out
+    fake, out = with_workato(live_text, run)
+    return fake, ctx, out
+
+_fs, _cs, _os = sync_flow(OLD_LAYOUT)
+check("sync flow: the preview says what changes and shows the skills part as it would read; only this genie's skills are used",
+      "Skills part added with 5 skills" in _os["preview"] and "Get account from Salesforce" in _os["preview"] and "other" not in _os["preview"]
+      and builder.ACTION_INSTR_APPLY in _os["preview"] and _os["pending"]["kind"] == "sync" and len(_os["pending"]["skills"]) == 4, _os["preview"][:400])
+check("sync flow: Apply writes the new instructions, read back from Workato, and the thread shows the part as Workato returned it",
+      _fs.text == new_text and len(_fs.puts) == 1 and "Read back from Workato just now" in json.dumps(_cs.posted[0][1])
+      and "What skills do I have?" in json.dumps(_cs.posted[0][1]) and builder.ACTION_INSTR_RESTORE in action_ids(_cs.posted[0][1]))
+_audit_s = [json.loads(r["forge_state"]) for r in _cs.rows.values()][0]
+check("sync flow: the audit row keeps only the changed lines (a patch), not the whole text",
+      _audit_s["instr"]["kind"] == "sync" and len(json.dumps(_audit_s["instr"]["patch"])) < len(OLD_LAYOUT) + len(new_text))
+_cs.click["arg"] = list(_cs.rows)[0]
+_fs2, _ = with_workato(_fs.text, lambda f: (builder.handle_instr_restore(_cs), setattr(f, "after1", f.text), setattr(f, "n1", _cs.last()), builder.handle_instr_restore(_cs)))
+check("restore of the sync: the original instructions come back exactly; a second click changes nothing",
+      _fs2.after1 == OLD_LAYOUT and "is undone" in _fs2.n1 and len(_fs2.puts) == 1 and "no longer read" in _cs.last())
+_cs.click["arg"] = list(_cs.rows)[0]
+_fs3, _ = with_workato(_fs.text.replace("**Get account from Salesforce**", "**Get account (renamed)**", 1), lambda f: builder.handle_instr_restore(_cs))
+_cs.click["arg"] = list(_cs.rows)[0]
+_fs4, _ = with_workato(_fs.text.replace("Guessing.", "Guessing a lot.", 1), lambda f: builder.handle_instr_restore(_cs))
+check("restore of the sync after one of the lines it wrote was edited: refused, nothing written; an edit elsewhere does not block it",
+      not _fs3.puts and "no longer read" in json.dumps(_cs.shown[-2][1]) and len(_fs4.puts) == 1 and "Guessing a lot." in _fs4.text and "Your skills:" in _fs4.text.split("# How do I get things done?")[1].split("# What should I avoid?")[0])
+
+def edited_meanwhile(f): f.text = f.text.replace("Guessing.", "Guessing a lot.")
+_fr, _cr, _or = sync_flow(OLD_LAYOUT, mid=edited_meanwhile)
+check("sync flow: instructions edited in Workato between the preview and Apply: nothing is written", not _fr.puts and "changed in Workato while you were confirming" in _cr.last())
+_fn, _cn, _on = sync_flow(new_text)
+check("sync flow: when nothing would change it says so and writes nothing", not _fn.puts and "Nothing to change" in _cn.last() and _on["pending"] is None)
+_fe, _ce, _oe = sync_flow(OLD_LAYOUT, skills_error="HTTP 500 GET www.workato.com: down")
+check("sync flow: skills that can't be read from Workato: says so, writes nothing", not _fe.puts and "Couldn't read the genie's skills" in _ce.last())
+_fk, _ck, _ok2 = sync_flow(OLD_LAYOUT, kb=KBS)
+check("sync flow with a knowledge base on the genie: its part is written as well", builder.KB_SECTION_START in _fk.text and _fk.text == with_kb)
+check("picker: an old layout gets the note about the missing skills part, a new layout does not",
+      "no skills part" in json.dumps(builder.instr_picker_blocks("SNAP:C1", OL_SEGS)) and "no skills part" not in json.dumps(builder.instr_picker_blocks("SNAP:C1", NL_SEGS)))
+# 2026-12-10: the outline must fit its 10,000-character column (live: "text is too long (10054 characters, max allowed: 10000)")
+def big_state(fields_each=40, objects=12, settings_each=20):
+    return {"job": "plan", "card_ts": "1.2", "next": 0, "plan": [{"name": "Skill {}".format(n), "state": "planned", "app": "salesforce"} for n in range(7)],
+            "project_reads": {"salesforce|o{}".format(n): "search_sobjects" for n in range(objects)},
+            "project_touch": {"salesforce|o{}".format(n): [1, 2, 3] for n in range(objects)},
+            "project_fields": {"salesforce|o{}".format(n): ["Field_{}_{}__c".format(n, k) for k in range(fields_each)] for n in range(objects)},
+            "project_settings": {"salesforce|o{}".format(n): {"setting_{}".format(k): "value number {}".format(k) for k in range(settings_each)} for n in range(objects)},
+            "project_objects": {"salesforce|o{}".format(n): "O{}__c".format(n) for n in range(objects)},
+            "project_labels": {"salesforce|o{}".format(n): "Label {}".format(n) for n in range(objects)}}
+_small = {"job": "plan", "plan": [{"name": "A"}], "project_fields": {"a|b": ["x"]}}
+check("fit_state: an outline that fits is returned as it is (the same object)", builder.fit_state(_small) is _small)
+_b1 = big_state(50, 10, 2)
+_f1 = builder.fit_state(_b1)
+check("fit_state: a too big outline is cut to fit; the plan, the progress and the card are never touched",
+      len(builder.to_column(_b1)) > builder.COLUMN_LIMIT and len(builder.to_column(_f1)) <= builder.COLUMN_LIMIT
+      and all(_f1[k] == _b1[k] for k in ("job", "card_ts", "next", "plan")) and _b1["project_fields"]["salesforce|o0"][-1] == "Field_0_49__c")
+check("fit_state: the fields are shortened first (25, then 12, then 6 per record); nothing else is dropped when that is enough",
+      all(len(v) <= 25 for v in _f1["project_fields"].values()) and set(_f1) == set(_b1) and _f1["project_settings"] == _b1["project_settings"])
+_b2 = big_state(fields_each=60, objects=20, settings_each=30)
+_f2 = builder.fit_state(_b2)
+check("fit_state: when that is not enough, the settings are cut next, still within the column",
+      len(builder.to_column(_f2)) <= builder.COLUMN_LIMIT and all(len(v) <= 6 for v in _f2["project_fields"].values()))
+_b3 = dict(big_state(fields_each=80, objects=40, settings_each=40), plan=[{"name": "Skill {}".format(n), "state": "planned", "about": "x" * 70} for n in range(20)])
+_f3 = builder.fit_state(_b3)
+check("fit_state: as a last resort whole caches are dropped (not the plan), and project_reads goes with them so the next call reads the recipes again",
+      len(builder.to_column(_f3)) <= builder.COLUMN_LIMIT and _f3["plan"] == _b3["plan"]
+      and (("project_reads" not in _f3) == any(k not in _f3 for k in builder.STATE_CACHES)), sorted(_f3))
+check("fit_state: leaves non-dict input alone", builder.fit_state("x") == "x" and builder.fit_state(None) is None)
+
+class SaveTable(object):
+    errors = []
+    def __init__(self): self.saved = []
+    def save(self, row, whole): self.saved.append(whole); return True
+class SaveCtx(object):
+    def __init__(self): self.table = SaveTable()
+_sc = SaveCtx()
+_row = {"record_key": "draft:1.2", "forge_state": "{}"}
+builder.Context.save(_sc, _row, {"forge_state": big_state(), "status": "building"})
+_written = _sc.table.saved[0]["forge_state"]
+check("Context.save: the table gets the outline cut to fit, while this run's row keeps the whole one",
+      len(builder.to_column(_written)) <= builder.COLUMN_LIMIT and len(builder.to_column(_row["forge_state"])) > builder.COLUMN_LIMIT
+      and _sc.table.saved[0]["status"] == "building")
+builder.Context.save(_sc, dict(_row), {"forge_state": _small})
+check("Context.save: a small outline is written as it is", _sc.table.saved[1]["forge_state"] == _small)
+
+# smaller at the source: Airtable field ids and step settings are not kept as the project's fields / settings
+AT_RECIPE2 = {"id": 7, "name": "r", "running": True, "code": json.dumps({
+    "provider": "airtable", "keyword": "trigger", "name": "new_record", "input": {"base_id": "app1", "table_id": "tblA"},
+    "block": [{"provider": "airtable", "keyword": "action", "name": "update_record",
+               "input": {"base_id": "app1", "table_id": "tblA", "id": "recX", "fldAbCdEfGhIjKlMn": "Approved", "Status": "x", "typecast": "true"}}]})}
+builder._request = lambda url, headers, payload=None, method="GET": (AT_RECIPE2, None)
+class AtCtx(object):
+    workato_token, warnings = "t", []
+_st_at = {}
+builder.project_read_actions(AtCtx(), {"recipes": json.dumps([{"id": 7, "name": "r"}])}, _st_at)
+builder._request = _keep
+_fields = next(iter(_st_at["project_fields"].values()), [])
+check("project caches: no Airtable field ID and no step setting (typecast, base_id) is kept as a field; a real field name is",
+      "Status" in _fields and not any(f.startswith("fld") or f in ("typecast", "base_id", "table_id") for f in _fields), _st_at["project_fields"])
+check("project caches: a field-id key is not kept as a setting, the base is", all(not k.startswith("fld") for v in _st_at["project_settings"].values() for k in v)
+      and any("base_id" in v for v in _st_at["project_settings"].values()), _st_at["project_settings"])
 
 print()
 print("{} failed: {}".format(len(failures), ", ".join(failures)) if failures else "all passed")

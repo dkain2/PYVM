@@ -115,7 +115,8 @@ when the run is itself a retry, and only when the decision (Azure's, or the keyw
 error is only logged (Status Reprocessed); an error that is NOT retried is emailed: Azure said no, a guard stopped it, the
 repeat call failed, or the retry itself failed again.
 
-JIRA TICKET (user, 2026-12-02; see "the Jira ticket" near alert_facts). allowed_jira_ticket_creation = yes puts a "Create Jira
+JIRA TICKET (user, 2026-12-02; see "the Jira ticket" near alert_facts). The Slack alert HAS the "Create Jira ticket" button by
+default (user, 2026-12-09); allowed_jira_ticket_creation = no or jira_ticket_via_slack = no hides it. allowed_jira_ticket_creation = yes puts a "Create Jira
 ticket" button on the Slack alert (error_slack.py handles the click; the recipe's Jira step creates the task and the ticket is
 posted in the alert's thread with who asked). auto_create_jira_ticket = yes creates one for every notified error instead, with no
 button: output jira_create is true and the recipe's Jira step after this one creates it. jira_ticket_via_slack = yes shows the
@@ -300,7 +301,7 @@ SETTINGS = (
     ("email_when_reprocessable", "bool", False),
     ("notify_on_repeat_failure", "bool", True),
     ("reprocess_via_slack", "bool", True),       # user, 2026-12-01: false = no Reprocess button on the Slack alert (rides in alert_json)
-    ("allowed_jira_ticket_creation", "bool", False),   # user, 2026-12-02: true = a "Create Jira ticket" button on the Slack alert
+    ("allowed_jira_ticket_creation", "bool", True),    # user, 2026-12-09: blank = the "Create Jira ticket" button shows; false hides it
     ("auto_create_jira_ticket", "bool", False),        # true = a Jira ticket for every notified error, no button (jira_create)
     ("jira_ticket_via_slack", "bool", True),           # true = the button too (as allowed does); false = no button in Slack
     ("jira_labels", "str", "workato-error"),           # the ticket's labels; the kind of error is added
@@ -3383,8 +3384,7 @@ def alert_columns(ctx):
     if not channel:
         return {}
     allowed, via_slack = given_switch(ctx, "allowed_jira_ticket_creation"), given_switch(ctx, "jira_ticket_via_slack")
-    jira = allowed is not False and via_slack is not False and bool(
-        allowed is True or via_slack is True or cfg["auto_create_jira_ticket"])
+    jira = allowed is not False and via_slack is not False       # user, 2026-12-09: blank = the button shows
     values = {"alert_slack_channel": channel, "alert_jira": "yes" if jira else "no",
               "alert_jira_users": jira_user_list(cfg["allowed_jira_user_ids"], channel)}
     return {table_column(cfg, key, default): values[key] for key, default in ALERT_COLUMNS}
@@ -7081,9 +7081,9 @@ def alert_facts(ctx):
 #   auto_create_jira_ticket       true = a ticket for every error that is notified, without a button: output jira_create is true
 #                                 and the recipe's Jira step right after this one creates it. Like the email, never for an error
 #                                 that is being retried automatically, or for a call with frequency / error_limit (only logged).
-#   jira_ticket_via_slack         true = the button as well (the same as allowed_jira_ticket_creation; user, 2026-12-02: a call
-#                                 with only this one set expected the button). false = no button in Slack; nothing else changes.
-#                                 Blank = it follows allowed_jira_ticket_creation. allowed_jira_ticket_creation = no wins over it.
+#   jira_ticket_via_slack         true = the button as well (the same as allowed_jira_ticket_creation). false = no button in Slack;
+#                                 nothing else changes. Blank = the button shows (user, 2026-12-09: Jira is there by default; a
+#                                 false on either switch hides it).
 # The fields are made from what the alert already worked out (the Azure story when Azure answered, else the built-in playbook):
 # there is no second AI call. The description is in Jira's wiki markup. Emails in it are masked, and no failed-record rows go in
 # (they can hold learner data): the counts and the error codes do.
@@ -7231,15 +7231,15 @@ def given_switch(ctx, name):
 
 def prepare_jira(ctx, result, warnings):
     """Works out the ticket when a Jira switch is on, and whether the recipe creates it now (jira_create) or Slack shows the
-    button (jira_button). The button shows when allowed_jira_ticket_creation or jira_ticket_via_slack is set to true (user,
-    2026-12-02: a call with only "Jira ticket via Slack = true" expected the button), and not when either is set to false.
+    button (jira_button). The button shows unless allowed_jira_ticket_creation or jira_ticket_via_slack is set to false (user,
+    2026-12-09: "Jira ticket should be there by default"; before, a blank switch meant no button).
     A failure here only warns: it never touches the email."""
     cfg = ctx.cfg
     ctx.jira = None
     allowed, via_slack = given_switch(ctx, "allowed_jira_ticket_creation"), given_switch(ctx, "jira_ticket_via_slack")
-    wants_button = (allowed is True or via_slack is True) and allowed is not False and via_slack is not False
-    if not (cfg["auto_create_jira_ticket"] or (allowed is not False and (allowed is True or via_slack is True))):
-        return                                       # no switch on, or "Allow Jira ticket creation" set to no
+    wants_button = allowed is not False and via_slack is not False       # user, 2026-12-09: blank = the button shows; only a false hides it
+    if not (cfg["auto_create_jira_ticket"] or allowed is not False):
+        return                                       # "Allow Jira ticket creation" set to no (and no automatic ticket)
     try:
         draft = jira_draft(ctx)
     except Exception as exc:  # noqa: BLE001

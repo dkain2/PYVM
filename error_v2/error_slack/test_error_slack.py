@@ -1013,7 +1013,8 @@ def notifier_facts(**extra):
     with open(os.path.join(NOTIFIER, "testdata", "sample_input.json"), encoding="utf-8") as handle:
         data = json.load(handle)
     # ai on with no key = the built-in playbook write-up, as ai = no gave before 2026-12-07; all = the signals and the job too
-    data.update(dict(ai="on", ai_reprocess="no", show_sections="all"), **extra)
+    # the Jira button is on by default since 2026-12-09; most tests pin the layout without it (TestJira turns it on or leaves it blank)
+    data.update(dict(ai="on", ai_reprocess="no", show_sections="all", allowed_jira_ticket_creation="false"), **extra)
     out = en.main(data)
     return json.loads(out["alert_json"])
 
@@ -2644,6 +2645,53 @@ class TestShortLook(PostCase):
         with open(os.path.join(HERE, "testdata", "slack_preview.json"), encoding="utf-8") as handle:
             self.assertEqual(list(json.load(handle)), ["blocks"])               # Block Kit Builder refuses anything else
 
+    REPEAT_MSG = ('422 Unprocessable Entity: {"error":{"type":"INVALID_VALUE_FOR_COLUMN",'
+                  '"message":"Cannot update more than one record for fields to merge on"}}')
+
+    @staticmethod
+    def texts(blocks):
+        return json.dumps(blocks, ensure_ascii=False)
+
+    def test_what_happened_is_left_out_when_it_only_repeats_the_error(self):
+        # user, 2026-12-09: with AI off the card was the raw message a second time
+        facts = notifier_facts(ai="off", error_details=self.REPEAT_MSG, dataArray=[], show_sections="")
+        blocks, _, _ = self.short(facts)
+        plain = [b for b in blocks if b["type"] == "section" and "What happened" in b["text"]["text"]]
+        self.assertEqual(plain, [])
+        self.assertIn("*Impact*", self.texts(blocks))
+        buttons = [e["text"]["text"] for b in blocks if b["type"] == "actions" for e in b["elements"]]
+        self.assertIn("View job", buttons)                                    # the button of the left-out card stays
+        grid, _, _ = self.short(facts, slack_features="+grid")
+        text = self.texts(grid)
+        self.assertNotIn('"title": {"type": "plain_text", "text": "What happened"', text)
+        self.assertIn('"text": "Impact"', text)
+
+    def test_a_short_error_is_not_shown_twice_either(self):
+        # user, 2026-12-09: an error that was just "theer" showed in the Error block and again under What happened
+        facts = notifier_facts(ai="off", error_details="theer", dataArray=[], show_sections="")
+        blocks, _, _ = self.short_default(facts)                     # the default look: no headline line either
+        self.assertNotIn("*What happened*", self.texts(blocks))
+        self.assertEqual(self.texts(blocks).count("theer"), 1)
+        self.assertFalse(ec.repeats_error("error", dict(facts, error_plain="Unknown error happened", details={}), {"slack_mask_pii": False}))   # a word inside a longer error is not a repeat
+
+    def test_what_happened_stays_when_it_says_something_the_error_does_not(self):
+        facts = notifier_facts(ai="off", error_details=self.REPEAT_MSG, dataArray=[], show_sections="")
+        facts["story"] = dict(facts.get("story") or {}, functional="The upsert into Airtable found two people with the same email.")
+        blocks, _, _ = self.short(facts)
+        self.assertIn("*What happened*", self.texts(blocks))
+        self.assertIn("two people with the same email", self.texts(blocks))
+
+    def test_the_chip_leaves_out_codes_the_error_text_already_has(self):
+        text = self.REPEAT_MSG
+        self.assertEqual(ec.new_codes([["INVALID_VALUE_FOR_COLUMN", 1], ["HTTP 422", 1]], text), [])
+        self.assertEqual(ec.new_codes([["INVALID_VALUE_FOR_COLUMN", 1], ["HTTP 500", 2]], text), [("HTTP 500", 2)])
+        self.assertEqual(ec.new_codes([["HTTP 422", 1]], "35,422 records failed"), [("HTTP 422", 1)])   # a part of a bigger number is not it
+        facts = notifier_facts(ai="off", error_details=text, dataArray=[], show_sections="")
+        blocks, _, _ = self.short(facts)
+        error = [b for b in blocks if b.get("block_id", "").startswith("en_error")][0]
+        label = error["elements"][0]["elements"]
+        self.assertEqual([e["text"] for e in label], ["Error"])               # no chip left: both codes are in the message
+
     def test_the_buttons_sit_in_the_boxes(self):
         blocks, _, _ = self.short(slack_features="-bar +grid")
         boxes = {i["block"]["title"]["text"]: i["block"] for b in blocks if b["type"] == "layout" for r in b["rows"] for i in r["items"]}
@@ -3556,6 +3604,14 @@ class TestJira(PostCase):
         self.assertTrue(ec.ACT_JIRA.startswith(ec.ACTION_PREFIX))
         self.assertEqual(ec.ACTIONS[ec.ACT_JIRA], "create_jira")
         self.assertIn("create_jira", ec.HANDLERS)
+
+    def test_the_button_is_there_by_default(self):
+        # user, 2026-12-09: the recipe passes the Jira switches blank, and the alert still has the button; a false hides it
+        for look in ("new", "full", "old"):
+            blocks, _ = self.alert(notifier_facts(allowed_jira_ticket_creation="", jira_ticket_via_slack=""), slack_look=look)
+            self.assertIn(ec.ACT_JIRA, action_ids(blocks), look)
+        blocks, _ = self.alert(notifier_facts(allowed_jira_ticket_creation="", jira_ticket_via_slack="false"))
+        self.assertNotIn(ec.ACT_JIRA, action_ids(blocks))
 
     def test_no_button_unless_the_notifier_asks(self):
         for look in ("new", "full", "old"):

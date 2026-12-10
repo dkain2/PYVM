@@ -157,6 +157,42 @@
   },
   {
     "control_type": "text",
+    "label": "channel_type",
+    "type": "string",
+    "name": "channel_type",
+    "optional": true,
+    "extends_schema": false,
+    "details": {
+      "real_name": "channel_type"
+    },
+    "hint": "ask: the Slack message's channel_type from the trigger. im = a direct message. Only used with direct_genie_handle."
+  },
+  {
+    "control_type": "text",
+    "label": "direct_genie_handle",
+    "type": "string",
+    "name": "direct_genie_handle",
+    "optional": true,
+    "extends_schema": false,
+    "details": {
+      "real_name": "direct_genie_handle"
+    },
+    "hint": "ask: handle (gin-...) of one generic genie that answers people talking to the app itself: a direct message, an @mention, or a reply in a thread it is already answering. No channel setup is needed; the workspace is searched first so the genie can pin down the recipe or ask which one is meant. Blank = off, the channel genies only (as before)."
+  },
+  {
+    "control_type": "text",
+    "label": "voice_clips",
+    "type": "string",
+    "name": "voice_clips",
+    "optional": true,
+    "extends_schema": false,
+    "details": {
+      "real_name": "voice_clips"
+    },
+    "hint": "Optional, with direct_genie_handle. on (the default; blank = on) or off. on: a Slack audio or video clip sent to the app is answered: the step waits for Slack's own transcript, shows what it heard and treats it as the question. Needs files:read and the conversation's history scope. off: a message with no text is ignored."
+  },
+  {
+    "control_type": "text",
     "label": "look",
     "type": "string",
     "name": "look",
@@ -165,7 +201,31 @@
     "details": {
       "real_name": "look"
     },
-    "hint": "Optional. new (the default) or old. new: the answer's own first heading becomes a header block, the body is real Slack markdown, every table is a native table block, rules are dividers. old: the sections-and-mrkdwn card from before. If Slack rejects the new look, the old one is sent instead. Needed on both the ask and reply calls."
+    "hint": "Optional. styled (the default), simple, new, vivid or old. styled: a title and status for the recipe, one block per point (emojis set by emoji_amount), long field lists in a box. If Slack rejects a look, a plainer one is sent instead. Needed on both the ask and reply calls."
+  },
+  {
+    "control_type": "text",
+    "label": "quick_answers",
+    "type": "string",
+    "name": "quick_answers",
+    "optional": true,
+    "extends_schema": false,
+    "details": {
+      "real_name": "quick_answers"
+    },
+    "hint": "Optional. on (the default; blank = on) or off. on: a simple question (when, what time, how often, is it running, who owns it, how many) gets one or two sentences; extra sections are cut unless the answer says it is not sure. off: the old behaviour. Needed on both the ask and reply calls."
+  },
+  {
+    "control_type": "text",
+    "label": "emoji_amount",
+    "type": "string",
+    "name": "emoji_amount",
+    "optional": true,
+    "extends_schema": false,
+    "details": {
+      "real_name": "emoji_amount"
+    },
+    "hint": "Optional. light (the default; blank = light) or full. light: a few emojis, only where they mean something. The styled look keeps the title's emoji and the Running/Stopped dot and the systems' logos, and marks a point only for a warning, a failure or the next step. The genie is told to use at most 3 (plus one severity mark per finding in a bug review), never on every bullet or heading. full: the old behaviour, an emoji on every heading and point. Needed on both the ask and reply calls."
   },
   {
     "control_type": "text",
@@ -481,6 +541,54 @@
   },
   {
     "control_type": "text",
+    "label": "hello_questions",
+    "type": "string",
+    "name": "hello_questions",
+    "optional": true,
+    "extends_schema": false,
+    "details": {
+      "real_name": "hello_questions"
+    },
+    "hint": "Optional. on (the default; blank = on) or off. on: the hello message (the genie's keyword on its own) lists 2-3 questions under each project, in italic: the ones Integra wrote when the genie was set up (stored on the project), else plain ones made from the project's name. off: the plain project list."
+  },
+  {
+    "control_type": "text",
+    "label": "last_editor",
+    "type": "string",
+    "name": "last_editor",
+    "optional": true,
+    "extends_schema": false,
+    "details": {
+      "real_name": "last_editor"
+    },
+    "hint": "Optional. on (the default; blank = on) or off. on: when the owners are brought in, the person who last changed the project (counting down from the current version of its recently updated recipes until an @coursera.org author is found) is also named as someone who may know, unless they are the owner or the asker. off: the owner only. Needed on the reply call, together with workato_api_token."
+  },
+  {
+    "control_type": "text",
+    "label": "self_ping",
+    "type": "string",
+    "name": "self_ping",
+    "optional": true,
+    "extends_schema": false,
+    "details": {
+      "real_name": "self_ping"
+    },
+    "hint": "Optional. skip (the default; blank = skip) or ping. skip: an owner who asks something the genie can't answer is not tagged or messaged about their own question (they are told who else changed the project, once). ping: as before."
+  },
+  {
+    "control_type": "text",
+    "label": "thread_role",
+    "type": "string",
+    "name": "thread_role",
+    "optional": true,
+    "extends_schema": false,
+    "details": {
+      "real_name": "thread_role"
+    },
+    "hint": "Optional. on (the default; blank = on) or off. on: when someone starts a conversation by typing a genie's keyword, their job title is read from their Slack profile (by Slack ID; needs users:read), kept on the thread's conversation row (forge_state.thread_role, no email), and sent to the genie with every question in that thread, whoever writes it, so the answers are written for that person's job. A thread started before this, or by someone Slack cannot look up or who has no title, stays as it was. off: the old behaviour, nothing is looked up or kept. Direct messages and mentions (direct_genie_handle): on looks up every asker's job title, keeps it on a person row of the table and answers for that job (technical, business or leader)."
+  },
+  {
+    "control_type": "text",
     "label": "fallback_team",
     "type": "string",
     "name": "fallback_team",
@@ -514,5 +622,113 @@
       "real_name": "feedback_value"
     },
     "hint": "feedback: only needed when payload is not mapped. positive or negative, from the clicked button's value."
+  },
+  {
+    "control_type": "text",
+    "label": "udemy_api_key",
+    "type": "string",
+    "name": "udemy_api_key",
+    "optional": true,
+    "extends_schema": false,
+    "details": {
+      "real_name": "udemy_api_key"
+    },
+    "hint": "Optional. Direct mode: the api-token of Udemy's Integra API endpoint (project property udemy_api_key). Blank = no Udemy question and no routing. Needed on both the ask and reply calls."
+  },
+  {
+    "control_type": "text",
+    "label": "udemy_api_url",
+    "type": "string",
+    "name": "udemy_api_url",
+    "optional": true,
+    "extends_schema": false,
+    "details": {
+      "real_name": "udemy_api_url"
+    },
+    "hint": "Optional. Udemy's endpoint. Blank = the built-in one."
+  },
+  {
+    "control_type": "text",
+    "label": "udemy",
+    "type": "string",
+    "name": "udemy",
+    "optional": true,
+    "extends_schema": false,
+    "details": {
+      "real_name": "udemy"
+    },
+    "hint": "Optional. on (the default) or off: whether direct answers offer Udemy's Workato."
+  },
+  {
+    "control_type": "text",
+    "label": "thinking_style",
+    "type": "string",
+    "name": "thinking_style",
+    "optional": true,
+    "extends_schema": false,
+    "details": {
+      "real_name": "thinking_style"
+    },
+    "hint": "Optional. context (the default: the waiting line is small grey text) or section (full size)."
+  },
+  {
+    "control_type": "text",
+    "label": "name_lists",
+    "type": "string",
+    "name": "name_lists",
+    "optional": true,
+    "extends_schema": false,
+    "details": {
+      "real_name": "name_lists"
+    },
+    "hint": "Optional. table (the default) or box: how a long set of field names is shown."
+  },
+  {
+    "control_type": "text",
+    "label": "user_stats",
+    "type": "string",
+    "name": "user_stats",
+    "optional": true,
+    "extends_schema": false,
+    "details": {
+      "real_name": "user_stats"
+    },
+    "hint": "Optional. on (the default) or off: keep each asker's Slack details and question count on their row."
+  },
+  {
+    "control_type": "text",
+    "label": "job_lookup",
+    "type": "string",
+    "name": "job_lookup",
+    "optional": true,
+    "extends_schema": false,
+    "details": {
+      "real_name": "job_lookup"
+    },
+    "hint": "Optional. on (the default) or off: look up a pasted job ID and give the run to the genie."
+  },
+  {
+    "control_type": "text",
+    "label": "udemy_workato_key",
+    "type": "string",
+    "name": "udemy_workato_key",
+    "optional": true,
+    "extends_schema": false,
+    "details": {
+      "real_name": "udemy_workato_key"
+    },
+    "hint": "Optional. A read-only Workato API token of Udemy's workspace, so a job ID can be found there too."
+  },
+  {
+    "control_type": "text",
+    "label": "thinking_rotate",
+    "type": "string",
+    "name": "thinking_rotate",
+    "optional": true,
+    "extends_schema": false,
+    "details": {
+      "real_name": "thinking_rotate"
+    },
+    "hint": "Optional. on (the default) or off: whether the waiting line's emoji changes. Map the same value on the animator recipe."
   }
 ]

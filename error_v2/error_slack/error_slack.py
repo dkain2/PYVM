@@ -108,8 +108,8 @@ CLICK  (payload, or action_id with value / user_id / channel / message_ts)
                                      this step again with genie_response + genie_context (mode = genie), which replaces the "Diagnosing..."
                                      reply with the analysis, in the same place (a new thread reply only if that reply cannot be
                                      edited). This step never calls the genie itself.
-    error_notification_create_jira   ":jira-new: Create Jira ticket" (user, 2026-12-02), on the alert when the error recipe's
-                                     allowed_jira_ticket_creation or jira_ticket_via_slack is yes (and neither is no). Confirmed by a popup that
+    error_notification_create_jira   ":jira-new: Create Jira ticket" (user, 2026-12-02), on the alert by default (user, 2026-12-09:
+                                     blank switches = shown); allowed_jira_ticket_creation or jira_ticket_via_slack = no hides it. Confirmed by a popup that
                                      shows the ticket about to be made: its summary, priority and what is affected.
                                      The click takes the button away, puts "Jira ticket requested by <who>" in grey at the bottom,
                                      posts "Creating a Jira ticket..." in the thread and RETURNS action = create_jira with the ticket's
@@ -3572,6 +3572,8 @@ def short_cards(f, look, cfg):
     first = {"type": "card", "block_id": look.bid("card"), "title": mrk("*What happened*" if plain else "📣 *What happened*"),
              "subtitle": mrk(clip((g(cat, "label") if plain else "{} {}".format(g(cat, "icon"), g(cat, "label"))).strip() or "Recipe error", SL_CARD_TEXT)),
              "body": what_body, "raw_body": what_raw, "actions": link("View job", True)}
+    if not g(story, "functional") and repeats_error(what, f, cfg):
+        first["repeat"] = True                          # nothing new to say: the plain sections and the grid leave the card out
     often = ("{}× in the last 7 days".format(h["week_total"]) if h.get("week_total", 0) >= 2 else
              "{} time in {} days".format(ordinal(h["occurrence"]), h["days"]) if h.get("same") else
              "First time in {} days".format(h["days"]) if h else "")
@@ -3603,6 +3605,31 @@ def short_cards(f, look, cfg):
     return cards
 
 
+def squash(text):
+    """Letters and digits only, lower case: two texts that differ in spaces, quotes or a trailing ellipsis compare equal."""
+    return re.sub(r"[^0-9a-z]+", "", text_of(text).casefold())
+
+
+def repeats_error(what, f, cfg):
+    """True when `what` (the What happened text) only says again what the Error block already shows (user, 2026-12-09: with AI off
+    the card was the raw message a second time, "or have nothing new to display"). Not when it holds something the block lacks."""
+    shown, mine = squash(error_text(f, cfg)), squash(what)
+    return bool(mine) and (mine == shown or (len(mine) >= 12 and mine in shown))     # a short text only counts when it IS the error
+
+
+def new_codes(codes, text):
+    """The codes of the chip that the error text does not already contain (user, 2026-12-09: "HTTP 422" over a message that starts
+    "422 Unprocessable Entity"). A code counts as shown when its words, without a leading HTTP, stand in the text on their own."""
+    seen = text_of(text).casefold()
+    out = []
+    for code, n in codes:
+        bare = re.sub(r"^http\s+", "", text_of(code).strip(), flags=re.I).casefold()
+        if bare and re.search(r"(?<![\w.,])" + re.escape(bare) + r"(?![\w])", seen):
+            continue
+        out.append((code, n))
+    return out
+
+
 def error_text(f, cfg, limit=900):
     """The error as it reads in a code block: its first line, then each fact on a line of its own with the labels lined up
     (Total Records : 35,909), then what else it said. Without facts: the message itself."""
@@ -3626,7 +3653,7 @@ def error_block(f, look, cfg):
     text = error_text(f, cfg)
     if not text:
         return None
-    codes = "  ".join("{}{}".format(c, " ×{}".format(n) if n > 1 else "") for c, n in g(f, "codes", [])[:3])
+    codes = "  ".join("{}{}".format(c, " ×{}".format(n) if n > 1 else "") for c, n in new_codes(g(f, "codes", []), text)[:3])
     if look.on("rich"):
         label = ([{"type": "text", "text": "Error", "style": {"bold": True}}] if look.on("professional") or look.on("siren") else
                  [{"type": "emoji", "name": "rotating_light"}, {"type": "text", "text": " Error", "style": {"bold": True}}])
@@ -3705,7 +3732,8 @@ def grid_block(f, look, cfg):
         return block
 
     actions = [a for a in nxt.get("actions", []) if "url" not in a]
-    first = [{"block": box(what, "what"), "width": "standard"}, {"block": box(impact, "impact"), "width": "standard"}]
+    first = [{"block": box(impact, "impact"), "width": "standard"}] if what.get("repeat") else [
+        {"block": box(what, "what"), "width": "standard"}, {"block": box(impact, "impact"), "width": "standard"}]
     second = [{"block": box(nxt, "next", actions, nxt.get("block_id") if actions else None) if actions else
                box(dict(nxt), "next", nxt.get("actions")), "width": "standard"}]
     if links:
@@ -3779,6 +3807,8 @@ def build_slack_short(f, look, cfg):
         summary.append(grid_block(f, look, cfg))
     else:                                                              # refused or switched off: plain sections, never a carousel
         for card in cards:
+            if card.get("repeat"):
+                continue                                                # its buttons still go in the row below
             sub = card["subtitle"]["text"].strip()
             head = "{}  ·  _{}_".format(card["title"]["text"], sub) if sub else card["title"]["text"]
             summary.append(sl_section("{}\n{}".format(head, card["body"]["text"])))

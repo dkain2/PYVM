@@ -1,0 +1,76 @@
+{
+  "blocks": [
+    {
+      "type": "header",
+      "text": {
+        "type": "plain_text",
+        "text": ":braze: Marketing-SalesforceService To Braze User Sync",
+        "emoji": true
+      }
+    },
+    {
+      "type": "context",
+      "elements": [
+        {
+          "type": "mrkdwn",
+          "text": ":red_circle: *Stopped*   \u00b7   :braze: Braze   \u00b7   :salesforce: Salesforce   \u00b7   <https://app.workato.com/recipes/1|Open in Workato>"
+        }
+      ]
+    },
+    {
+      "type": "markdown",
+      "text": "**Salesforce `Contact` updates are pushed to Braze user profiles in real time**, and if `GDPR_Delete__c` is true the same flow deletes the Braze user instead. Right now the recipe is **stopped**."
+    },
+    {
+      "type": "divider"
+    },
+    {
+      "type": "section",
+      "expand": true,
+      "text": {
+        "type": "mrkdwn",
+        "text": ":zap:  *Trigger*\nSalesforce outbound message on `Contact`, using `contact-create-update-outbound-message`."
+      }
+    },
+    {
+      "type": "section",
+      "expand": true,
+      "text": {
+        "type": "mrkdwn",
+        "text": ":mag:  *Entry filter*\nIt only processes records where `Account_Contact_Coursera_ID__c` matches a numeric regex."
+      }
+    },
+    {
+      "type": "section",
+      "expand": true,
+      "text": {
+        "type": "mrkdwn",
+        "text": ":arrows_counterclockwise:  *Normal path*\nPOST to Braze `users/track` with `external_id = Account_Contact_Coursera_ID__c` and attributes including:\n```\nfirst_name  \u00b7  last_name  \u00b7  email  \u00b7  phone\naccount_created_via_eoi  \u00b7  email_subscribe  \u00b7  profile_language\nopportunity_owner_alias  \u00b7  id  \u00b7  gdpr_delete  \u00b7  user_join_ts\nlocale  \u00b7  skip_welcome_email  \u00b7  subscription_groups\n```"
+      }
+    },
+    {
+      "type": "section",
+      "expand": true,
+      "text": {
+        "type": "mrkdwn",
+        "text": ":wastebasket:  *Delete path*\nPOST to Braze `users/delete` with `external_ids = [Account_Contact_Coursera_ID__c]`."
+      }
+    },
+    {
+      "type": "section",
+      "expand": true,
+      "text": {
+        "type": "mrkdwn",
+        "text": ":card_index_dividers:  Subscription group mapping comes from lookup table *`Braze Subscription Group Ids`* for `Degrees`, `Promotions`, `Recommendations`, and `Volunteer`, keyed by the environment property."
+      }
+    },
+    {
+      "type": "section",
+      "expand": true,
+      "text": {
+        "type": "mrkdwn",
+        "text": ":rotating_light:  *Error handling*\nRetries up to *3 times with 10-second sleep* for `429`, `5xx`, network/server/time-out style failures; in `prod` it asynchronously calls a notification recipe, otherwise it logs to the job report."
+      }
+    }
+  ]
+}

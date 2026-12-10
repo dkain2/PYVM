@@ -396,6 +396,16 @@ ACTION_DESC = "gc_console_desc"                 # open the edit-description form
 ACTION_DESC_SAVE = "gc_console_desc_save"       # check the new text, ask to confirm
 ACTION_DESC_APPLY = "gc_console_desc_apply"     # confirmed: write it
 ACTION_MANAGE_DONE = "gc_console_manage_done"   # back to the manage card
+ACTION_INSTR = "gc_console_instr"               # open the instructions editor (the sections to pick from)
+ACTION_INSTR_EDIT = "gc_console_instr_edit"     # the picked section, in a form
+ACTION_INSTR_SAVE = "gc_console_instr_save"     # check the new text, ask to confirm
+ACTION_INSTR_APPLY = "gc_console_instr_apply"   # confirmed: write it to the genie in Workato
+ACTION_INSTR_RESTORE = "gc_console_instr_restore"   # put the section back as it was before the last change
+ACTION_INSTR_FILE = "gc_console_instr_file"     # the full instructions as a file in the thread
+ACTION_INSTR_ADD = "gc_console_instr_add"       # a form for something that fits no part: where it goes is worked out
+ACTION_INSTR_ADD_SAVE = "gc_console_instr_add_save"   # the typed text: suggest a part or a new section
+ACTION_INSTR_PLACE = "gc_console_instr_place"   # the chosen place (or new section name): show the change to confirm
+ACTION_INSTR_SYNC = "gc_console_instr_sync"     # build the skills (and knowledge-base) sections from what is attached
 ACTION_CHANNELS = "gc_console_channels"
 ACTION_CHANNELS_SAVE = "gc_console_channels_save"
 ACTION_PROJECTS_ADD = "gc_console_projects_add"
@@ -428,7 +438,9 @@ MANAGE_ACTIONS = (ACTION_PAUSE, ACTION_RESUME, ACTION_DELETE, ACTION_DELETE_APPL
                   ACTION_SKILLS_ADD, ACTION_SKILLS_REMOVE, ACTION_SKILLS_REMOVE_APPLY,
                   ACTION_KB_ADD, ACTION_KB_ADD_SAVE, ACTION_CHANNELS, ACTION_CHANNELS_SAVE,
                   ACTION_PROJECTS_ADD, ACTION_PROJECTS_ADD_APPLY,
-                  ACTION_PROJECTS_REMOVE, ACTION_PROJECTS_REMOVE_APPLY)
+                  ACTION_PROJECTS_REMOVE, ACTION_PROJECTS_REMOVE_APPLY,
+                  ACTION_INSTR, ACTION_INSTR_EDIT, ACTION_INSTR_SAVE, ACTION_INSTR_APPLY, ACTION_INSTR_RESTORE,
+                  ACTION_INSTR_FILE, ACTION_INSTR_ADD, ACTION_INSTR_ADD_SAVE, ACTION_INSTR_PLACE, ACTION_INSTR_SYNC)
 # The `manage_kb` input (on | off, blank = MANAGE_KB_DEFAULT) turns the manage card's "Add knowledge
 # base" button on or off. Off is the card as it was: no button, and a click on an old one is refused.
 # main() sets MANAGE_KB_ADD from it at the start of every call.
@@ -512,6 +524,16 @@ LOADING_TEXT = {
     ACTION_DESC_SAVE: "Checking the new description…",
     ACTION_DESC_APPLY: "Saving the new description…",
     ACTION_MANAGE_DONE: "Opening…",
+    ACTION_INSTR: "Reading the genie's instructions…",
+    ACTION_INSTR_EDIT: "Opening the section…",
+    ACTION_INSTR_SAVE: "Checking the new text…",
+    ACTION_INSTR_APPLY: "Saving the instructions in Workato…",
+    ACTION_INSTR_RESTORE: "Putting the section back…",
+    ACTION_INSTR_FILE: "Attaching the instructions…",
+    ACTION_INSTR_ADD: "Opening…",
+    ACTION_INSTR_ADD_SAVE: "Working out where it belongs…",
+    ACTION_INSTR_PLACE: "Preparing the change…",
+    ACTION_INSTR_SYNC: "Reading the attached skills…",
     ACTION_PROJECTS_ADD: "Loading projects…",
     ACTION_PROJECTS_ADD_APPLY: "Refreshing project assets and owners…",
     ACTION_PROJECTS_REMOVE_APPLY: "Refreshing the remaining projects…",
@@ -856,6 +878,31 @@ class Slack(object):
             payload["attachments"] = attachments
         body = self.call("chat.postMessage", payload)
         return (body or {}).get("ts") or ""
+
+    def upload_file(self, channel, thread_ts, filename, content, title, comment=""):
+        """Put a file in the thread (Slack's external upload: get a URL, send the bytes, complete it). "" when it is
+        there, otherwise why not (missing_scope = the app needs files:write)."""
+        if self.dry_run:
+            return ""
+        data = content.encode("utf-8") if isinstance(content, str) else content
+        got, error = _request(SLACK_API + "files.getUploadURLExternal?" + urllib.parse.urlencode(
+            {"filename": filename, "length": len(data)}), {"Authorization": self.headers["Authorization"]})
+        if error:
+            return error
+        if not got.get("ok"):
+            return str(got.get("error") or "no upload URL")
+        try:
+            request = urllib.request.Request(got["upload_url"], data=data, method="POST",
+                                             headers={"Content-Type": "application/octet-stream"})
+            with urllib.request.urlopen(request, timeout=HTTP_TIMEOUT) as response:
+                response.read()
+        except Exception as exc:                                              # noqa: BLE001
+            return "upload: {}: {}".format(type(exc).__name__, str(exc)[:150])
+        payload = {"files": [{"id": got["file_id"], "title": title}], "channel_id": channel, "initial_comment": comment}
+        if thread_ts:
+            payload["thread_ts"] = thread_ts
+        done = self.call("files.completeUploadExternal", payload)
+        return "" if done else (self.errors[-1] if self.errors else "upload not completed")
 
     def dm(self, user_id, text):
         """A direct message from the app (the user's ID as the channel). True when sent."""
@@ -2070,12 +2117,15 @@ def chooser_blocks(key, genies):
     return blocks
 
 
-CHOOSER_MAX = 8      # genies listed on the chooser: three blocks each, and a message holds 50
+CHOOSER_MAX = 8      # genies listed on the chooser: four blocks each, and a message holds 50
 
 
-def genie_facts(genie):
-    """One line about a genie for the chooser: persona, skills, knowledge base, who made it, when."""
+def genie_facts(genie, creators=None):
+    """One line about a genie for the chooser: persona, skills, knowledge base, who made it, when. The maker is the name
+    stored on the genie, else the name looked up in Slack for its creator_id (`creators`: {Slack ID: name}); a name, not a
+    mention, so showing the chooser pings nobody."""
     skills = _load_list(genie.get("skills"))
+    creator = str(genie.get("creator_name") or (creators or {}).get(str(genie.get("creator_id") or "")) or "").strip()
     kb = integra_state(genie).get("kb") or {}
     persona = PERSONA_BY_KEY.get(genie.get("persona"), {}).get("label") or genie.get("persona")
     made = str(genie.get("created_at") or "")[:10]
@@ -2083,12 +2133,12 @@ def genie_facts(genie):
              persona,
              "{} skill{}".format(len(skills), "" if len(skills) == 1 else "s") if skills else "no skills",
              ("knowledge base: " + _text(kb.get("name") or kb["id"], 40)) if kb.get("id") else "",
-             "made by {}{}".format(_text(genie["creator_name"], 40), " on " + made if made else "")
-             if genie.get("creator_name") else ("made " + made if made else "")]
+             "made by {}{}".format(_text(creator, 40), " on " + made if made else "")
+             if creator else ("made " + made if made else "")]
     return "  ·  ".join(f for f in facts if f)
 
 
-def chooser_blocks_new(key, genies):
+def chooser_blocks_new(key, genies, creators=None):
     """The screen for GENIECONFIG typed where a genie already lives. A heading, then a block per
     genie -- its name (linked), keyword and a line of facts, with its own Manage button beneath --
     and Create a new genie at the end. Manage buttons sit in separate actions blocks: Slack
@@ -2104,8 +2154,10 @@ def chooser_blocks_new(key, genies):
     for genie in shown:
         blocks += [
             {"type": "divider"},
-            {"type": "section", "text": {"type": "mrkdwn", "text": "*{}*  ·  keyword `{}`\n{}".format(
-                genie_link(genie), genie.get("invoke_keyword"), genie_facts(genie))}},
+            {"type": "section", "text": {"type": "mrkdwn", "text": "*{}*  ·  keyword `{}`".format(
+                genie_link(genie), genie.get("invoke_keyword"))}},
+            *([{"type": "context", "elements": [{"type": "mrkdwn", "text": genie_facts(genie, creators)}]}]
+              if genie_facts(genie, creators) else []),
             {"type": "actions", "elements": [
                 {"type": "button", "action_id": ACTION_MANAGE, "value": genie.get("record_key"),
                  "text": {"type": "plain_text", "text": "Manage " + _text(
@@ -2123,12 +2175,26 @@ def chooser_blocks_new(key, genies):
     return blocks
 
 
+def creator_names(ctx, genies):
+    """{Slack ID: name} of the people who made the genies shown on the chooser and have no name stored (older genies),
+    looked up once each. Never raises: a person who can't be looked up just has no name on the card."""
+    names = {}
+    try:
+        for genie in genies[:CHOOSER_MAX]:
+            person = str(genie.get("creator_id") or "").strip()
+            if person and not genie.get("creator_name") and person not in names:
+                names[person] = str((ctx.slack.user(person) or {}).get("name") or "").strip()
+    except Exception as exc:                                                  # noqa: BLE001
+        ctx.warnings.append("chooser: could not look up who made a genie: " + _text(repr(exc), 120))
+    return {k: v for k, v in names.items() if v}
+
+
 def post_chooser(ctx, key, genies):
     """The chooser in the look asked for (look = old keeps the first version). If Slack refuses
     the new one, the old one is posted and the reason goes in warnings."""
     if str(ctx.input.get("look") or "").strip().lower() != "old":
         try:
-            ctx.post("This channel already has a genie", chooser_blocks_new(key, genies))
+            ctx.post("This channel already has a genie", chooser_blocks_new(key, genies, creator_names(ctx, genies)))
             return
         except StepError as exc:
             ctx.warnings.append("the new chooser was refused, posted the old one: {}".format(exc))
@@ -2192,6 +2258,8 @@ def manage_blocks(key, row, docs, note=""):
     skill_actions = [button(ACTION_SKILLS_ADD, "Add skills", "ai-sparkle")]
     if skills:
         skill_actions.append(button(ACTION_SKILLS_REMOVE, "Remove skills", "high-gear"))
+    if MANAGE_INSTRUCTIONS and str(row.get("id") or "").startswith("gin-") and row.get("status") in (STATUS_ACTIVE, STATUS_PAUSED):
+        skill_actions.append(button(ACTION_INSTR, "Edit job instructions", "memo"))
 
     lifecycle_actions = []
     paused = row.get("status") == STATUS_PAUSED
@@ -2326,6 +2394,9 @@ def kb_add_form_blocks(key, values, error="", docs=()):
 def description_form_blocks(key, purpose, error=""):
     return [
         {"type": "section", "text": {"type": "mrkdwn", "text": "*Edit the genie's description*"}},
+        {"type": "context", "elements": [{"type": "mrkdwn", "text":
+         "A short summary of what the genie is for. It is shown in Workato and sent with every question. The long "
+         "instructions the genie follows (its job, skills, knowledge) are under *Edit job instructions*."}]},
         *_error(error),
         _text_input("gc_purpose", "What should this genie do?",
                     "Who it helps, which records it looks up, and what questions it answers",
@@ -2351,6 +2422,134 @@ def description_confirm_blocks(key, old, new):
             _submit(ACTION_DESC_APPLY, key, "Apply"),
             {"type": "button", "action_id": ACTION_MANAGE_DONE, "value": key,
              "text": {"type": "plain_text", "text": "Cancel"}}]},
+    ]
+
+
+def _plain_button(action, key, label, style=None):
+    element = {"type": "button", "action_id": action, "value": key, "text": {"type": "plain_text", "text": label}}
+    if style:
+        element["style"] = style
+    return element
+
+
+def instr_picker_blocks(key, segments, note="", error=""):
+    """The instructions editor's first card: pick the part to edit, or get the whole text as a file."""
+    units = edit_units(segments)
+    total = len(join_instructions(segments))
+    options = [_option(label, str(number)) for number, (_index, label) in enumerate(units[:INSTR_PICK_MAX])]
+    blocks = [{"type": "section", "text": {"type": "mrkdwn", "text": "*Edit the genie's job instructions*"}},
+              {"type": "context", "elements": [{"type": "mrkdwn", "text":
+               "{} parts · {:,} characters, read from Workato just now. Only the part you pick changes: its heading, "
+               "the other parts and the console's marker lines stay exactly as they are.".format(len(units), total)}]}]
+    if units and not any(section_kind(segments[i]["title"]) == "skills" for i, _l in units):
+        blocks.append({"type": "context", "elements": [{"type": "mrkdwn", "text":
+                       "These instructions have no skills part. *Update skills & knowledge* builds one from the skills attached to the "
+                       "genie (and a knowledge-base part, when it has a knowledge base). You see the change before it is saved."}]})
+    if any("knowledge base" in label.lower() for _index, label in units):
+        blocks.append({"type": "context", "elements": [{"type": "mrkdwn", "text":
+                       "The knowledge-base part is written again from the knowledge base's own settings when one is added "
+                       "from the Manage card, so a change made to it by hand is lost then."}]})
+    if note:
+        blocks.append({"type": "section", "text": {"type": "mrkdwn", "text": note}})
+    blocks += _error(error)
+    if options:
+        blocks.append({"type": "input", "block_id": "gc_instr_pick", "label": {"type": "plain_text", "text": "Part"},
+                       "element": {"type": "static_select", "action_id": "gc_instr_pick_select",
+                                   "placeholder": {"type": "plain_text", "text": "Pick a part to edit"},
+                                   "options": options}})
+    blocks.append({"type": "actions", "elements": (
+        ([_submit(ACTION_INSTR_EDIT, key, "Edit this part")] if options else [])
+        + [_plain_button(ACTION_INSTR_ADD, key, "Add something new"),
+           _plain_button(ACTION_INSTR_SYNC, key, "Update skills & knowledge"),
+           _plain_button(ACTION_INSTR_FILE, key, "Download full text"),
+           _plain_button(ACTION_MANAGE_DONE, key, "Back")])})
+    return blocks
+
+
+def instr_sync_blocks(key, notes, preview):
+    """What "Update skills & knowledge" would do, and the skills part as it would read."""
+    return [
+        {"type": "section", "text": {"type": "mrkdwn", "text": "*Apply this change?*  Skills & knowledge"}},
+        {"type": "section", "text": {"type": "mrkdwn", "text": "\n".join("\u2022 " + n for n in notes)}},
+        *([{"type": "section", "text": {"type": "mrkdwn", "text": "*The skills part would read*\n```{}```".format(_text(_unfence(preview), 1500))}}]
+          if preview else []),
+        {"type": "context", "elements": [{"type": "mrkdwn", "text":
+         "It is written to the genie in Workato and takes effect on the next question. Nothing else in the instructions changes, and "
+         "you can put it back right after with *Restore previous*."}]},
+        {"type": "actions", "elements": [_submit(ACTION_INSTR_APPLY, key, "Apply"), _plain_button(ACTION_INSTR, key, "Cancel")]},
+    ]
+
+
+def instr_add_form_blocks(key, text="", error=""):
+    return [
+        {"type": "section", "text": {"type": "mrkdwn", "text": "*Add something to the job instructions*"}},
+        {"type": "context", "elements": [{"type": "mrkdwn", "text":
+         "For anything that fits none of the parts. Write it as the genie should read it. Next you see where it would go "
+         "(a part it reads like, or a new section named from it), and can change that before anything is saved."}]},
+        *_error(error),
+        _text_input("gc_instr_new", "What should the genie know or do?", "For example: when someone asks about a table, name the base",
+                    text, multiline=True, max_length=INSTR_TEXT_MAX),
+        {"type": "actions", "elements": [_submit(ACTION_INSTR_ADD_SAVE, key, "Continue"),
+                                         _plain_button(ACTION_INSTR, key, "Back to the parts")]},
+    ]
+
+
+def instr_place_blocks(key, segments, placement, text, error=""):
+    """Where the new text would go: the suggestion is pre-selected, every part's end and "a new section" can be chosen."""
+    targets = section_targets(segments)[:INSTR_PICK_MAX - 1]
+    options = [_option("Add to: " + title, str(number)) for number, title, _kind in targets] + [_option("A new section", "new")]
+    initial = next((o for o in options if o["value"] == (str(placement["unit"]) if placement["mode"] == "append" else "new")), options[-1])
+    return [
+        {"type": "section", "text": {"type": "mrkdwn", "text": "*Where should this go?*"}},
+        {"type": "section", "text": {"type": "mrkdwn", "text": "```{}```".format(_text(_unfence(text), 900))}},
+        {"type": "context", "elements": [{"type": "mrkdwn", "text": placement["reason"]}]},
+        *_error(error),
+        {"type": "input", "block_id": "gc_instr_where", "label": {"type": "plain_text", "text": "Place"},
+         "element": {"type": "static_select", "action_id": "gc_instr_where_select", "options": options, "initial_option": initial}},
+        _text_input("gc_instr_heading", "Name of the new section", "Only used for a new section", placement["heading"], optional=True),
+        {"type": "actions", "elements": [_submit(ACTION_INSTR_PLACE, key, "Show the change"),
+                                         _plain_button(ACTION_INSTR_ADD, key, "Back")]},
+    ]
+
+
+def instr_form_blocks(key, number, label, text, text_digest, error=""):
+    return [
+        {"type": "section", "text": {"type": "mrkdwn", "text": "*Edit: {}*".format(_text(label, 120))}},
+        {"type": "context", "elements": [{"type": "mrkdwn", "text":
+         "Only this part changes, up to {:,} characters. You will see the change before it is saved.".format(INSTR_TEXT_MAX)}]},
+        *_error(error),
+        _text_input("gc_instr_text", "Text", "What the genie should do or know here", text, multiline=True,
+                    max_length=INSTR_TEXT_MAX),
+        {"type": "actions", "elements": [
+            _submit(ACTION_INSTR_SAVE, "{}|{}|{}".format(key, number, text_digest), "Save"),
+            _plain_button(ACTION_INSTR, key, "Back to the parts")]},
+    ]
+
+
+def _unfence(text):
+    """The text with any triple backtick turned into quotes, so it can sit inside a code block."""
+    return text.replace("`" * 3, "'" * 3)
+
+
+def _line_change(old, new):
+    """"+3 lines, -1 line" between two texts."""
+    before, after = old.splitlines(), new.splitlines()
+    added = len([l for l in after if l not in before])
+    removed = len([l for l in before if l not in after])
+    plural = lambda n: "{} line{}".format(n, "" if n == 1 else "s")
+    return "+{}, -{}".format(plural(added), plural(removed))
+
+
+def instr_confirm_blocks(key, label, old, new):
+    return [
+        {"type": "section", "text": {"type": "mrkdwn", "text": "*Apply this change?*  {}".format(_text(label, 100))}},
+        {"type": "section", "text": {"type": "mrkdwn", "text": "*Now*\n```{}```".format(_text(_unfence(old), 1200))}},
+        {"type": "section", "text": {"type": "mrkdwn", "text": "*New*\n```{}```".format(_text(_unfence(new), 1200))}},
+        {"type": "context", "elements": [{"type": "mrkdwn", "text":
+         "{} · it is written to the genie in Workato and takes effect on the next question. The text as it is now is kept, so "
+         "you can put it back right after.".format(_line_change(old, new))}]},
+        {"type": "actions", "elements": [_submit(ACTION_INSTR_APPLY, key, "Apply"),
+                                         _plain_button(ACTION_INSTR, key, "Cancel")]},
     ]
 
 
@@ -2588,6 +2787,492 @@ def kb_instructions_section(kb):
         "the question, carry on as usual.",
         "- Its rules about who to answer and how are yours to follow.",
         KB_SECTION_END])
+
+
+# 2026-12-09, the user's ask: change a genie's instructions (its long "job description" in Workato) from Slack. The text is
+# read live from Workato each time and cut into parts: every "# heading" section, and a long section into pieces of
+# at most INSTR_PART_MAX characters (a Slack text box holds 3,000). The knowledge-base block, the build marker and
+# whitespace between them are kept as they are and cannot be edited. join_instructions(split_instructions(t)) == t for
+# any text, so nothing outside the part being edited ever changes. `edit_instructions` = on | off, blank = on.
+# The knowledge-base section (between its two marker comments) is a part like the others; only the marker comments and
+# the build marker are locked, so the console can still find the section to rewrite when a knowledge base is added.
+EDIT_INSTRUCTIONS_MODES = ("on", "off")
+EDIT_INSTRUCTIONS_DEFAULT = "on"
+MANAGE_INSTRUCTIONS = EDIT_INSTRUCTIONS_DEFAULT == "on"      # main() sets it from the input at the start of every call
+INSTR_PART_MAX = 2800
+INSTR_TEXT_MAX = 3000
+INSTR_PICK_MAX = 100
+INSTR_BUILD_MARKER = re.compile(r"<!--\s*genie-console:build[^>]*-->")
+
+
+def edit_instructions_mode(value):
+    """"on" or "off": the `edit_instructions` input, blank = EDIT_INSTRUCTIONS_DEFAULT."""
+    value = str(value or "").strip().lower()
+    return value if value in EDIT_INSTRUCTIONS_MODES else EDIT_INSTRUCTIONS_DEFAULT
+
+
+def _instr_locked(text):
+    """Character ranges that are never edited: the console's marker comments (the two that frame the knowledge-base
+    section and the build marker). The knowledge-base section between its markers is a part like any other."""
+    ranges = []
+    for marker in (KB_SECTION_START, KB_SECTION_END):
+        at = text.find(marker)
+        if at != -1:
+            ranges.append((at, at + len(marker)))
+    for found in INSTR_BUILD_MARKER.finditer(text):
+        if not any(a <= found.start() < b for a, b in ranges):
+            ranges.append((found.start(), found.end()))
+    return sorted(ranges)
+
+
+def _instr_headings(text):
+    """Offsets of the "# heading" lines (levels 1-3, at the start of a line), not counting any in a code fence."""
+    starts, offset, fenced = [], 0, False
+    for line in text.splitlines(True):
+        if line.lstrip().startswith("```"):
+            fenced = not fenced
+        elif not fenced and re.match(r"#{1,3}[ \t]+\S", line):
+            starts.append(offset)
+        offset += len(line)
+    return starts
+
+
+def _pieces(text, limit, seps=(r"\n\s*\n", r"\n", r"[ \t]+")):
+    """[(separator before, piece)]: the text cut at blank lines, then line ends, then spaces, then anywhere, so
+    that every piece is at most `limit` characters. Concatenating separator + piece for all of them gives the text back."""
+    if len(text) <= limit:
+        return [("", text)]
+    items, rest = None, ()
+    for number, sep in enumerate(seps):
+        parts = re.split("(" + sep + ")", text)
+        if len(parts) > 1:
+            items = [("", parts[0])] + [(parts[i], parts[i + 1]) for i in range(1, len(parts) - 1, 2)]
+            rest = seps[number + 1:]
+            break
+    if items is None:
+        return [("", text[i:i + limit]) for i in range(0, len(text), limit)]
+    flat = []
+    for sep, part in items:
+        if len(part) > limit:
+            inner = _pieces(part, limit, rest)
+            flat.append((sep, inner[0][1]))
+            flat.extend(inner[1:])
+        else:
+            flat.append((sep, part))
+    out, lead, current, started = [], "", "", False
+    for sep, part in flat:
+        if started and len(current) + len(sep) + len(part) > limit:
+            out.append((lead, current))
+            lead, current = sep, part
+        elif started:
+            current += sep + part
+        else:
+            lead, current, started = sep, part, True
+    out.append((lead, current))
+    return out
+
+
+def _seg(kind, head="", lead="", text="", trail="", title="", part=1, parts=1):
+    return {"kind": kind, "head": head, "lead": lead, "text": text, "trail": trail,
+            "title": title, "part": part, "parts": parts}
+
+
+def _free_segments(free):
+    """The segments of a stretch of text with no locked part in it."""
+    if not free:
+        return []
+    starts = _instr_headings(free)
+    cuts = ([0] if not starts or starts[0] > 0 else []) + starts
+    segments = []
+    for number, begin in enumerate(cuts):
+        chunk = free[begin:cuts[number + 1] if number + 1 < len(cuts) else len(free)]
+        if begin in starts:
+            cut = chunk.find("\n")
+            head, body = (chunk[:cut], chunk[cut:]) if cut != -1 else (chunk, "")
+            title = re.sub(r"^#+[ \t]*", "", head).strip()
+        elif not chunk.strip():
+            segments.append(_seg("keep", text=chunk))
+            continue
+        else:
+            head, body, title = "", chunk, "Opening text"
+        core = body.strip()
+        if not core:
+            segments.append(_seg("edit", head=head, lead=body, title=title))
+            continue
+        lead, trail = body[:len(body) - len(body.lstrip())], body[len(body.rstrip()):]
+        pieces = _pieces(core, INSTR_PART_MAX)
+        for index, (sep, piece) in enumerate(pieces):
+            segments.append(_seg("edit", head=head if index == 0 else "", lead=lead if index == 0 else sep,
+                                 text=piece, trail=trail if index == len(pieces) - 1 else "", title=title,
+                                 part=index + 1, parts=len(pieces)))
+    return segments
+
+
+def split_instructions(text):
+    """The instructions as a list of segments; join_instructions puts them back together exactly."""
+    text = str(text or "")
+    segments, position = [], 0
+    for begin, end in _instr_locked(text):
+        segments += _free_segments(text[position:begin])
+        segments.append(_seg("keep", text=text[begin:end]))
+        position = end
+    return segments + _free_segments(text[position:])
+
+
+def join_instructions(segments):
+    return "".join(s["head"] + s["lead"] + s["text"] + s["trail"] for s in segments)
+
+
+def edit_units(segments):
+    """[(index in segments, label)] of the parts a person can pick, in order."""
+    units = []
+    for index, seg in enumerate(segments):
+        if seg["kind"] == "edit":
+            label = "{}. {}".format(len(units) + 1, seg["title"] or "Untitled")
+            if seg["parts"] > 1:
+                label += " (part {} of {})".format(seg["part"], seg["parts"])
+            units.append((index, label))
+    return units
+
+
+def text_hash(text):
+    import hashlib
+    return hashlib.sha1(str(text).encode("utf-8")).hexdigest()[:8]
+
+
+def with_segment_text(segments, index, new_text):
+    """The instructions with the text of one segment replaced and nothing else touched."""
+    changed = [dict(s) for s in segments]
+    changed[index]["text"] = new_text
+    return join_instructions(changed)
+
+
+# Something that fits no part of the instructions: it is added to the part it reads like, or becomes a section of its own.
+# Rule based (no AI): each kind of part the genie template has is recognised by its title and by the words such a part is
+# written with; a text that matches none well enough starts a new section, named from what was typed. The person sees the
+# suggestion and can pick another part or rename the section before anything is written.
+PLACE_KINDS = (
+    # kind, regex of the part's title, regex of the words a text for that part uses, hits needed
+    ("avoid", r"avoid|never|don.?t", r"\b(never|don'?t|do not|avoid|must not|mustn'?t|should not|shouldn'?t|stop|no longer|refuse|"
+                                      r"not allowed|forbidden)\b", 1),
+    ("kb", r"knowledge base", r"\b(knowledge base|runbook|playbook|faq|documents?|docs|policy|policies|handbook|guidelines?)\b", 1),
+    ("skills", r"skills?|tools?", r"\b(skills?|tools?|look ?up|invoke|fetch(es)?|search(es)? (the|in))\b", 1),
+    ("track", r"track|results?|metrics?", r"\b(track|metrics?|kpis?|measure|statistics|stats|how many)\b", 1),
+    ("talk", r"talk|tone|speak|style", r"\b(tone|style|friendly|formal|polite|casual|concise|brief|short(er)?|wording|emojis?|bold|"
+                                        r"bullets?|bulleted|format(ting)?|language|greet(ing)?|sentences?|reply in|"
+                                        r"answer in|respond in|jargon)\b", 1),
+    ("who", r"who will|who", r"\b(audience|users?|teams?|people (who|asking)|stakeholders?|customers?|analysts?|developers?)\b", 2),
+    ("job", r"my job|role|purpose|mission", r"\b(your (job|role|purpose|mission)|you are (a|an|the)|responsible for|you act as)\b", 1),
+    ("know", r"know about|projects?", r"\b(syncs?|synchroni[sz]es?|is stored|are stored|maps? to|mapped|fields?|recipes?|flows?|"
+                                       r"objects?|systems?|integrations?|webhooks?|triggers?)\b", 2),
+    ("how", r"get things done|how do i|process|steps", r"\b(first|then|before (you )?answer(ing)?|steps?|process|workflow|"
+                                                          r"when (someone|a user|they) asks?|always check|verify|double[- ]check)\b", 2),
+)
+PLACE_WEIGHT = {"avoid": 3, "kb": 3, "skills": 3, "track": 3, "job": 3, "talk": 2, "who": 1, "know": 1, "how": 1}   # how telling a hit is
+PLACE_STOP = set("the a an and or to of in on for with is are be this that it as at by from you your should must always never "
+                 "please also when if then them they their there have has had can will not but any all".split())
+HEADING_FILLERS = re.compile(
+    r"^(?:please|always|never|also|and|remember to|make sure(?: that)?|you (?:should|must|need to|have to|can)|"
+    r"(?:when|whenever|if)\s+(?:(?:someone|somebody|a user|users?|they|people|anyone|the user)\s+(?:asks?|wants?|mentions?)|asked|asking)"
+    r"(?:\s+(?:about|for|to))?|for questions (?:about|on)|questions about|regarding|about|our|the|an?|my|your)\b[\s,:]*", re.I)
+HEADING_STOP_END = {"a", "an", "the", "of", "in", "on", "for", "to", "and", "or", "with", "is", "are", "at", "by"}
+
+
+def section_kind(title):
+    """Which kind of part of the genie template a part's title is: avoid, kb, skills, track, talk, who, job, know, how; or None."""
+    for kind, title_pattern, _words, _need in PLACE_KINDS:
+        if re.search(title_pattern, str(title or ""), re.I):
+            return kind
+    return None
+
+
+def section_targets(segments):
+    """[(unit number of the section's last part, title, kind)]: where a text can be added (the end of each section)."""
+    out = []
+    for number, (index, _label) in enumerate(edit_units(segments)):
+        seg = segments[index]
+        if seg["part"] == seg["parts"]:
+            out.append((number, seg["title"] or "Untitled", section_kind(seg["title"])))
+    return out
+
+
+def suggest_heading(text):
+    """A short name for a new section, from what was typed: its topic, without the filler a rule starts with."""
+    first = re.split(r"(?<=[.!?])\s|\n", str(text or "").strip())[0]
+    first = re.sub(r"^[\-*•\d.)\s]+", "", first)
+    for _ in range(4):
+        trimmed = HEADING_FILLERS.sub("", first)
+        if trimmed == first:
+            break
+        first = trimmed
+    clause = re.split(r"[,;:.!?()]", first)[0]
+    words = re.findall(r"[A-Za-z0-9][A-Za-z0-9'/&-]*", clause)[:6]
+    while words and words[-1].lower() in HEADING_STOP_END:
+        words.pop()
+    heading = " ".join(words)
+    if len(heading) < 3:
+        return "Extra guidance"
+    return heading[:1].upper() + heading[1:]
+
+
+def check_heading(raw, segments):
+    """(heading, error) for the name typed for a new section."""
+    heading = " ".join(str(raw or "").lstrip("# ").split())
+    if not 3 <= len(heading) <= 60:
+        return None, "A section name is 3 to 60 characters."
+    if "genie-console:" in heading:
+        return None, "Take `genie-console:` out of the name."
+    if any(heading.lower() == str(seg["title"]).strip().lower() for seg in segments if seg["kind"] == "edit"):
+        return None, "There is already a part called *{}*: choose *Add to* it instead, or name the new one differently.".format(heading)
+    return heading, None
+
+
+def suggest_placement(segments, text):
+    """{mode: "append" | "new", unit, title, heading, reason}: the part this text reads like (the end of it), else a new
+    section with a name made from the text."""
+    targets = section_targets(segments)
+    lowered = str(text or "").lower()
+    best = None                                          # (score, unit number, title, words it matched)
+    for number, title, kind in targets:
+        rule = next((r for r in PLACE_KINDS if r[0] == kind), None)
+        if not rule:
+            continue
+        found = re.findall(rule[2], lowered)
+        score = len(found) * PLACE_WEIGHT.get(kind, 1)
+        if len(found) >= rule[3] and (best is None or score > best[0]):
+            hits = [f if isinstance(f, str) else next((g for g in f if g), "") for f in found]
+            best = (score, number, title, [h for h in hits if h][:3])
+    # a part the template does not have (a section someone added): by the words it already uses
+    mine = {w for w in re.findall(r"[a-z0-9]{4,}", lowered) if w not in PLACE_STOP}
+    units = edit_units(segments)
+    for number, title, kind in targets:
+        if kind is not None or not mine:
+            continue
+        body = " ".join(segments[i]["text"].lower() for i, _l in units if segments[i]["title"] == title)
+        shared = mine & {w for w in re.findall(r"[a-z0-9]{4,}", body) if w not in PLACE_STOP}
+        score = 2 * len(shared)
+        if len(shared) >= 3 and len(shared) >= 0.4 * len(mine) and (best is None or score > best[0]):
+            best = (score, number, title, sorted(shared)[:3])
+    heading = suggest_heading(text)
+    if best:
+        return {"mode": "append", "unit": best[1], "title": best[2], "heading": heading,
+                "reason": "It reads like *{}* (it mentions {}).".format(best[2], ", ".join("`{}`".format(h) for h in best[3]))}
+    return {"mode": "new", "unit": None, "title": "", "heading": heading,
+            "reason": "It does not read like any part that is there, so it would start a new section."}
+
+
+def append_to_part(old, text):
+    """The part's text with the new text after it: on the next line when both are bullet lists, else after a blank line."""
+    old, text = str(old or "").rstrip(), str(text or "").strip()
+    if not old:
+        return text
+    last = old.splitlines()[-1].lstrip()
+    bullet = lambda line: line.lstrip().startswith(("- ", "* ", "• "))
+    both = last.startswith(("- ", "* ", "• ")) and all(bullet(l) for l in text.splitlines() if l.strip())
+    return old + ("\n" if both else "\n\n") + text
+
+
+def insert_section_text(full, segments, heading, text):
+    """(the instructions with a new section in them, the exact text inserted): see insert_block."""
+    return insert_block(full, segments, "# {}\n{}".format(heading, str(text).strip()))
+
+
+def insert_block(full, segments, block):
+    """(the instructions with `block` in them, the exact text inserted). The block goes before the knowledge-base
+    section or the build marker (the console's tail), else at the end. Nothing else changes, so removing the inserted text
+    puts the instructions back exactly."""
+    cut = len(full)
+    position = 0
+    for seg in segments:
+        raw = seg["head"] + seg["lead"] + seg["text"] + seg["trail"]
+        if seg["kind"] == "keep" and (seg["text"] == KB_SECTION_START or INSTR_BUILD_MARKER.fullmatch(seg["text"] or "")):
+            cut = position
+            break
+        position += len(raw)
+    before, after = full[:cut], full[cut:]
+    lead = "\n" * max(0, 2 - (len(before) - len(before.rstrip("\n")))) if before.strip() else ""
+    trail = "\n" * max(0, 2 - (len(after) - len(after.lstrip("\n")))) if after.strip() else ""
+    inserted = lead + block + trail
+    return before + inserted + after, inserted
+
+
+# Skills and the knowledge base as parts of their own, built from what is really attached to the genie (2026-12-09: a genie built
+# before they were sections lists its skills inside "How do I get things done?", and the list went stale: 2 of 6 skills).
+# "Update skills & knowledge" reads the genie's attached skills from Workato and: adds a "What skills do I have?" part (moving
+# the old inline list into it, lines a person wrote kept as written), or refreshes the part that is there (a line for a skill
+# that is attached is kept as it is, missing skills are added, nothing is removed); adds the knowledge-base part when the genie has a
+# knowledge base and the instructions have none.
+SKILLS_TITLE = "What skills do I have?"
+SKILLS_HEADER = re.compile(r"^\s*(?:your skills\b.*|you have no lookup skills\b.*)$", re.I)
+SKILL_REMINDER = re.compile(r"^\s*look records up with a skill\b", re.I)
+SKILL_BULLET = re.compile(r"^\s*[-*•]\s+")
+SKILL_NAME = re.compile(r"^\s*[-*•]\s+\*\*(.+?)\*\*")
+SKILL_REMINDER_TEXT = "Look records up with a skill; never answer from memory what a skill can tell."
+SKILL_DESC_MAX = 240
+
+
+def skill_display(skills_raw, genie_name):
+    """[{name, full_name, handle, description}] from Workato's skill rows: the name without the "<genie> · " the console puts in
+    front of its own skills, the description from the routing text ("Use when ... . Fetches ..." keeps what it fetches),
+    the shared analyst skill last."""
+    out = []
+    prefix = norm(genie_name)
+    for row in skills_raw:
+        full = " ".join(str(row.get("name") or "").split())
+        name = full
+        if " · " in full and prefix and norm(full.split(" · ", 1)[0]) == prefix:
+            name = full.split(" · ", 1)[1]
+        desc = " ".join(str(row.get("trigger_description") or row.get("description") or "").split())
+        parts = re.split(r"(?<=[.!?])\s+", desc, maxsplit=1)
+        if len(parts) == 2 and re.match(r"(?i)use (?:this )?when\b", parts[0]):
+            desc = parts[1]
+        desc = _text(desc, SKILL_DESC_MAX) if desc else "Look up one record."
+        if name:
+            out.append({"name": name, "full_name": full, "handle": str(row.get("id") or ""), "description": desc})
+    return sorted(out, key=lambda k: (k["full_name"].lower().startswith("workato ·"), k["name"].lower()))
+
+
+def find_skills_block(text):
+    """The inline skills list in a text: {lines, start, end, bullets, paragraph}, or None. It is a "Your skills:" line, the bullet lines
+    after it, and the console's reminder paragraph ("Look records up with a skill ...") when that follows; `end` is after all of it."""
+    lines = str(text or "").split("\n")
+    for start, line in enumerate(lines):
+        if SKILLS_HEADER.match(line):
+            k = start + 1
+            while k < len(lines) and SKILL_BULLET.match(lines[k]):
+                k += 1
+            end, paragraph = k, []
+            j = k
+            while j < len(lines) and not lines[j].strip():
+                j += 1
+            if j < len(lines) and SKILL_REMINDER.match(lines[j]):
+                m = j
+                while m < len(lines) and lines[m].strip():
+                    m += 1
+                paragraph, end = lines[j:m], m
+            return {"lines": lines, "start": start, "end": end, "bullets": lines[start + 1:k], "paragraph": paragraph,
+                    "bullets_end": k}
+    return None
+
+
+def without_block(block):
+    """The text of the lines around a skills block, joined with one blank line where it was."""
+    before = "\n".join(block["lines"][:block["start"]]).rstrip("\n")
+    after = "\n".join(block["lines"][block["end"]:]).lstrip("\n")
+    return before + ("\n\n" if before and after else "") + after
+
+
+def merge_skill_lines(existing, skills):
+    """(lines, added names, kept lines that match no attached skill): the bullet lines for the part. A line for a skill that is
+    attached stays as it is written, a skill with no line gets one, a line that matches no attached skill is kept at the end."""
+    named = {}
+    for line in existing:
+        found = SKILL_NAME.match(line)
+        if found:
+            named.setdefault(norm(found.group(1)), line)
+    used, out, added = set(), [], []
+    for skill in skills:
+        key = next((k for k in (norm(skill["name"]), norm(skill["full_name"])) if k in named), None)
+        if key:
+            out.append(named[key])
+            used.add(key)
+        else:
+            out.append("- **{}**: {}".format(skill["name"], skill["description"]))
+            added.append(skill["name"])
+    leftovers = [line for line in existing
+                 if not SKILL_NAME.match(line) or norm(SKILL_NAME.match(line).group(1)) not in used]
+    return out + leftovers, added, leftovers
+
+
+def make_patch(old, new):
+    """The line-level difference between two texts: [{at, del, add}], `at` = the line of `old` where `del` (lines) is replaced by `add`."""
+    import difflib
+    before, after = str(old).split("\n"), str(new).split("\n")
+    return [{"at": i1, "del": before[i1:i2], "add": after[j1:j2]}
+            for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, before, after, autojunk=False).get_opcodes() if tag != "equal"]
+
+
+def apply_patch(text, hunks):
+    """`text` with the hunks applied, or None when a line it expects is not where it expects it (the text changed)."""
+    lines = str(text).split("\n")
+    for hunk in sorted(hunks, key=lambda h: -h["at"]):
+        if lines[hunk["at"]:hunk["at"] + len(hunk["del"])] != hunk["del"]:
+            return None
+        lines[hunk["at"]:hunk["at"] + len(hunk["del"])] = hunk["add"]
+    return "\n".join(lines)
+
+
+def reverse_patch(hunks):
+    """The hunks that undo `hunks`: placed in the text the patch produced."""
+    out, delta = [], 0
+    for hunk in sorted(hunks, key=lambda h: h["at"]):
+        out.append({"at": hunk["at"] + delta, "del": hunk["add"], "add": hunk["del"]})
+        delta += len(hunk["add"]) - len(hunk["del"])
+    return out
+
+
+def sync_sections(text, segments, skills, kb, genie_name=""):
+    """(the new instructions, notes). Skills: a part of their own built from `skills` (see skill_display); a knowledge-base part from `kb`
+    when the genie has a knowledge base and the instructions have no such part. Nothing else changes."""
+    segs = [dict(seg) for seg in segments]
+    notes, units = [], edit_units(segments)
+    have = next((i for i, _l in units if section_kind(segs[i]["title"]) == "skills"), None)
+    if have is not None:                                              # refresh the part that is there
+        block = find_skills_block(segs[have]["text"])
+        existing = block["bullets"] if block else []
+        merged, added, leftovers = merge_skill_lines(existing, skills)
+        if block and merged != existing:
+            segs[have]["text"] = "\n".join(block["lines"][:block["start"] + 1] + merged + block["lines"][block["bullets_end"]:])
+        elif not block and merged:
+            segs[have]["text"] = "Your skills:\n" + "\n".join(merged) + ("\n\n" + segs[have]["text"] if segs[have]["text"].strip() else "")
+        notes.append("Skills part: {}{}{}.".format(
+            "{} added".format(len(added)) if added else "already lists every attached skill",
+            " (" + ", ".join(added[:6]) + (", ..." if len(added) > 6 else "") + ")" if added else "",
+            "; {} line{} kept that match no attached skill".format(len(leftovers), "" if len(leftovers) == 1 else "s") if leftovers else ""))
+        joined = join_instructions(segs)
+    else:                                                             # a skills part of its own, from the old inline list
+        holder = next((i for i, _l in units if find_skills_block(segs[i]["text"])), None)
+        block = find_skills_block(segs[holder]["text"]) if holder is not None else None
+        merged, added, leftovers = merge_skill_lines(block["bullets"] if block else [], skills)
+        if block:
+            segs[holder]["text"] = without_block(block)
+            target = max(i for i, _l in units if segs[i]["title"] == segs[holder]["title"])
+        else:
+            how = [i for i, _l in units if section_kind(segs[i]["title"]) == "how"]
+            target = max(how) if how else None
+        body = ["Your skills:" if merged else "You have no lookup skills: answer from what you know and say so."] + merged
+        body += ["", "\n".join(block["paragraph"]) if block and block["paragraph"] else SKILL_REMINDER_TEXT]
+        section = "# {}\n{}".format(SKILLS_TITLE, "\n".join(body))
+        if target is not None:
+            segs[target]["text"] = (segs[target]["text"].rstrip("\n") + "\n\n" if segs[target]["text"].strip() else "") + section
+            joined = join_instructions(segs)
+        else:
+            joined = insert_block(join_instructions(segs), segs, section)[0]
+        notes.append("Skills part added with {} skill{}{}.".format(
+            len(merged), "" if len(merged) == 1 else "s",
+            "; the old list in *{}* moved into it".format(segments[holder]["title"]) if block else ""))
+        if leftovers:
+            notes.append("{} line{} of the old list match no attached skill and were kept: check them.".format(len(leftovers), "" if len(leftovers) == 1 else "s"))
+    if kb and kb.get("id") and KB_SECTION_START not in joined:
+        joined = insert_block(joined, split_instructions(joined), kb_instructions_section(kb))[0]
+        notes.append("Knowledge-base part added for *{}*.".format(_text(kb.get("name") or kb.get("id"), 60)))
+    elif kb and kb.get("id"):
+        notes.append("The knowledge-base part is already there.")
+    else:
+        notes.append("No knowledge base is attached to this genie, so there is no knowledge-base part. *Add knowledge base* on the Manage card adds one with its part.")
+    return joined, notes
+
+
+def check_instruction_text(raw):
+    """(text, error) for what was typed into a section's box."""
+    text = str(raw or "").replace("\r\n", "\n").strip()
+    if not text:
+        return None, "The text can't be empty. Write `None.` if this part should say nothing."
+    if len(text) > INSTR_TEXT_MAX:
+        return None, "That is {:,} characters: a part holds at most {:,}.".format(len(text), INSTR_TEXT_MAX)
+    if "genie-console:" in text:
+        return None, "The knowledge-base block and the build marker are kept by the console: take `genie-console:` lines out of the text."
+    return text, None
 
 
 def with_kb_section(instructions, kb):
@@ -2836,6 +3521,15 @@ def digest_recipe(recipe, names=None, facts=None):
                     if len(items) > DIGEST_LIST_INLINE or key.endswith("field_list"):
                         facts["selected"].setdefault((provider, obj), set()).update(items)
             settings = digest_input(data, facts)
+            # A recipe keeps the readable name of a choice beside its ID (Airtable: table_id tblX... = "Programs", base_id
+            # app... = "All Content Base"): shown after the value, so the plan can name a table, not an opaque ID.
+            picked = node.get("dynamicPickListSelection") if isinstance(node.get("dynamicPickListSelection"), dict) else {}
+            labels = {k: " ".join(str(v).split())[:60] for k, v in picked.items()
+                      if isinstance(v, str) and v.strip() and isinstance(data.get(k), (str, int)) and str(data[k]).strip()
+                      and "_dp(" not in str(data[k]) and " ".join(str(v).split()) != str(data[k]).strip()}
+            if labels:
+                settings = [(x + " (" + labels[x.split("=", 1)[0]] + ")") if "=" in x and x.split("=", 1)[0] in labels else x
+                            for x in settings]
             if keyword == "action" and provider not in DIGEST_NOT_APPS:       # the fields the step sets (what it writes)
                 keys = {x.split("=", 1)[0] for x in settings if "=" in x and not x.endswith("=(hidden)")}
                 facts["set"].setdefault((provider, obj), set()).update(k for k in keys if k not in DIGEST_NOT_FIELDS)
@@ -2853,6 +3547,9 @@ def digest_recipe(recipe, names=None, facts=None):
                             and len(str(sval)) <= 100 and "\n" not in str(sval) and not looks_secret(str(skey)):
                         plain.setdefault(str(skey), set()).add(str(sval).strip())
                 facts.setdefault("names", {}).setdefault((provider, obj.strip().lower()), obj.strip())
+                said = next((labels[k] for k in DIGEST_OBJECT_KEYS if k in labels and str(data.get(k)) == obj), "")
+                if said:
+                    facts.setdefault("labels", {}).setdefault((provider, obj.strip().lower()), said)
             if keyword == "action" and provider not in DIGEST_NOT_APPS and obj and "_dp(" not in obj:
                 words = action.replace("_", " ")                 # the read actions, for project_read_actions
                 if READ_ONLY_WORDS.search(words) and not NOT_READ_ONLY.search(words):
@@ -2892,8 +3589,10 @@ def digest_fields(facts, total=DIGEST_FIELDS_TOTAL):
             used += len(name) + 2
         return "{} ({}): {}{}".format(label, len(names), ", ".join(shown),
                                       " +{} more".format(len(names) - len(shown)) if len(shown) < len(names) else "")
-    groups = [("selected " + (app + (" " + obj if obj else "")), fields) for (app, obj), fields in sorted(facts["selected"].items())]
-    groups += [("set by an action " + app + (" " + obj if obj else ""), fields)
+    said = lambda app, obj: (" " + obj + (" (" + facts["labels"][(app, obj.strip().lower())] + ")"
+                                         if (app, obj.strip().lower()) in (facts.get("labels") or {}) else "")) if obj else ""
+    groups = [("selected " + app + said(app, obj), fields) for (app, obj), fields in sorted(facts["selected"].items())]
+    groups += [("set by an action " + app + said(app, obj), fields)
                for (app, obj), fields in sorted(facts["set"].items()) if fields]
     groups += [("used " + app, fields) for app, fields in sorted(facts["used"].items())]
     room = max(total // max(len(groups), 1), 600)
@@ -2901,7 +3600,7 @@ def digest_fields(facts, total=DIGEST_FIELDS_TOTAL):
 
 
 def recipe_digest(token, recipes, warnings, seconds=DIGEST_SECONDS, clock=None, reads=None, touch=None, fields_used=None,
-                  object_names=None, settings=None):
+                  object_names=None, settings=None, labels=None):
     """The digest of these recipes ([{id, name}]) for the plan job, or "" when none could be read (a warning says
     why; the plan then goes as before). Recipes are read in parallel, each by its own API call. `reads`, when
     given (a dict), is filled with {(app, object): {read action: number of steps}} from the same recipes."""
@@ -2953,6 +3652,8 @@ def recipe_digest(token, recipes, warnings, seconds=DIGEST_SECONDS, clock=None, 
                 mine.setdefault(skey, set()).update(values)
     if object_names is not None:             # {(app, object lower case): the object as the recipes write it}
         object_names.update(facts.get("names") or {})
+    if labels is not None:                   # {(app, object lower case): the readable name the recipe shows for it}
+        labels.update(facts.get("labels") or {})
     if touch is not None:                    # {(app, object): {recipe ids whose steps work on it}}
         for key, ids in (facts.get("touch") or {}).items():
             touch.setdefault(key, set()).update(ids)
@@ -3002,11 +3703,11 @@ def project_read_actions(ctx, row, state):
     state["project_reads"] (possibly {}). Never raises: a failure is a warning and {}."""
     if isinstance(state.get("project_reads"), dict):
         return state["project_reads"]
-    found, best, touch, used, names, plain = {}, {}, {}, {}, {}, {}
+    found, best, touch, used, names, plain, said = {}, {}, {}, {}, {}, {}, {}
     try:
         recipe_digest(ctx.workato_token, _load_list(row.get("recipes")), ctx.warnings,
                       seconds=PROJECT_READS_SECONDS, reads=found, touch=touch, fields_used=used, object_names=names,
-                      settings=plain)
+                      settings=plain, labels=said)
     except Exception as exc:                                                  # noqa: BLE001
         ctx.warnings.append("project read actions: " + _text(repr(exc), 120))
     for (app, obj), counts in sorted(found.items()):
@@ -3016,15 +3717,17 @@ def project_read_actions(ctx, row, state):
     state["project_reads"] = best
     state["project_touch"] = {"{}|{}".format(app, obj): sorted(ids)[:10]
                               for (app, obj), ids in sorted(touch.items())[:PROJECT_READS_MAX]}
-    state["project_fields"] = {"{}|{}".format(app, obj): sorted(fields)[:PROJECT_FIELDS_MAX]
-                               for (app, obj), fields in sorted(used.items())[:PROJECT_READS_MAX] if fields}
+    state["project_fields"] = {"{}|{}".format(app, obj): sorted(f for f in fields if not OPAQUE_FIELD.match(str(f)) and str(f) not in NOT_RECORD_FIELDS)[:PROJECT_FIELDS_MAX]
+                               for (app, obj), fields in sorted(used.items())[:PROJECT_READS_MAX]
+                               if any(not OPAQUE_FIELD.match(str(f)) and str(f) not in NOT_RECORD_FIELDS for f in fields)}
     state["project_objects"] = {"{}|{}".format(app, obj): name for (app, obj), name in sorted(names.items())[:PROJECT_READS_MAX]}
+    state["project_labels"] = {"{}|{}".format(app, obj): label for (app, obj), label in sorted(said.items())[:PROJECT_READS_MAX]}
     # a setting every recipe gives the same value on this record (Airtable's base_id): Python may use it when the
     # lookup requires it and the plan does not give it
     state["project_filters"] = {"{}|{}".format(app, obj): sorted(vals.get("__filters__") or [])[:10]
                                 for (app, obj), vals in sorted(plain.items())[:PROJECT_READS_MAX] if vals.get("__filters__")}
     state["project_settings"] = {"{}|{}".format(app, obj): {k: next(iter(v)) for k, v in sorted(vals.items())
-                                                            if len(v) == 1 and k != "__filters__"}
+                                                            if len(v) == 1 and k != "__filters__" and not OPAQUE_FIELD.match(str(k))}
                                  for (app, obj), vals in sorted(plain.items())[:PROJECT_READS_MAX]}
     state["project_settings"] = {k: dict(list(v.items())[:30]) for k, v in state["project_settings"].items() if v}
     return best
@@ -3043,28 +3746,64 @@ def _snake(field):
     return "_".join(re.findall(r"[a-z0-9]+", re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", str(field)).lower()))
 
 
-def python_plan(ctx, row, state):
-    """(plan entries, project notes) made from the project's recipes, for when Integra gives no usable plan."""
+def _singular(word):
+    """A table's readable name as one record: Programs -> program, Categories -> category, Addresses -> address."""
+    word = str(word or "")
+    irregular = {"people": "person", "children": "child", "men": "man", "women": "woman", "data": "data"}
+    if word.lower() in irregular:
+        return irregular[word.lower()]
+    for plural, single in (("ies", "y"), ("sses", "ss"), ("ches", "ch"), ("shes", "sh"), ("xes", "x")):
+        if word.endswith(plural) and len(word) > len(plural) + 1:
+            return word[:-len(plural)] + single
+    if word.endswith("s") and not word.endswith(("ss", "us", "is")) and len(word) > 3:
+        return word[:-1]
+    return word
+
+
+def record_word_of(obj, said=""):
+    """The record's word for a skill name: from the readable name the recipes show for it when there is one (Airtable's
+    "Programs" -> program), otherwise from the object (Content_Management__c -> content_management)."""
+    if said:
+        words = re.findall(r"[A-Za-z0-9]+", said)
+        if words:
+            words[-1] = _singular(words[-1])
+            return "_".join(w.lower() for w in words)
+    return record_word(obj)
+
+
+OPAQUE_FIELD = re.compile(r"^fld[A-Za-z0-9]{10,}$")          # Airtable's field IDs: not a name anyone can use
+# what a step sets that is a setting of the step, not a field of the record (so never a skill's `returns`)
+NOT_RECORD_FIELDS = {"base_id", "table_id", "base", "table", "fieldsToMergeOn", "typecast", "offset", "limit", "view", "page_size",
+                     "max_records", "maxRecords", "pageSize", "select_fields", "filterByFormula", "sort", "return_fields_by_field_id"}
+
+
+def python_plan(ctx, row, state, only_apps=None, per_app=None):
+    """(plan entries, project notes) made from the project's recipes, for when Integra gives no usable plan, and to fill in
+    the systems it left out. only_apps limits it to those apps; per_app is the most entries one app may get."""
     project_read_actions(ctx, row, state)
     touch = state.get("project_touch") or {}
     objects = state.get("project_objects") or {}
     fields_by = state.get("project_fields") or {}
+    labels_by = state.get("project_labels") or {}
     have = {norm(n) for n in (state.get("existing") or [])}
-    entries, notes = [], []
+    entries, notes, per = [], [], {}
     for key, ids in sorted(touch.items(), key=lambda kv: (-len(kv[1]), kv[0])):
         app, low = key.split("|", 1)
         if app in NOT_APP_PROVIDERS or app.startswith("workato") or app in NO_CONNECTION_APPS:
             continue
+        if only_apps is not None and app not in only_apps:
+            continue
         obj = objects.get(key) or low
-        word = record_word(obj) or "record"
+        word = record_word_of(obj, labels_by.get(key, "")) or "record"
         label = provider_label(app)
-        fields = list(fields_by.get(key) or [])
+        fields = [f for f in (fields_by.get(key) or []) if not OPAQUE_FIELD.match(str(f)) and str(f) not in NOT_RECORD_FIELDS]
         notes.append("- {} {} ({}): used by {} recipe{}{}".format(
             label, obj, word.replace("_", " "), len(ids), "" if len(ids) == 1 else "s",
             "; fields: " + ", ".join(fields[:25]) if fields else ""))
         name = "Get {} from {}".format(word.replace("_", " "), label)
-        if norm(name) in have or len(entries) >= MAX_SKILLS:
+        if norm(name) in have or len(entries) >= MAX_SKILLS or (per_app is not None and per.get(app, 0) >= per_app):
             continue
+        per[app] = per.get(app, 0) + 1
         inputs = [{"name": word + "_id", "description": "The {}'s record ID".format(word.replace("_", " "))}]
         human = next((f for f in fields if norm(f) in HUMAN_KEYS or norm(f) in (norm(word) + "number", norm(word) + "name")), None)
         if human:
@@ -3079,6 +3818,81 @@ def python_plan(ctx, row, state):
                         "inputs": inputs, "returns": [{"name": f} for f in fields[:PROJECT_FIELDS_MAX]],
                         "notes": "planned by the console from the project's recipes"})
     return entries, "\n".join(notes[:20])
+
+
+# 2026-12-09, the user's rule (an Airtable genie whose skill picker held only Salesforce skills): a plan covers EVERY system
+# the project's recipes work with, the one data comes from and the one it goes to, not just the one with the most objects.
+# Integra is asked to (integra.md); the console checks, and fills in a system the plan left out from the recipes (the same
+# reads as the fallback plan), skills the genie already has are dropped, and a plan over the limit is cut evenly across the
+# systems instead of by order. `plan_systems` = on | off, blank = on; off = Integra's plan as it comes.
+PLAN_SYSTEMS_MODES = ("on", "off")
+PLAN_SYSTEMS_DEFAULT = "on"
+PLAN_FILL_PER_SYSTEM = 3          # most skills the console adds for one system the plan left out
+
+
+def plan_systems_mode(value):
+    """"on" or "off": the `plan_systems` input, blank = PLAN_SYSTEMS_DEFAULT."""
+    value = str(value or "").strip().lower()
+    return value if value in PLAN_SYSTEMS_MODES else PLAN_SYSTEMS_DEFAULT
+
+
+def balanced(plan, limit):
+    """At most `limit` entries, taken one system at a time in turn (each system's own order kept), so a system with many
+    objects cannot push the others out. The result keeps the plan's original order."""
+    if len(plan) <= limit:
+        return list(plan)
+    groups, order = {}, []
+    for number, spec in enumerate(plan):
+        app = plan_app(spec)
+        if app not in groups:
+            groups[app] = []
+            order.append(app)
+        groups[app].append(number)
+    keep = set()
+    while len(keep) < limit and any(groups.values()):
+        for app in order:
+            if groups[app] and len(keep) < limit:
+                keep.add(groups[app].pop(0))
+    return [spec for number, spec in enumerate(plan) if number in keep]
+
+
+def plan_notes_line(notes):
+    """What the console changed in Integra's plan, as a line under the card's title ("" when nothing)."""
+    return "\n:information_source: " + "; ".join(n[:1].upper() + n[1:] for n in notes) + "." if notes else ""
+
+
+def complete_plan(ctx, row, state, plan, limit=MAX_SKILLS):
+    """(plan, notes): the plan without skills the genie already has, with entries from the recipes for every system it
+    left out, and cut evenly to `limit`. notes say what was changed (for the warnings and the card). Never raises."""
+    notes = []
+    try:
+        have = {norm(n) for n in (state.get("existing") or [])}
+        kept = [spec for spec in plan if norm(spec.get("name")) not in have]
+        if len(kept) < len(plan):
+            notes.append("{} skill{} the genie already has left out".format(len(plan) - len(kept), "" if len(plan) - len(kept) == 1 else "s"))
+        project_read_actions(ctx, row, state)
+        touch = state.get("project_touch") or {}
+        apps = sorted({key.split("|", 1)[0] for key in touch
+                       if key.split("|", 1)[0] not in NOT_APP_PROVIDERS and not key.split("|", 1)[0].startswith("workato")
+                       and key.split("|", 1)[0] not in NO_CONNECTION_APPS})
+        covered = {plan_app(spec) for spec in kept}
+        existing_text = " ".join(norm(n) for n in (state.get("existing") or []))
+        missing = [a for a in apps if a not in covered and norm(provider_label(a)) not in existing_text]
+        if missing:
+            added, _notes = python_plan(ctx, row, state, only_apps=set(missing), per_app=PLAN_FILL_PER_SYSTEM)
+            added = [e for e in added if norm(e.get("name")) not in {norm(k.get("name")) for k in kept}]
+            if added:
+                kept += added
+                notes.append("{} skill{} added for {} that the plan had none for".format(
+                    len(added), "" if len(added) == 1 else "s",
+                    ", ".join(sorted({provider_label(plan_app(e)) for e in added}))))
+            for app in missing:
+                if not any(plan_app(e) == app for e in added):
+                    notes.append("{}: the recipes show no record to look up".format(provider_label(app)))
+        return balanced(kept, limit), notes
+    except Exception as exc:                                                  # noqa: BLE001
+        ctx.warnings.append("plan systems: " + _text(repr(exc), 160))
+        return plan, notes
 
 
 def with_project_fields(ctx, row, state, spec):
@@ -3109,6 +3923,8 @@ def with_project_action(ctx, row, state, spec):
     spec = dict(spec, project_settings=given) if given else spec
     filters = (state.get("project_filters") or {}).get("{}|{}".format(app, obj)) if app and obj else None
     spec = dict(spec, project_filters=filters) if filters else spec
+    objects = [v for k, v in (state.get("project_objects") or {}).items() if k.startswith(app + "|")] if app else []
+    spec = dict(spec, project_objects=objects[:60]) if objects else spec
     return dict(spec, project_action=hint) if hint else spec
 
 
@@ -3343,7 +4159,7 @@ def skill_tester(ctx, row, state, spec, deadline=None):
 
 
 def integra_task(row, key, state, shared_skills=(), spec=None, attach=(), notes="", naming=False,
-                 connections=None, fields=False, digest="", history=()):
+                 connections=None, fields=False, digest="", history=(), ask_questions=False):
     """The task for Integra's current job, in the shape its job description
     expects (forge_genie_job_description.md). Change one, change the other.
 
@@ -3368,6 +4184,8 @@ def integra_task(row, key, state, shared_skills=(), spec=None, attach=(), notes=
                      "the ones the purpose names"]
         if state.get("data_tables_only"):
             job_lines.append("data_tables_only: true")
+        if ask_questions and not state.get("add_to") and not state.get("data_tables_only"):
+            job_lines.append("hello_questions: " + HELLO_QUESTIONS_NOTE)
         if naming:
             job_lines.append("skill_naming: " + SKILL_NAMING_NOTE)
         if fields:
@@ -3486,8 +4304,9 @@ def genie_description(row):
 
 
 def genie_instructions(row, key, attach=(), notes="", shared=(), kb=None):
-    """The seven sections integra.md asks Integra for, written from what the console already knows,
-    plus the knowledge base block and the build marker. The same input always gives the same text."""
+    """The sections integra.md asks Integra for (the seven of Workato's genie template, with the skills and what the
+    genie knows as sections of their own), written from what the console already knows, plus the knowledge base
+    section and the build marker. The same input always gives the same text."""
     persona = PERSONA_BY_KEY.get(row.get("persona")) or {}
     names = [str(p.get("name") or "").strip() for p in _load_list(row.get("workato_projects")) if isinstance(p, dict)]
     names = [n for n in names if n]
@@ -3513,14 +4332,15 @@ def genie_instructions(row, key, attach=(), notes="", shared=(), kb=None):
         "Follow the notes in the context (length, overviews, checks, charts). Use your previous answer "
         "in the thread as evidence for follow-ups within the same project. Keep the context private.",
         "",
+        "Give a focused question a direct reply. For a full picture or a walkthrough, build a short "
+        "structured report from the verified data flow and the field mappings you found.",
+        "",
+        "# What skills do I have?",
         "Your skills:" if skills else "You have no lookup skills: answer from what you know and say so.",
         *skills,
         "",
         "Look records up with a skill; never answer from memory what a skill can tell.",
-        *(["", "What you know:"] + ["- " + line.lstrip("-* ").strip() for line in knows] if knows else []),
-        "",
-        "Give a focused question a direct reply. For a full picture or a walkthrough, build a short "
-        "structured report from the verified data flow and the field mappings you found.",
+        *(["", "# What do I know about these projects?"] + ["- " + line.lstrip("-* ").strip() for line in knows] if knows else []),
         "",
         "# What should I avoid?",
         "- Guessing. When you cannot answer, say briefly what you could not find.",
@@ -3876,6 +4696,144 @@ NOT_READ_ONLY = re.compile(r"\b(create|update|upsert|delete|insert|add|remove|po
                            r"submit|publish|write|set)\b", re.I)
 
 
+# 2026-12-08, the user's rule: when the connector has a QUERY action (Salesforce: "Search records using SOQL query
+# WHERE clause"), a skill is built on it. A query needs one setting, the filter, which the builder writes itself from the
+# inputs that were given, instead of every input having to be matched to a field of a structured search up front.
+# `skill_lookup` input = query | search, blank = query; search = the structured search as before.
+SKILL_LOOKUP_MODES = ("query", "search")
+SKILL_LOOKUP_DEFAULT = "query"
+QUERY_WORDS = re.compile(r"\b(?:soql|sql|query)\b", re.I)
+WHERE_WORDS = re.compile(r"\b(?:where|clause|condition|filter)\b", re.I)
+STRUCTURAL_FIELDS = {"limit", "offset", "requester_email", "batch_size", "order_by", "sort_by", "sort_order", "page", "page_size",
+                     "sobject_name", "field_list", "table_list", "table_list_custom", "query", "view"}
+
+
+def skill_lookup_mode(value):
+    """"query" or "search": the `skill_lookup` input, blank = SKILL_LOOKUP_DEFAULT."""
+    value = str(value or "").strip().lower()
+    return value if value in SKILL_LOOKUP_MODES else SKILL_LOOKUP_DEFAULT
+
+
+def is_where_query_op(name, title):
+    """A read action that takes just a filter written as a query (a WHERE clause): the kind a skill can build on. A
+    query action that needs the whole statement (SELECT ... FROM ...) is not."""
+    text = "{} {}".format(str(name).replace("_", " "), title)
+    return bool(QUERY_WORDS.search(text) and WHERE_WORDS.search(text) and READ_ONLY_WORDS.search(text)
+                and not NOT_READ_ONLY.search(text))
+
+
+def query_operation(operations):
+    """The plainest filter-only query action of the connector, or ""."""
+    found = [(len(re.findall(r"[a-z0-9]+", t.lower())), n) for n, t in operations if is_where_query_op(n, t)]
+    return sorted(found)[0][1] if found else ""
+
+
+def read_operations(mcp, connector):
+    """[(name, title)] of a connector's actions (several pages)."""
+    ops = parse_operations(mcp.call("recipe_builder_list_connector_operations", connectors=[connector], limit=100))["actions"]
+    for page in range(2, 6):
+        more = parse_operations(mcp.call("recipe_builder_list_connector_operations", connectors=[connector],
+                                         limit=100, page=page))["actions"]
+        if not more or len(ops) >= 400:
+            break
+        ops += more
+    return ops
+
+
+def object_fields(fields):
+    """{field: info} of a structured search's input fields that are the object's own (not pickers, limits or code)."""
+    return {k: v for k, v in fields.items()
+            if "." not in k and (v or {}).get("control") not in ("select", "multiselect", "code") and k not in STRUCTURAL_FIELDS
+            and not k.startswith("include_")}
+
+
+def field_kind(info):
+    """string | number | date | datetime | boolean of a field, from its schema type and control."""
+    kind, control = str((info or {}).get("type") or ""), str((info or {}).get("control") or "")
+    if kind in ("integer", "number") or control in ("integer", "number"):
+        return "number"
+    if kind == "date_time" or control == "date_time":
+        return "datetime"
+    if kind == "date" or control == "date":
+        return "date"
+    if kind == "boolean" or control == "checkbox":
+        return "boolean"
+    return "string"
+
+
+RANGE_SUFFIX = (("after", ">="), ("since", ">="), ("from", ">="), ("min", ">="), ("start", ">="),
+                ("before", "<="), ("until", "<="), ("to", "<="), ("max", "<="), ("end", "<="))
+
+
+def match_field_loose(name, fields):
+    """The ONE field whose words hold every word of the input (extra words allowed), else "": `coursera_id` ->
+    Contact_Coursera_Id__c. Used only for a query, where a wrong guess is caught by the test run."""
+    want = words(name) - OVERLAP_NOISE
+    if not want:
+        return ""
+    hits = [k for k, v in fields.items() if want <= (words(k) | words((v or {}).get("label")))]
+    return hits[0] if len(hits) == 1 else ""
+
+
+def query_parts(inputs, fields, obj):
+    """([(input, field, operator, kind)], dropped auto inputs) for a query on `fields` (the object's own). Raises
+    SkillUnsupported for an input that matches no field."""
+    parts, dropped = [], []
+    for item in inputs:
+        name, operator, base = item["name"], "=", item["name"]
+        hint = str(item.get("field") or "").strip()
+        for suffix, op in RANGE_SUFFIX:
+            found = re.match(r"^(.+?)_{}$".format(suffix), name)
+            if found and not hint:
+                operator, base = op, found.group(1)
+                break
+        if operator != "=" and not hint:
+            # a range (created_after): only a date or number field can be one, so 'created' is CreatedDate, not CreatedById
+            ranged = {k: v for k, v in fields.items() if field_kind(v) in ("date", "datetime", "number")}
+            field = match_field(base, ranged, obj) or match_field_loose(base, ranged)
+            if not field:                                    # no such field: it is a plain equality on the whole name
+                operator, field = "=", (match_field(name, fields, obj) or match_field_loose(name, fields))
+        else:
+            field = hint if hint in fields else (match_field(name, fields, obj) or match_field(base, fields, obj)
+                                                 or match_field_loose(base, fields))
+        if not field:
+            if item.get("auto"):
+                dropped.append(item["name"])
+                continue
+            raise SkillUnsupported("input {} matches no field of {!r}: the plan has to say which field it filters on".format(name, obj))
+        parts.append((name, field, operator, field_kind(fields[field])))
+    return parts, dropped
+
+
+def query_formula(parts, pill):
+    """The WHERE clause as one formula: only the inputs given, joined with AND; text has its backslashes and single
+    quotes escaped and is quoted, dates and numbers are cleaned and bare (a date-time gets the start or end of the day),
+    booleans become true/false. Workato's formulas
+    allow no `chr`, so the quote is written as text. The expression is Ruby source inside a single-quoted DSL string."""
+    ruby_quote = '"' + "'" + '"'                              # Ruby source:  "'"
+    escape = r'''.gsub("\\", "\\\\\\\\").gsub("'", "\\\\'")'''    # Ruby source: .gsub("\\", "\\\\").gsub("'", "\\'")
+    pieces, binds = [], {}
+    for index, (name, field, operator, kind) in enumerate(parts):
+        var = "b{}".format(index)
+        binds[var] = pill(name)
+        value = "bindings.{}.to_s".format(var)
+        if kind == "string":
+            body = '"{} {} " + {q} + {v}{e} + {q}'.format(field, operator, q=ruby_quote, v=value, e=escape)
+        elif kind == "number":
+            body = '"{} {} " + {v}.gsub(/[^0-9.-]/, "")'.format(field, operator, v=value)
+        elif kind == "date":
+            body = '"{} {} " + {v}.split("T").first.gsub(/[^0-9-]/, "")'.format(field, operator, v=value)
+        elif kind == "datetime":                              # Salesforce wants a full timestamp for a date-time field
+            body = '"{} {} " + {v}.split("T").first.gsub(/[^0-9-]/, "") + "{t}"'.format(
+                field, operator, v=value, t="T23:59:59Z" if operator == "<=" else "T00:00:00Z")
+        else:
+            body = '"{} {} " + ({v}.downcase == "true").to_s'.format(field, operator, v=value)
+        pieces.append("(bindings.{}.present? ? {} : nil)".format(var, body))
+    code = "[{}].compact.join(\" AND \")".format(", ".join(pieces))
+    literal = "'" + code.replace("\\", "\\\\").replace("'", "\\'") + "'"      # a Python string literal for the DSL
+    return "ruby({}, bindings={{{}}})".format(literal, ", ".join('"{}": {}'.format(k, v) for k, v in binds.items()))
+
+
 def choose_operation(operations, spec):
     """The read-only action to look the record up with. spec["action"] wins when the connector has it.
     Otherwise score titles: search/find/query for a skill that filters, get/details for an ID lookup,
@@ -3888,6 +4846,8 @@ def choose_operation(operations, spec):
         if wanted in names:
             return wanted
         raise SkillUnsupported("the connector has no action {!r}".format(wanted))
+    if spec.get("lookup_style") == "query" and query_operation(operations):
+        return query_operation(operations)       # a query is easy to write: preferred whenever the connector has one
     obj = re.sub(r"[^a-z0-9]+", " ", str(spec.get("object") or "").lower().replace("__c", "")).strip()
     # a lookup by the record's OWN id only (id, record_id, <record>_id): an `opportunity_id` on a Program is another
     # record's ID stored on it, which needs a search (2026-12-08 live, Airtable)
@@ -4239,6 +5199,17 @@ def result_key(name, taken):
     return key if key and key[0].isalpha() and key.lower() not in ("found", "message") and key not in taken else ""
 
 
+SYSTEM_OBJECT_SUFFIX = re.compile(r"__(?:history|share|feed|changeevent|tag|mdt|e|b|x)$|History$|Share$|Feed$", re.I)
+
+
+def close_objects(options, obj):
+    """The options that hold all the words of `obj` (Interest__c -> Program_Interest__c), system objects left out."""
+    want = words(re.sub(r"__c$", "", str(obj or ""))) - STOP_WORDS
+    if not want:
+        return []
+    return [o for o in options if want <= (words(o[0]) | words(o[1])) and not SYSTEM_OBJECT_SUFFIX.search(str(o[0]))]
+
+
 def picklist_options(mcp, step, path, keywords=None):
     """[(id, label)] of a select field, as the MCP lists them (optionally only those matching the keywords)."""
     args = {"keywords": [str(k) for k in keywords]} if keywords else {}
@@ -4274,7 +5245,7 @@ def plain_inputs(raw):
 
 def build_skill(mcp, spec, genie_name, folder_id, connections=None, clock=None, budget=SKILL_TIME_BUDGET,
                 existing_recipe=None, checkpoint=None, yield_after=None, shape="old", verify=None, returns_mode="fields",
-                facts=None):
+                facts=None, lookup_style="search"):
     """Build one lookup skill through the MCP, or raise SkillUnsupported / SkillFailed.
     Returns {"recipe_id", "handle", "save_status", "summary", "left_out"}.
 
@@ -4305,10 +5276,14 @@ def build_skill(mcp, spec, genie_name, folder_id, connections=None, clock=None, 
         facts["action"] = ck["action"]
     shape = ck.get("shape") or (shape if not ck.get("stage") else "old")     # a build keeps the shape it began with
     ck["shape"] = shape
-    GUARD, LOOK, FOUND_IF, FOUND_RET, FOUND_ELSE, NONE_RET, GUARD_ELSE, ASK_RET = 2, 3, 4, 5, 6, 7, 8, 9
-    if shape == "simple":
-        FOUND_IF = FOUND_ELSE = NONE_RET = None
-        FOUND_RET, GUARD_ELSE, ASK_RET = 4, 5, 6
+    def layout():
+        """The step numbers: a query lookup has one more step, the one that works out its filter, in front of it."""
+        guard, var = 2, (3 if ck.get("query_mode") else None)
+        look = 4 if var else 3
+        if shape == "simple":
+            return guard, var, look, None, look + 1, None, None, look + 2, look + 3
+        return guard, var, look, look + 1, look + 2, look + 3, look + 4, look + 5, look + 6
+    GUARD, VAR, LOOK, FOUND_IF, FOUND_RET, FOUND_ELSE, NONE_RET, GUARD_ELSE, ASK_RET = layout()
 
     def tick(where):
         if clock() - started > budget:
@@ -4370,8 +5345,11 @@ def build_skill(mcp, spec, genie_name, folder_id, connections=None, clock=None, 
         facts["actions"] = ["{}: {}".format(n, t) for n, t in ops
                             if READ_ONLY_WORDS.search("{} {}".format(n.replace("_", " "), t))
                             and not NOT_READ_ONLY.search("{} {}".format(n.replace("_", " "), t))][:60]
-        action = choose_operation(ops, dict(spec, action=lookup.get("action") or spec.get("action")))
+        action = choose_operation(ops, dict(spec, action=lookup.get("action") or spec.get("action"), lookup_style=lookup_style))
         facts["action"] = action
+        if any(n == action and is_where_query_op(n, t) for n, t in ops):
+            ck["query_mode"] = True                          # built on a query (kept only when set: the checkpoint stays tiny)
+            GUARD, VAR, LOOK, FOUND_IF, FOUND_RET, FOUND_ELSE, NONE_RET, GUARD_ELSE, ASK_RET = layout()
         stage_end("choosing the operation")
 
         # 1. the skill and its trigger inputs (a datapill can only point at an input the trigger declares)
@@ -4419,6 +5397,12 @@ def build_skill(mcp, spec, genie_name, folder_id, connections=None, clock=None, 
         mcp.call("recipe_builder_add_step", type="if", position=GUARD, parent=1, comment="At least one input was given")
         mcp.call("recipe_builder_set_condition", step=GUARD, operand="or",
                  conditions=[{"lhs": pill(i["name"]), "operand": "present"} for i in inputs])
+        if VAR:                                              # a query: its filter is worked out in a step of its own
+            mcp.call("recipe_builder_add_step", type="action", position=VAR, parent=GUARD, connector="workato_variable",
+                     action="declare_variable", comment="The filter of the query, from the inputs that were given")
+            mcp.call("recipe_builder_set_input_field", step=VAR, fields=[
+                {"path": "name", "value": "where_clause", "mode": "plaintext"},
+                {"path": "type", "value": "string", "mode": "plaintext"}])
         mcp.call("recipe_builder_add_step", type="action", position=LOOK, parent=GUARD, connector=connector,
                  action=action, comment="Look up the record the skill was asked about")
         stage_end("adding the lookup")
@@ -4458,6 +5442,8 @@ def build_skill(mcp, spec, genie_name, folder_id, connections=None, clock=None, 
             fields.clear()
             fields.update(read_schema(mcp, LOOK, tick))
         mapped, referenced = {}, set(re.findall(r"\{input:([A-Za-z0-9_]+)\}", json.dumps(fixed)))
+        chosen_obj = ""                                      # the object the picker really took (the plan's may differ)
+        query_mapped = {}
 
         def project_key():
             """The project's own search key for this record: when exactly one input has no field and the project's
@@ -4471,7 +5457,7 @@ def build_skill(mcp, spec, genie_name, folder_id, connections=None, clock=None, 
         def inputs_map():
             project_key()
             for item in inputs:
-                if item["name"] in referenced or item.get("auto"):
+                if item["name"] in referenced or item.get("auto") or ck.get("query_mode"):
                     continue
                 target = str(item.get("field") or "").strip()
                 if not (target in fields if target else match_field(item["name"], fields, spec.get("object"))):
@@ -4491,13 +5477,26 @@ def build_skill(mcp, spec, genie_name, folder_id, connections=None, clock=None, 
             if obj and re.search(r"(sobject|object|table|record_?type|resource|entity)", gate, re.I):
                 # the dropdown that picks the object or table: exactly the plan's object, or nothing
                 exact = {o[0] for o in picklist_options(mcp, LOOK, gate, [obj]) if norm(obj) in (norm(o[0]), norm(o[1]))}
+                if not exact:
+                    # 2026-12-08 live: the plan said Interest__c, the org has Program_Interest__c. Close options (they hold
+                    # the object's words, system ones aside); one that the project's own recipes use is the one.
+                    near = close_objects(picklist_options(mcp, LOOK, gate, sorted(words(re.sub(r"__c$", "", obj)))[:2] or [obj]), obj)
+                    used = {n.lower() for n in spec.get("project_objects") or []}
+                    chosen_near = [o for o in near if o[0].lower() in used]
+                    facts["object_candidates"] = ["{} ({})".format(o[0], o[1]) for o in near][:12]
+                    if len(chosen_near) == 1:
+                        exact = {chosen_near[0][0]}
+                    elif near:
+                        raise SkillUnsupported("{!r} is not an option of {!r}; close ones: {}: the plan has to name the one".format(
+                            obj, gate, ", ".join(facts["object_candidates"][:6])))
                 if len(exact) != 1:
                     if not picklist_options(mcp, LOOK, gate):
                         raise SkillUnsupported("the dropdown {!r} lists no options at all (does the connection work?): the plan can "
                                                "name it in lookup.fields".format(gate))
                     raise SkillUnsupported("{} options of {!r} are called {!r}: the plan has to name the one (lookup.fields)".format(
                         len(exact), gate, obj))
-                if put(gate, next(iter(exact)), raw=True):
+                chosen_obj = next(iter(exact))
+                if put(gate, chosen_obj, raw=True):
                     raise SkillUnsupported("{} refused {!r} for {!r}".format(action, obj, gate))
                 fields.clear()
                 fields.update(read_schema(mcp, LOOK, tick))
@@ -4536,8 +5535,54 @@ def build_skill(mcp, spec, genie_name, folder_id, connections=None, clock=None, 
         facts["input_fields"] = ranked_fields(fields, inputs, spec)
         project_key()
         dropped = []
+        if ck.get("query_mode"):
+            # The lookup is a query: the object's own fields come from the connector's structured search (a step added
+            # for a moment and removed), the filter is written here from the inputs that were given.
+            dictionary = {}
+            try:
+                structured = choose_operation([(n, t) for n, t in read_operations(mcp, connector) if not is_where_query_op(n, t)],
+                                              dict(spec, action=None, lookup_style="search"))
+            except SkillUnsupported:
+                structured = ""
+            if structured:
+                tmp = LOOK + 1
+                mcp.call("recipe_builder_add_step", type="action", position=tmp, parent=GUARD, connector=connector,
+                         action=structured, comment="the object's fields (removed again)")
+                side = read_schema(mcp, tmp, tick)
+                obj_name = chosen_obj or str(spec.get("object") or "")
+                gate = next((k for k, v in side.items() if (v or {}).get("control") == "select"
+                             and re.search(r"(sobject|object|table|record_?type|resource|entity)", k, re.I)), "")
+                if gate and obj_name:
+                    exact = {o[0] for o in picklist_options(mcp, tmp, gate, [obj_name]) if norm(obj_name) in (norm(o[0]), norm(o[1]))}
+                    if len(exact) == 1:
+                        mcp.call("recipe_builder_set_input_field", step=tmp, fields=[
+                            {"path": gate, "value": next(iter(exact)), "mode": "plaintext"}])
+                        side = read_schema(mcp, tmp, tick)
+                dictionary = object_fields(side)
+                mcp.call("recipe_builder_remove_step", position=tmp)
+            for item in inputs:                               # a field the plan names is known even without a list
+                if str(item.get("field") or "").strip() and item["field"] not in dictionary:
+                    dictionary[item["field"]] = {"label": "", "type": "string", "control": "text"}
+            facts["object_fields"] = list(dictionary)[:150]
+            parts, q_dropped = query_parts([i for i in inputs if i["name"] not in referenced], dictionary, chosen_obj or spec.get("object"))
+            if not parts:
+                raise SkillUnsupported("no input of the skill matches a field of {!r} to filter the query on".format(spec.get("object")))
+            query_field = next((k for k, v in fields.items() if (v or {}).get("control") == "code" or k in ("query", "where", "condition")), "query")
+            mcp.call("recipe_builder_get_input_schema", step=VAR, limit=5)          # a new step's fields load on first read
+            bad = [i for i in inconsistencies(mcp.call("recipe_builder_set_input_field", step=VAR, fields=[
+                {"path": "value", "value": query_formula(parts, pill), "mode": "ruby"}])) if i[0] == VAR]
+            bad += [i for i in inconsistencies(mcp.call("recipe_builder_set_input_field", step=LOOK, fields=[
+                {"path": query_field, "value": "declare_variable_{}['value']".format(VAR), "mode": "datapill"}]))
+                if i[0] == LOOK and i[1] != "MissingRequiredField"]
+            if bad:
+                raise SkillUnsupported("the query filter was refused: " + bad[0][2][:140])
+            if "limit" in fields:
+                put("limit", "1")
+            for name, field, _op, _kind in parts:
+                query_mapped[field] = name                    # lives in the filter formula only, not set on the step
+            dropped += q_dropped
         for item in inputs:
-            if item["name"] in referenced:                   # the plan already wired this input into a setting
+            if item["name"] in referenced or ck.get("query_mode"):   # wired by the plan, or already in the query
                 continue
             if item.get("auto"):                             # the record ID Python added: only if the lookup has one
                 target = match_field(item["name"], fields, spec.get("object"))
@@ -4587,7 +5632,7 @@ def build_skill(mcp, spec, genie_name, folder_id, connections=None, clock=None, 
             put(path, value)
         stage_end("configuring the lookup")
 
-        ck["mapped"] = {name: path for path, name in mapped.items()}      # what each input filters on, for the test
+        ck["mapped"] = {name: path for path, name in dict(mapped, **query_mapped).items()}      # what each input filters on, for the test
         ck["stage"] = 3
         if yield_after is not None and clock() - started > yield_after:
             return {"continue": True, "checkpoint": ck}
@@ -4726,6 +5771,40 @@ def integra_state(row):
     return state if isinstance(state, dict) else {}
 
 
+# The outline lives in one text column of 10,000 characters. Besides the plan and the progress it holds caches of what the
+# project's recipes use (the fields, settings, objects, touched records): on a project with several systems those alone can
+# fill it (2026-12-10 live: "text is too long (10054 characters, max allowed: 10000)" on an Airtable / Salesforce genie). Before every
+# save the caches are cut until it fits, the least useful first; the plan and the progress are never touched.
+STATE_CACHES = ("project_fields", "project_touch", "project_labels", "project_filters", "project_settings", "project_objects")
+
+
+def fit_state(state, limit=COLUMN_LIMIT):
+    """The outline cut to fit the column (the same object when it already fits). Fields are shortened first (25, 12, 6 per record),
+    then the settings, then whole caches one at a time; dropping a cache also drops project_reads so the next call reads the recipes
+    again instead of trusting an empty cache."""
+    fits = lambda value: len(to_column(value)) <= limit
+    if not isinstance(state, dict) or fits(state):
+        return state
+    out = dict(state)
+    for cap in (25, 12, 6):
+        if isinstance(out.get("project_fields"), dict):
+            out["project_fields"] = {k: list(v)[:cap] for k, v in out["project_fields"].items()}
+        if fits(out):
+            return out
+    if isinstance(out.get("project_settings"), dict):
+        for cap in (12, 6, 3):
+            out["project_settings"] = {k: dict(list(v.items())[:cap]) for k, v in out["project_settings"].items()}
+            if fits(out):
+                return out
+    for key in STATE_CACHES:
+        if key in out:
+            out.pop(key)
+            out.pop("project_reads", None)
+            if fits(out):
+                return out
+    return out
+
+
 def channel_ids(values):
     if not isinstance(values, (list, tuple)):
         return []
@@ -4776,6 +5855,17 @@ def part_cleanup_mode(value):
     return value if value in PART_CLEANUP_MODES else PART_CLEANUP_DEFAULT
 
 
+# `hello_questions` = on | off, blank = on: off = Integra is not asked for hello questions and none are stored (as before).
+HELLO_QUESTIONS_MODES = ("on", "off")
+HELLO_QUESTIONS_DEFAULT = "on"
+
+
+def hello_questions_mode(value):
+    """"on" or "off": the `hello_questions` input, blank = HELLO_QUESTIONS_DEFAULT."""
+    value = str(value or "").strip().lower()
+    return value if value in HELLO_QUESTIONS_MODES else HELLO_QUESTIONS_DEFAULT
+
+
 def clean_up_setup(ctx, setup_key, run_row=None):
     """Delete this setup's part rows (and, for an "add skills" run, the run's own row) when part_cleanup is on.
     Returns how many rows were deleted. Never raises."""
@@ -4795,6 +5885,92 @@ def clean_up_setup(ctx, setup_key, run_row=None):
 def integra_part_key(setup_key, name):
     """The record_key of one of Integra's part rows: forge:<thread_ts>:s0 .. s5, notes."""
     return "forge:{}:{}".format(setup_key[len(DRAFT_PREFIX):], name)
+
+
+# 2026-12-09, the user's ask: the hello message of a genie shows 2-3 questions under each project. Integra writes them in
+# the plan job, one `ASK_ABOUT <project name> => question | question | question` line per project inside project_knowledge
+# (no new output field in Workato). They are cut out of the notes (the genie's instructions never see them), kept in the
+# notes part row, and put on the projects of the genie row at Confirm as `questions`. The responder shows them.
+ASK_LINE = re.compile(r"(?im)^[ \t>*\u2022-]*ASK[ _]ABOUT[ \t]+(.+?)[ \t]*=>[ \t]*(.+?)[ \t]*$")
+ASK_PER_PROJECT = 3
+ASK_QUESTION_MAX = 140
+ASK_COLUMN_MAX = 2400            # characters of questions kept in the notes part row
+
+
+HELLO_QUESTIONS_NOTE = ("for every project in `projects`, end project_knowledge with one line "
+                        "`ASK_ABOUT <project name exactly as given> => question 1 | question 2 | question 3`: "
+                        "up to 3 questions a person could ask this genie about THAT project, each under 120 characters. "
+                        "The first says what the project does; the others are about its recipes (the field mapping of a "
+                        "named recipe, where the data goes, how a named flow works), naming real recipes, systems or "
+                        "objects you read. Each works typed as it is, read-only, and no question asks for a change.")
+
+
+def split_ask_lines(knowledge):
+    """(the notes without the ASK_ABOUT lines, {project name: [questions]})."""
+    asked = {}
+    for name, questions in ASK_LINE.findall(str(knowledge or "")):
+        items = clean_ask(questions.split("|"))
+        if items:
+            asked.setdefault(" ".join(name.split()), items)
+    notes = re.compile(ASK_LINE.pattern + r"\n?", ASK_LINE.flags).sub("", str(knowledge or ""))
+    return notes.strip(), fit_ask(asked)
+
+
+def clean_ask(items):
+    """Short, distinct, one-line questions (at most ASK_PER_PROJECT), each ending in a question mark or as typed."""
+    out = []
+    for item in items if isinstance(items, list) else []:
+        text = " ".join(str(item or "").split())
+        text = re.sub(r"^(?:[-*\u2022]|\d+[.)])\s*", "", text).strip(" \"'`")
+        if len(text) > ASK_QUESTION_MAX:
+            text = text[:ASK_QUESTION_MAX - 1].rstrip() + "\u2026"
+        if len(text) >= 8 and text.lower() not in [q.lower() for q in out]:
+            out.append(text)
+    return out[:ASK_PER_PROJECT]
+
+
+def fit_ask(asked):
+    """The questions that fit ASK_COLUMN_MAX characters (whole projects, in order)."""
+    kept = {}
+    for name, items in asked.items():
+        if len(json.dumps(dict(kept, **{name: items}), ensure_ascii=False)) > ASK_COLUMN_MAX:
+            break
+        kept[name] = items
+    return kept
+
+
+def _name_key(name):
+    return re.sub(r"[^a-z0-9]+", " ", str(name or "").lower()).strip()
+
+
+def project_for(name, projects):
+    """The project Integra meant by `name`: the same name (case, spacing and punctuation aside), else the only
+    project whose name starts with it or is part of it."""
+    key = _name_key(name)
+    if not key:
+        return None
+    exact = [p for p in projects if _name_key(p.get("name")) == key]
+    if exact:
+        return exact[0]
+    near = [p for p in projects if _name_key(p.get("name")) and (
+        _name_key(p.get("name")).startswith(key) or key.startswith(_name_key(p.get("name"))))]
+    return near[0] if len(near) == 1 else None
+
+
+def with_questions(projects, asked):
+    """(the projects with `questions` put on the ones Integra wrote them for, how many got them). A project that
+    has questions already keeps them; nothing is added when the column would no longer fit."""
+    out, count = [dict(p) for p in projects], 0
+    for name, items in (asked or {}).items():
+        project = project_for(name, out)
+        items = clean_ask(items)
+        if project is None or project.get("questions") or not items:
+            continue
+        project["questions"] = items
+        count += 1
+    if len(to_column(out)) > COLUMN_LIMIT:
+        return [dict(p) for p in projects], 0
+    return out, count
 
 
 def cap_lines(text, limit):
@@ -4826,8 +6002,8 @@ def built_skills(state):
             for entry in state.get("plan") or [] if entry.get("state") == "built"]
 
 
-def _integra_plan(raw):
-    """Integra's plan_json: a list of skill specs (or {"skills": [...]})."""
+def _integra_plan(raw, limit=MAX_SKILLS):
+    """Integra's plan_json: a list of skill specs (or {"skills": [...]}), at most `limit`."""
     if isinstance(raw, str):
         try:
             raw = json.loads(raw.strip() or "[]")
@@ -4835,7 +6011,7 @@ def _integra_plan(raw):
             return []
     if isinstance(raw, dict):
         raw = raw.get("skills") or []
-    return [plan_returns(s) for s in raw if isinstance(s, dict) and s.get("name")][:MAX_SKILLS] \
+    return [plan_returns(s) for s in raw if isinstance(s, dict) and s.get("name")][:limit] \
         if isinstance(raw, list) else []
 
 
@@ -5754,6 +6930,291 @@ def handle_desc_apply(ctx):
     return "manage"
 
 
+def instr_context(ctx):
+    """(row, text, segments) of the genie being edited: the manager is checked, the instructions are read live from Workato."""
+    row = ctx.load(ctx.click["key"])
+    ctx.require_manager(row)
+    if not MANAGE_INSTRUCTIONS:
+        raise StepError("Editing the instructions from Slack is switched off.")
+    if row.get("status") not in (STATUS_ACTIVE, STATUS_PAUSED) or not str(row.get("id") or "").startswith("gin-"):
+        raise StepError("Confirm the genie before changing its instructions.")
+    text, error = ctx.read_instructions(row.get("id"))
+    if error:
+        raise StepError("Couldn't read the genie's instructions from Workato: " + error)
+    return row, text, split_instructions(text)
+
+
+def show_instr_picker(ctx, segments, note="", error=""):
+    ctx.show("Edit the job instructions", instr_picker_blocks(ctx.key, segments, note, error))
+    return "manage"
+
+
+def find_unit(segments, number, digest):
+    """The index in `segments` of the part picked as number `number` when its text had hash `digest`, or None when it
+    is no longer that part (someone changed it in Workato meanwhile)."""
+    units = edit_units(segments)
+    if not 0 <= number < len(units):
+        return None
+    index = units[number][0]
+    return index if text_hash(segments[index]["text"]) == digest else None
+
+
+def handle_instr(ctx):
+    row, text, segments = instr_context(ctx)
+    return show_instr_picker(ctx, segments)
+
+
+def handle_instr_edit(ctx):
+    row, text, segments = instr_context(ctx)
+    chosen = _state(ctx.click["state"], "gc_instr_pick", "gc_instr_pick_select").get("selected_option") or {}
+    value = str(chosen.get("value") or "")
+    units = edit_units(segments)
+    if not value.isdigit() or int(value) >= len(units):
+        return show_instr_picker(ctx, segments, error="Pick a part first.")
+    index, label = units[int(value)]
+    ctx.show("Edit the job instructions", instr_form_blocks(
+        ctx.key, int(value), label, segments[index]["text"], text_hash(segments[index]["text"])))
+    return "manage"
+
+
+def handle_instr_save(ctx):
+    """Check the new text and ask to confirm. The text waits in the row's forge_state until Apply."""
+    row, text, segments = instr_context(ctx)
+    number, _, digest = ctx.click["arg"].partition("|")
+    index = find_unit(segments, int(number), digest) if number.isdigit() else None
+    if index is None:
+        return show_instr_picker(ctx, segments, note=":warning: The instructions were changed in Workato while this form "
+                                 "was open, so nothing was saved. Pick the part again.")
+    label = dict(edit_units(segments))[index]
+    typed = _state(ctx.click["state"], "gc_instr_text", "gc_instr_text_input").get("value")
+    new, error = check_instruction_text(typed)
+    if error:
+        ctx.show(error, instr_form_blocks(ctx.key, int(number), label, str(typed or ""), digest, error))
+        return "manage"
+    old = segments[index]["text"]
+    if new == old.strip():
+        return show_instr_picker(ctx, segments, note="That part is unchanged.")
+    outline = dict(integra_state(row), pending_instr={"unit": int(number), "digest": digest, "title": segments[index]["title"],
+                                                      "new": new})
+    if len(to_column(outline)) > COLUMN_LIMIT:
+        raise StepError("That text is too big to hold while you confirm it. Shorten it and try again.")
+    ctx.save(row, {"forge_state": outline})
+    ctx.show("Apply this change?", instr_confirm_blocks(ctx.key, label, old, new))
+    return "manage"
+
+
+def read_back_text(ctx, title):
+    """The text of the part called `title` as Workato returned it right after the write ("" when it is not there)."""
+    segments = split_instructions(getattr(ctx, "read_back", "") or "")
+    for index, _label in edit_units(segments):
+        if segments[index]["title"] == title:
+            return segments[index]["text"]
+    return ""
+
+
+def handle_instr_apply(ctx):
+    row, text, segments = instr_context(ctx)
+    outline = integra_state(row)
+    pending = outline.pop("pending_instr", None)
+    if not pending:
+        return show_instr_picker(ctx, segments, note=":warning: There was nothing waiting to apply.")
+    ctx.save(row, {"forge_state": outline})
+    changed = ":warning: The instructions were changed in Workato while you were confirming, so nothing was saved. Start again."
+    if pending.get("kind") == "sync":
+        if text_hash(text) != pending.get("base"):
+            return show_instr_picker(ctx, segments, note=changed)
+        new_text, _notes = sync_sections(text, segments, pending.get("skills") or [], pending.get("kb") or {}, row.get("genie_name"))
+        hunks = make_patch(text, new_text)
+        if not hunks or apply_patch(text, hunks) != new_text or apply_patch(new_text, reverse_patch(hunks)) != text:
+            return show_instr_picker(ctx, segments, note=":warning: Nothing to change, or the change could not be worked out exactly. Nothing was saved.")
+        title, old, shown = SKILLS_TITLE, "", ""
+        after = split_instructions(new_text)
+        title = next((after[i]["title"] for i, _l in edit_units(after) if section_kind(after[i]["title"]) == "skills"), SKILLS_TITLE)
+        extra = {"instr": {"kind": "sync", "title": title, "patch": hunks}}
+        what = "job instructions: skills and knowledge parts updated ({} changed line groups)".format(len(hunks))
+    elif pending.get("kind") == "section":
+        if text_hash(text) != pending.get("base"):
+            return show_instr_picker(ctx, segments, note=changed)
+        new_text, inserted = insert_section_text(text, segments, pending["heading"], pending["text"])
+        title, old, shown = pending["heading"], "", pending["text"]
+        extra = {"instr": {"kind": "section", "title": title, "ins": inserted}}
+        what = "job instructions: new section {} ({} characters)".format(_text(title, 60), len(shown))
+    else:
+        index = find_unit(segments, int(pending.get("unit", -1)), pending.get("digest"))
+        if index is None:
+            return show_instr_picker(ctx, segments, note=changed)
+        old = segments[index]["text"]
+        new_text = with_segment_text(segments, index, pending["new"])
+        title, shown = pending.get("title") or "The part", pending["new"]
+        extra = {"instr": {"unit": pending["unit"], "title": pending.get("title"), "old": old, "new": pending["new"]}}
+        what = "job instructions changed: {} ({} -> {} characters)".format(_text(pending.get("title"), 60), len(old), len(pending["new"]))
+    problem = ctx.write_instructions(row.get("id"), new_text, text)
+    if problem:
+        return show_instr_picker(ctx, segments, error="Workato didn't take the change: " + problem)
+    audit_key = ctx.audit(row, what, extra)
+    fresh = split_instructions(getattr(ctx, "read_back", "") or new_text)
+    seen = read_back_text(ctx, title)
+    ctx.show("Edit the job instructions", instr_picker_blocks(
+        ctx.key, fresh, ":white_check_mark: *{}* {} in Workato and read back from it.{}".format(
+            _text(title, 80), "added" if pending.get("kind") == "section" else "updated",
+            "" if audit_key else " :warning: It could not be logged, so there is no Restore previous button.")))
+    blocks = [{"type": "section", "text": {"type": "mrkdwn", "text":
+               ":memo: <@{}> {} *{}* in the job instructions of {}.".format(
+                   ctx.click["user_id"], "added" if pending.get("kind") == "section" else "changed", _text(title, 80), row.get("genie_name"))}},
+              {"type": "section", "text": {"type": "mrkdwn", "text": "*Read back from Workato just now*\n```{}```".format(
+                  _text(_unfence(seen or shown), 1500))}}]
+    if audit_key:
+        blocks.append({"type": "actions", "elements": [_plain_button(
+            ACTION_INSTR_RESTORE, "{}|{}".format(ctx.key, audit_key), "Restore previous")]})
+    ctx.slack.post(ctx.click["channel"], ctx.click["thread_ts"] or ctx.click["message_ts"], "Job instructions changed", blocks)
+    return "manage"
+
+
+def handle_instr_sync(ctx):
+    """Preview: the skills part (and the knowledge-base part) built from what is attached to the genie."""
+    row, text, segments = instr_context(ctx)
+    raw, error = ctx.attached_skills(row.get("id"))
+    if error:
+        return show_instr_picker(ctx, segments, error="Couldn't read the genie's skills from Workato: " + error)
+    skills = skill_display(raw, row.get("genie_name"))
+    kb = {k: v for k, v in (integra_state(row).get("kb") or {}).items() if k in ("id", "name", "about", "use_when")}
+    new_text, notes = sync_sections(text, segments, skills, kb, row.get("genie_name"))
+    if new_text == text:
+        return show_instr_picker(ctx, segments, note=":white_check_mark: Nothing to change. " + " ".join(notes))
+    outline = dict(integra_state(row), pending_instr={"kind": "sync", "base": text_hash(text), "skills": skills, "kb": kb})
+    outline.pop("pending_instr_new", None)
+    if len(to_column(outline)) > COLUMN_LIMIT:
+        raise StepError("The genie has too many skills to hold while you confirm. Update the skills part by hand instead.")
+    ctx.save(row, {"forge_state": outline})
+    after = split_instructions(new_text)
+    preview = next((after[i]["text"] for i, _l in edit_units(after) if section_kind(after[i]["title"]) == "skills"), "")
+    ctx.show("Apply this change?", instr_sync_blocks(ctx.key, notes, preview))
+    return "manage"
+
+
+def handle_instr_add(ctx):
+    row, text, segments = instr_context(ctx)
+    ctx.show("Add to the job instructions", instr_add_form_blocks(ctx.key))
+    return "manage"
+
+
+def handle_instr_add_save(ctx):
+    """The typed text: suggest where it goes. The text waits in the row's forge_state until the place is chosen."""
+    row, text, segments = instr_context(ctx)
+    typed = _state(ctx.click["state"], "gc_instr_new", "gc_instr_new_input").get("value")
+    added, error = check_instruction_text(typed)
+    if error:
+        ctx.show(error, instr_add_form_blocks(ctx.key, str(typed or ""), error))
+        return "manage"
+    outline = dict(integra_state(row), pending_instr_new={"text": added})
+    outline.pop("pending_instr", None)
+    if len(to_column(outline)) > COLUMN_LIMIT:
+        raise StepError("That text is too big to hold while you choose where it goes. Shorten it and try again.")
+    ctx.save(row, {"forge_state": outline})
+    ctx.show("Where should this go?", instr_place_blocks(ctx.key, segments, suggest_placement(segments, added), added))
+    return "manage"
+
+
+def handle_instr_place(ctx):
+    """The chosen place: build the change (an addition to a part, or a new section) and ask to confirm."""
+    row, text, segments = instr_context(ctx)
+    outline = integra_state(row)
+    added = str((outline.get("pending_instr_new") or {}).get("text") or "")
+    if not added:
+        return show_instr_picker(ctx, segments, note=":warning: There was nothing waiting. Use *Add something new* again.")
+    chosen = (_state(ctx.click["state"], "gc_instr_where", "gc_instr_where_select").get("selected_option") or {}).get("value")
+    typed_heading = _state(ctx.click["state"], "gc_instr_heading", "gc_instr_heading_input").get("value")
+    placement = suggest_placement(segments, added)
+    if str(chosen or "") == "new" or (chosen is None and placement["mode"] == "new"):
+        heading, error = check_heading(typed_heading or placement["heading"], segments)
+        if error:
+            ctx.show(error, instr_place_blocks(ctx.key, segments, dict(placement, mode="new", reason=error), added, error))
+            return "manage"
+        pending = {"kind": "section", "heading": heading, "text": added, "base": text_hash(text)}
+        label, old, new = "New section: " + heading, "(a new section)", "# {}\n{}".format(heading, added)
+    else:
+        units = edit_units(segments)
+        number = int(chosen) if str(chosen or "").isdigit() else (placement["unit"] if placement["unit"] is not None else -1)
+        if not 0 <= number < len(units):
+            return show_instr_picker(ctx, segments, error="Pick a place first.")
+        index, unit_label = units[number]
+        before = segments[index]["text"]
+        merged = append_to_part(before, added)
+        tail = lambda value: ("\u2026 " + value[-600:]) if len(value) > 600 else value
+        pending = {"unit": number, "digest": text_hash(before), "title": segments[index]["title"], "new": merged}
+        label, old, new = "Add to: " + _text(segments[index]["title"], 80), tail(before), tail(merged)
+    outline.pop("pending_instr_new", None)
+    outline["pending_instr"] = pending
+    if len(to_column(outline)) > COLUMN_LIMIT:
+        raise StepError("That change is too big to hold while you confirm it. Shorten the text and try again.")
+    ctx.save(row, {"forge_state": outline})
+    ctx.show("Apply this change?", instr_confirm_blocks(ctx.key, label, old, new))
+    return "manage"
+
+
+def handle_instr_restore(ctx):
+    """Put a part back as it was before a change, when it still reads as that change left it. The reply replaces the
+    "Restore previous" message with a plain note (it is not the editor card)."""
+    row, text, segments = instr_context(ctx)
+    audit_key = ctx.click["arg"]
+
+    def say(note):
+        ctx.show("Instructions", done_blocks(note))
+        return "manage"
+
+    logged = ctx.load(audit_key, required=False) if audit_key.startswith("audit:") else None
+    try:
+        content = json.loads((logged or {}).get("forge_state") or "{}")
+    except ValueError:
+        content = {}
+    change = content.get("instr") or {}
+    if content.get("genie") != row.get("record_key") or not change:
+        return say(":warning: That change isn't in the log, so it can't be put back from here.")
+    if change.get("kind") == "sync":
+        undone = apply_patch(text, reverse_patch(change.get("patch") or []))
+        if undone is None or not change.get("patch"):
+            return say(":warning: The instructions no longer read as that update left them (they were edited since), so nothing was changed.")
+        problem = ctx.write_instructions(row.get("id"), undone, text)
+        if problem:
+            return say(":warning: Workato didn't take the change: " + problem)
+        ctx.audit(row, "job instructions: skills and knowledge update undone")
+        return say(":white_check_mark: The skills and knowledge update is undone, by <@{}>, and Workato's text was read back.".format(ctx.click["user_id"]))
+    if change.get("kind") == "section":
+        ins = str(change.get("ins") or "")
+        if not ins or text.count(ins) != 1:
+            return say(":warning: That section no longer reads as it was added (it was removed or edited since), so nothing was changed.")
+        problem = ctx.write_instructions(row.get("id"), text.replace(ins, "", 1), text)
+        if problem:
+            return say(":warning: Workato didn't take the change: " + problem)
+        ctx.audit(row, "job instructions: section removed again: {}".format(_text(change.get("title"), 60)))
+        return say(":white_check_mark: The new section *{}* is gone again, by <@{}>, and Workato's text was read back.".format(
+            _text(change.get("title") or "", 80), ctx.click["user_id"]))
+    index = find_unit(segments, int(change.get("unit", -1)), text_hash(change.get("new", "")))
+    if index is None:
+        return say(":warning: That part no longer reads as that change left it (it was put back or edited since), so "
+                   "nothing was changed.")
+    problem = ctx.write_instructions(row.get("id"), with_segment_text(segments, index, change["old"]), text)
+    if problem:
+        return say(":warning: Workato didn't take the change: " + problem)
+    ctx.audit(row, "instructions restored: {}".format(_text(change.get("title"), 60)))
+    return say(":white_check_mark: *{}* is back as it was, by <@{}>. Open *Edit job instructions* on the Manage card for more "
+               "changes.".format(_text(change.get("title") or "The part", 80), ctx.click["user_id"]))
+
+
+def handle_instr_file(ctx):
+    """The whole instructions as a file in the thread (needs the Slack scope files:write)."""
+    row, text, segments = instr_context(ctx)
+    name = re.sub(r"[^A-Za-z0-9_-]+", "-", str(row.get("invoke_keyword") or row.get("genie_name") or "genie")).strip("-")
+    problem = ctx.slack.upload_file(ctx.click["channel"], ctx.click["thread_ts"] or ctx.click["message_ts"],
+                                    "{}-instructions.md".format(name or "genie"), text,
+                                    "{} instructions".format(row.get("genie_name") or "Genie"),
+                                    "The genie's instructions as they are in Workato now ({:,} characters).".format(len(text)))
+    note = (":paperclip: The full instructions are attached in this thread." if not problem else
+            ":warning: Slack wouldn't take the file ({}). The app needs the `files:write` permission. You can still edit "
+            "any part here.".format(_text(problem, 120)))
+    return show_instr_picker(ctx, segments, note=note)
+
+
 def handle_connections_pick(ctx):
     """Continue on the "Which connections?" card: the chosen connection of each app is kept and
     sent to Integra with every skill, then the build goes on where the plan left it (the skills
@@ -6206,6 +7667,7 @@ def start_repair(ctx, row, state, index, spec, error, facts, mcp=None):
     facts["project_fields"] = ((state.get("project_fields") or {}).get(key) or [])[:60]
     facts["project_settings"] = (state.get("project_settings") or {}).get(key) or {}
     facts["project_filters"] = (state.get("project_filters") or {}).get(key) or []
+    facts["object_candidates"] = list(facts.get("object_candidates") or [])[:12]
     used = spec.get("connection_id") or ((state.get("connections") or {}).get(connector) or {}).get("id")
     facts["connection_used"] = str(used or "")
     token = getattr(ctx, "workato_token", "")
@@ -6265,7 +7727,8 @@ def integra_fix_task(base_task, spec, fix, fixing):
              "python_error: " + str((fix or {}).get("error") or ""),
              "all_errors_so_far: " + json.dumps((fix or {}).get("history") or [], ensure_ascii=False, separators=(",", ":"))]
     for key in ("action", "actions", "input_fields", "outputs", "project_read_action", "project_fields",
-                "project_settings", "project_filters", "connection_used", "working_connections"):
+                "project_settings", "project_filters", "object_candidates", "object_fields", "connection_used",
+                "working_connections"):
         if facts.get(key) not in (None, "", []):
             label = {"action": "action_tried", "actions": "connector_actions", "input_fields": "action_input_fields",
                      "outputs": "action_outputs"}.get(key, key)
@@ -6596,6 +8059,7 @@ def python_job_done(ctx, row, state):
                               verify=(skill_tester(ctx, row, state, spec, deadline=mcp.deadline)
                                       if skill_test_mode(ctx.input.get("skill_test")) == "on" else None),
                               returns_mode="record" if returns_mode == "record" else "fields", facts=facts,
+                              lookup_style=skill_lookup_mode(ctx.input.get("skill_lookup")),
                               checkpoint={k: v for k, v in (ckpt or {}).items() if k not in ("index", "running")})
         except (SkillUnsupported, SkillFailed) as exc:
             state.pop("py_ckpt", None)
@@ -6751,7 +8215,8 @@ def handle_integra_result(ctx):
             return "build"
         if job == JOB_PLAN:
             raw_plan = ctx.input.get("forge_plan_json")
-            plan = _integra_plan(raw_plan)
+            systems_on = plan_systems_mode(ctx.input.get("plan_systems")) == "on" and not state.get("data_tables_only")
+            plan = _integra_plan(raw_plan, MAX_SKILLS * 3 if systems_on else MAX_SKILLS)
             knowledge = ctx.input.get("forge_project_knowledge")
             blank = (not str(raw_plan or "").strip() and not summary and not str(knowledge or "").strip())
             bad = ""
@@ -6773,6 +8238,12 @@ def handle_integra_result(ctx):
                         summary = ""
             if bad:
                 return ctx.retry_integra(row, state, bad + " Asking again.")
+            plan_notes = []
+            if systems_on:
+                plan, plan_notes = complete_plan(ctx, row, state, plan)
+                if plan_notes:
+                    ctx.warnings.append("plan: " + "; ".join(plan_notes))
+                    state["plan_notes"] = _text("; ".join(plan_notes), 300)
             if state.get("add_to") and not plan:
                 clear_integra_retry(state)
                 state["job"] = JOB_DONE
@@ -6782,8 +8253,9 @@ def handle_integra_result(ctx):
                 clean_up_setup(ctx, ctx.key, row)
                 return "build"
             clear_integra_retry(state)
-            notes = cap_lines(knowledge, NOTES_MAX)
-            ctx.save_part("notes", {"status": "notes"}, {"text": notes})
+            notes, asked = split_ask_lines(knowledge)
+            notes = cap_lines(notes, NOTES_MAX)
+            ctx.save_part("notes", {"status": "notes"}, dict({"text": notes}, **({"ask": asked} if asked else {})))
             for index, spec in enumerate(plan):
                 ctx.save_part("s{}".format(index),
                               {"status": "planned", "genie_name": spec["name"]},
@@ -6814,7 +8286,7 @@ def handle_integra_result(ctx):
                     state["connecting"] = True
                     ctx.save(row, {"forge_state": state})
                     ctx.done(":white_check_mark: Integra planned {} skill{}".format(
-                        len(plan), "" if len(plan) == 1 else "s"))
+                        len(plan), "" if len(plan) == 1 else "s") + plan_notes_line(plan_notes))
                     ctx.post("Which connections?", connections_blocks(ctx.key, ask))
                     return "build"
             if not state.get("data_tables_only") and (state.get("add_to") or skill_mode(state) == SKILLS_PICK):
@@ -6824,7 +8296,7 @@ def handle_integra_result(ctx):
                 ctx.save(row, {"forge_state": state})
                 ctx.done(":white_check_mark: Integra found {} skill{} {}".format(
                     len(plan), "" if len(plan) == 1 else "s",
-                    "this genie doesn't have yet" if state.get("add_to") else "to choose from"))
+                    "this genie doesn't have yet" if state.get("add_to") else "to choose from") + plan_notes_line(plan_notes))
                 ctx.post("Pick the skills to build", skills_pick_blocks(
                     ctx.key, plan_entries(state), "Which skills should Integra build?",
                     ACTION_SKILLS_PICK, "Build selected skills", cancel=True,
@@ -6992,6 +8464,20 @@ def post_confirm(ctx, text, row):
             ctx.slack.errors = []
 
 
+def hello_question_fields(ctx, row):
+    """{"workato_projects": ...} with the questions Integra wrote for the hello message, or {} (nothing to add, the
+    `hello_questions` switch is off, or anything went wrong: the responder then makes plain ones). Never raises."""
+    if hello_questions_mode(getattr(ctx, "input", {}).get("hello_questions")) != "on":
+        return {}
+    try:
+        asked = ctx.part("notes").get("ask") or {}
+        projects, count = with_questions(_load_list(row.get("workato_projects")), asked)
+        return {"workato_projects": projects} if count else {}
+    except Exception as exc:                                                  # noqa: BLE001
+        ctx.warnings.append("hello questions: " + _text(str(exc), 160))
+        return {}
+
+
 def handle_confirm(ctx):
     row = ctx.load(ctx.click["key"])
     channels = setup_channels(row)
@@ -7032,8 +8518,10 @@ def handle_confirm(ctx):
             ctx.warnings.append("Slack channel {}: {}".format(channel, error))
     persona = PERSONA_BY_KEY.get(row.get("persona")) or {}
     state.pop("additional_channels", None)
-    ctx.save(row, {"record_key": final_key, "status": STATUS_ACTIVE,
-                   "system_prompt": persona.get("instructions", ""), "forge_state": state})
+    fields = {"record_key": final_key, "status": STATUS_ACTIVE,
+              "system_prompt": persona.get("instructions", ""), "forge_state": state}
+    fields.update(hello_question_fields(ctx, row))
+    ctx.save(row, fields)
     ctx.result["record_key"] = final_key
     clean_up_setup(ctx, ctx.click["key"])           # the genie is live: Integra's working rows are not needed
     note = ""
@@ -7102,6 +8590,16 @@ HANDLERS = {
     ACTION_DELETE_APPLY: handle_delete_apply,
     ACTION_MANAGE: handle_choose_manage,
     ACTION_MANAGE_DONE: handle_choose_manage,
+    ACTION_INSTR: handle_instr,
+    ACTION_INSTR_EDIT: handle_instr_edit,
+    ACTION_INSTR_SAVE: handle_instr_save,
+    ACTION_INSTR_APPLY: handle_instr_apply,
+    ACTION_INSTR_RESTORE: handle_instr_restore,
+    ACTION_INSTR_FILE: handle_instr_file,
+    ACTION_INSTR_ADD: handle_instr_add,
+    ACTION_INSTR_SYNC: handle_instr_sync,
+    ACTION_INSTR_ADD_SAVE: handle_instr_add_save,
+    ACTION_INSTR_PLACE: handle_instr_place,
     ACTION_PROJECTS_ADD: handle_manage_projects,
     ACTION_PROJECTS_ADD_APPLY: handle_manage_projects,
     ACTION_PROJECTS_REMOVE: handle_manage_projects,
@@ -7207,6 +8705,8 @@ class Context(object):
         whole = {name: row.get(name) for name, uuid in COLUMNS.items()
                  if uuid and row and name in row}
         whole.update(fields)
+        if isinstance(whole.get("forge_state"), dict):
+            whole["forge_state"] = fit_state(whole["forge_state"])      # the table keeps what fits; this run keeps all of it
         if not self.table.save(row, whole):
             raise StepError("Could not save: " + "; ".join(self.table.errors))
         if row is not None:
@@ -7487,14 +8987,76 @@ class Context(object):
                        "error": _text(failure, 200) if failure else ""}
             self.save(found, {"status": content["status"], "forge_state": content})
 
-    def audit(self, row, what):
-        """A row in the table for every change made from the manage card: who, what, when."""
-        self.save(None, {"record_type": AUDIT_TYPE,
-                         "record_key": "audit:{}:{}".format(now_iso(), len(self.table.written)),
-                         "setup_thread_ts": str(row.get("setup_thread_ts") or ""),
-                         "creator_id": self.click["user_id"], "status": "logged",
-                         "forge_state": {"genie": row.get("record_key"), "by": self.click["user_id"],
-                                         "what": what, "at": now_iso()}})
+    def audit(self, row, what, extra=None):
+        """A row in the table for every change made from the manage card: who, what, when. `extra` is kept with it
+        (the instructions editor keeps the old and new text of a part, so a change can be put back). Returns the row's key,
+        or "" when it could not be written."""
+        key = "audit:{}:{}".format(now_iso(), len(self.table.written))
+        try:
+            self.save(None, {"record_type": AUDIT_TYPE, "record_key": key,
+                             "setup_thread_ts": str(row.get("setup_thread_ts") or ""),
+                             "creator_id": self.click["user_id"], "status": "logged",
+                             "forge_state": dict({"genie": row.get("record_key"), "by": self.click["user_id"],
+                                                  "what": what, "at": now_iso()}, **(extra or {}))})
+        except StepError as exc:
+            if not extra:
+                raise
+            self.warnings.append("audit: " + _text(str(exc), 160))
+            return ""
+        return key
+
+    def read_instructions(self, handle):
+        """(text, error): the genie's instructions as Workato has them now."""
+        handle = str(handle or "").strip()
+        if not handle.startswith("gin-"):
+            return "", "this setup has no genie ID"
+        if self.dry_run:
+            return "", "dry run"
+        body, error = _request(GENIE_API_URL.format(handle), _workato_headers(self.workato_token))
+        if error:
+            return "", _text(error, 200)
+        body = body if isinstance(body, dict) else {}
+        found = next((v for v in (body, body.get("data"), body.get("result"))
+                      if isinstance(v, dict) and "instructions" in v), None)
+        if found is None:
+            return "", "Workato sent no instructions for the genie"
+        return str(found.get("instructions") or ""), ""
+
+    def attached_skills(self, handle):
+        """(the skills attached to this genie as Workato lists them, error)."""
+        handle = str(handle or "").strip()
+        if self.dry_run:
+            return [], "dry run"
+        found, headers = [], _workato_headers(self.workato_token)
+        for page in range(1, 21):
+            body, error = _request(WORKATO_API + "/agentic/skills?per_page=50&page={}".format(page), headers)
+            if error:
+                return [], _text(error, 200)
+            batch = _items(body, "data")
+            found += [r for r in batch if any((g.get("genie_id") if isinstance(g, dict) else g) == handle for g in (r.get("genies") or []))]
+            if len(batch) < 50:
+                return found, ""
+        return found, "more skills than can be read to the end"
+
+    def write_instructions(self, handle, new, before):
+        """"" when the instructions were written and read back equal, otherwise why not. It writes only when the text in
+        Workato is still `before` (nobody changed it in between), and never an empty text."""
+        if not str(new or "").strip():
+            return "the new instructions would be empty"
+        now, error = self.read_instructions(handle)
+        if error:
+            return "couldn't read the instructions again before writing: " + error
+        if now != before:
+            return "the instructions were changed in Workato a moment ago; open the editor again"
+        _body, error = _request(GENIE_API_URL.format(handle), _workato_headers(self.workato_token),
+                                {"instructions": new}, "PUT")
+        if error:
+            return _text(error, 220)
+        after, error = self.read_instructions(handle)
+        if error or after != new:
+            return "Workato did not keep the new text" + (": " + error if error else "")
+        self.read_back = after                 # what Workato returned after the write: shown to verify it
+        return ""
 
     def notify_managers(self, row, text):
         """A direct message to whoever manages the genie. Best effort."""
@@ -7620,7 +9182,8 @@ class Context(object):
                             naming=skill_naming_mode(self.input.get("skill_naming")) == "simple",
                             connections=state.get("connections"),
                             fields=skill_fields_mode(self.input.get("skill_fields")) == "all",
-                            digest=plan_digest_for(self, row, state), history=history)
+                            digest=plan_digest_for(self, row, state), history=history,
+                            ask_questions=hello_questions_mode(self.input.get("hello_questions")) == "on")
         if job == JOB_SKILL and state.get("fixing"):
             task = integra_fix_task(task, spec, self.part("f{}".format(state.get("next", 0))), state["fixing"])
         self.result.update({
@@ -7857,6 +9420,8 @@ def main(input):
     """
     global MANAGE_KB_ADD
     MANAGE_KB_ADD = manage_kb_mode(input.get("manage_kb")) == "on"
+    global MANAGE_INSTRUCTIONS
+    MANAGE_INSTRUCTIONS = edit_instructions_mode(input.get("edit_instructions")) == "on"
     global MANAGE_LIFECYCLE, MANAGE_VIEWER
     MANAGE_LIFECYCLE = lifecycle_mode(input.get("lifecycle")) == "on"
     MANAGE_VIEWER = ""                  # set once the click is read, just below
