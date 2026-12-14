@@ -380,5 +380,160 @@ class TestExisting(unittest.TestCase):
         self.assertTrue(out["post_message_body"])
 
 
+def responses_body(text):
+    return {"output": [{"type": "message", "content": [{"type": "output_text", "text": text}]}]}
+
+
+class OpenAIResponsesCalls(unittest.TestCase):
+    """The model call: right url, bearer key, Responses payload, text read back out."""
+
+    def run_chat(self, answers, key="sk-test", url=None, **chat_kw):
+        sent = []
+        answers = list(answers)
+
+        def send(u, headers, payload, timeout=0):
+            sent.append((u, headers, payload))
+            return answers.pop(0)
+
+        saved = dn._send_json
+        dn._send_json = send
+        try:
+            llm = dn.Azure(key, url)
+            reply = llm.chat("system text", "user text", **chat_kw)
+        finally:
+            dn._send_json = saved
+        return llm, reply, sent
+
+    def test_azure_name_is_the_new_class(self):
+        self.assertIs(dn.Azure, dn.OpenAIResponses)
+        self.assertEqual(dn.AZURE_URL, dn.OPENAI_URL)
+
+    def test_posts_to_the_responses_endpoint_with_a_bearer_key(self):
+        llm, reply, sent = self.run_chat([(responses_body("Hi."), None)])
+        self.assertEqual(reply, "Hi.")
+        self.assertEqual(sent[0][0], "https://api.openai.com/v1/responses")
+        self.assertEqual(sent[0][1]["Authorization"], "Bearer sk-test")
+        self.assertNotIn("api-key", sent[0][1])
+
+    def test_a_key_pasted_with_bearer_is_not_doubled(self):
+        llm, _, sent = self.run_chat([(responses_body("Hi."), None)], key="Bearer sk-test")
+        self.assertEqual(sent[0][1]["Authorization"], "Bearer sk-test")
+        self.assertEqual(llm.api_key, "sk-test")
+
+    def test_the_old_azure_url_is_ignored(self):
+        old = "https://cour-servicenow-1.openai.azure.com/openai/deployments/gpt-4o/chat/completions"
+        _, _, sent = self.run_chat([(responses_body("Hi."), None)], url=old)
+        self.assertEqual(sent[0][0], dn.OPENAI_URL)
+
+    def test_a_non_azure_url_is_used(self):
+        _, _, sent = self.run_chat([(responses_body("Hi."), None)], url="https://proxy.example/v1/responses")
+        self.assertEqual(sent[0][0], "https://proxy.example/v1/responses")
+
+    def test_blank_key_is_refused_without_a_call(self):
+        sent = []
+        saved = dn._send_json
+        dn._send_json = lambda *a, **k: sent.append(a) or (None, None)
+        try:
+            llm = dn.Azure("")
+            self.assertIsNone(llm.chat("s", "u"))
+        finally:
+            dn._send_json = saved
+        self.assertEqual(sent, [])
+        self.assertEqual(llm.errors, ["azure_api_key is blank"])
+        self.assertEqual(llm.calls, 0)
+
+    def test_prose_payload_keeps_temperature_and_no_reasoning(self):
+        _, _, sent = self.run_chat([(responses_body("Nice."), None)], temperature=0.95, max_tokens=220)
+        payload = sent[0][2]
+        self.assertEqual(payload["model"], "gpt-5.4-mini")
+        self.assertEqual(payload["instructions"], "system text")
+        self.assertEqual(payload["input"], "user text\n\nReturn JSON only.")
+        self.assertEqual(payload["text"], {"format": {"type": "json_object"}})
+        self.assertEqual(payload["reasoning"], {"effort": "none"})
+        self.assertEqual(payload["temperature"], 0.95)
+        self.assertEqual(payload["max_output_tokens"], 220)
+        self.assertFalse(payload["store"])
+        self.assertNotIn("messages", payload)
+        self.assertNotIn("presence_penalty", payload)
+        self.assertNotIn("frequency_penalty", payload)
+
+    def test_exact_payload_has_low_effort_no_temperature_and_room(self):
+        _, _, sent = self.run_chat([(responses_body("Nice."), None)], temperature=0.2, max_tokens=100)
+        payload = sent[0][2]
+        self.assertEqual(payload["reasoning"], {"effort": "low"})
+        self.assertNotIn("temperature", payload)
+        self.assertEqual(payload["max_output_tokens"], 600)
+
+    def test_json_already_in_the_prompt_is_not_repeated(self):
+        sent = []
+        saved = dn._send_json
+        dn._send_json = lambda u, h, p, timeout=0: sent.append(p) or (responses_body("x"), None)
+        try:
+            dn.Azure("sk").chat("s", "reply in JSON please")
+        finally:
+            dn._send_json = saved
+        self.assertEqual(sent[0]["input"], "reply in JSON please")
+
+    def test_text_joins_every_output_text_part(self):
+        body = {"output": [
+            {"type": "reasoning", "summary": []},
+            {"type": "message", "content": [
+                {"type": "output_text", "text": "{\"title\": "},
+                {"type": "output_text", "text": "\"T\"}"},
+            ]},
+        ]}
+        _, reply, _ = self.run_chat([(body, None)])
+        self.assertEqual(reply, '{"title": "T"}')
+
+    def test_top_level_output_text_is_accepted(self):
+        _, reply, _ = self.run_chat([({"output_text": "plain"}, None)])
+        self.assertEqual(reply, "plain")
+
+    def test_empty_text_is_an_error_not_an_empty_reply(self):
+        body = {"status": "incomplete", "incomplete_details": {"reason": "max_output_tokens"},
+                "output": [{"type": "reasoning", "summary": []}]}
+        llm, reply, _ = self.run_chat([(body, None)])
+        self.assertIsNone(reply)
+        self.assertEqual(llm.calls, 1)
+        self.assertEqual(llm.errors, ["openai: no text in the response (max_output_tokens)"])
+
+    def test_http_error_is_reported_with_the_openai_prefix(self):
+        llm, reply, _ = self.run_chat([(None, "HTTP 500 api.openai.com: boom")])
+        self.assertIsNone(reply)
+        self.assertEqual(llm.errors, ["openai HTTP 500 api.openai.com: boom"])
+        self.assertFalse(llm.plain)
+
+    def test_a_non_object_body_is_an_unexpected_shape(self):
+        llm, reply, _ = self.run_chat([(["not", "an", "object"], None)])
+        self.assertIsNone(reply)
+        self.assertEqual(llm.errors, ["openai: unexpected response shape"])
+
+    def test_http_400_retries_once_with_the_plain_shape_and_sticks(self):
+        rejected = "HTTP 400 api.openai.com: Unsupported parameter: 'reasoning.effort'"
+        llm, reply, sent = self.run_chat([(None, rejected), (responses_body("Ok."), None)],
+                                         temperature=0.95, max_tokens=220)
+        self.assertEqual(reply, "Ok.")
+        self.assertEqual(len(sent), 2)
+        self.assertTrue(llm.plain)
+        self.assertEqual(llm.calls, 1)              # one call, however many requests it took
+        retry = sent[1][2]
+        self.assertEqual(retry["reasoning"], {"effort": "low"})
+        self.assertNotIn("temperature", retry)
+        self.assertEqual(retry["max_output_tokens"], 720)
+
+        # Every later call goes straight to the plain shape.
+        saved = dn._send_json
+        later = []
+        dn._send_json = lambda u, h, p, timeout=0: later.append(p) or (responses_body("Again."), None)
+        try:
+            llm.chat("s", "u", temperature=0.95, max_tokens=220)
+        finally:
+            dn._send_json = saved
+        self.assertEqual(len(later), 1)
+        self.assertNotIn("temperature", later[0])
+        self.assertEqual(later[0]["reasoning"], {"effort": "low"})
+        self.assertEqual(llm.calls, 2)
+
+
 if __name__ == "__main__":
     unittest.main()

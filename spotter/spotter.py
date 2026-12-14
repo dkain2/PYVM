@@ -89,8 +89,19 @@ SLACK_REACT_URL = "https://slack.com/api/reactions.add"
 THINKING_TEXT = "Thinking\u2026 :loading-2:"
 THINKING_SPINNER = ":loading-2:"
 SLACK_USER_URL = "https://slack.com/api/users.info"
-AZURE_URL = ("https://cour-servicenow-1.openai.azure.com/openai/deployments/"
-             "gpt-4o/chat/completions?api-version=2024-10-21")
+# The model calls go to OpenAI's Responses API. The step inputs keep their old Azure
+# names (azure_api_key, azure_url): azure_api_key now carries the OpenAI key.
+OPENAI_URL = "https://api.openai.com/v1/responses"
+# Light, still reasons, and has no shutdown date in OpenAI/mode.json (gpt-5-mini and the
+# 4.1/4o minis are retired or retiring).
+OPENAI_MODEL = "gpt-5.4-mini"
+# Extraction reads numbers ('5 sets of 10', '40-50 reps'), so it gets a little reasoning;
+# the prose lines (coach note, compose, milestone) get none, which is faster, cheaper and
+# lets temperature work. Reasoning tokens count against max_output_tokens, so the exact
+# calls are given room on top of their answer.
+OPENAI_EXACT_EFFORT = "low"
+OPENAI_PROSE_EFFORT = "none"
+OPENAI_REASONING_ROOM = 500
 
 # Each person's day boundary is their own. A streak, a "same day" repeat and a
 # heatmap square all mean "in the poster's local day", so every date is derived
@@ -2481,7 +2492,7 @@ def milestone_brief(item, turn):
 def milestone_line(llm, item, turn):
     """One milestone's line as the model wrote it, still holding {who} and {figure}, or
     "" to use a template: no key, no reply, or a reply that fails its checks."""
-    if not llm or not llm.headers.get("api-key"):
+    if not llm or not llm.api_key:
         return ""
     reply = llm.chat(MILESTONE_SYSTEM, milestone_brief(item, turn), temperature=1.0,
                      max_tokens=60)
@@ -3969,38 +3980,88 @@ class Table(object):
         return self.create(fields)
 
 
-class Azure(object):
-    """One extraction call and one composition call per message."""
+class OpenAIResponses(object):
+    """One extraction call and one composition call per message, on OpenAI's Responses API.
+
+    Called Azure in main() (and in the tests) because the step inputs still carry that name.
+    """
 
     def __init__(self, api_key, url=None):
-        self.url = url or AZURE_URL
-        self.headers = {"api-key": api_key, "Content-Type": "application/json"}
+        key = str(api_key or "").strip()
+        if key.lower().startswith("bearer "):
+            key = key[7:].strip()          # accept the key pasted with its "Bearer " prefix
+        self.api_key = key
+        # An old Azure url left in the recipe would point at the dead endpoint: ignore it.
+        self.url = url if url and "azure" not in str(url).lower() else OPENAI_URL
+        self.headers = {"Authorization": "Bearer " + key, "Content-Type": "application/json"}
         self.calls = 0
         self.errors = []
+        # Set once the model has refused the first request shape (temperature, effort 'none'):
+        # every later call then goes straight to the plain shape instead of failing first.
+        self.plain = False
+
+    def _payload(self, system, user, json_mode, temperature, max_tokens):
+        exact = json_mode or temperature <= 0
+        if json_mode and "json" not in user.lower():
+            user += "\n\nReturn JSON only."          # JSON mode refuses a prompt that never says it
+        payload = {
+            "model": OPENAI_MODEL,
+            "instructions": system,
+            "input": user,
+            "store": False,
+        }
+        if exact or self.plain:
+            payload["reasoning"] = {"effort": OPENAI_EXACT_EFFORT}
+            payload["max_output_tokens"] = max_tokens + OPENAI_REASONING_ROOM
+        else:
+            payload["reasoning"] = {"effort": OPENAI_PROSE_EFFORT}
+            payload["temperature"] = temperature
+            payload["max_output_tokens"] = max(16, max_tokens)
+        if json_mode:
+            payload["text"] = {"format": {"type": "json_object"}}
+        return payload
+
+    @staticmethod
+    def _text(body):
+        """The answer's text: every output_text part of every message item, joined."""
+        if isinstance(body.get("output_text"), str) and body["output_text"]:
+            return body["output_text"]
+        parts = []
+        for item in body.get("output") or []:
+            if isinstance(item, dict) and item.get("type") == "message":
+                for part in item.get("content") or []:
+                    if isinstance(part, dict) and part.get("type") == "output_text":
+                        parts.append(part.get("text") or "")
+        return "".join(parts)
 
     def chat(self, system, user, json_mode=False, temperature=0.7, max_tokens=700):
-        payload = {
-            "messages": [{"role": "system", "content": system},
-                         {"role": "user", "content": user}],
-            "temperature": temperature,
-            "max_tokens": max_tokens,
-        }
-        if temperature > 0.5:
-            # Nudges repeat scenarios away from converging on one phrasing.
-            payload["presence_penalty"] = 0.6
-            payload["frequency_penalty"] = 0.3
-        if json_mode:
-            payload["response_format"] = {"type": "json_object"}
+        payload = self._payload(system, user, json_mode, temperature, max_tokens)
         body, error = _post_json(self.url, self.headers, payload)
+        if error and error.startswith("HTTP 400") and not self.plain:
+            # Most likely a parameter this model does not take. Once, and for good: reasoning
+            # on, no temperature.
+            self.plain = True
+            payload = self._payload(system, user, json_mode, temperature, max_tokens)
+            body, error = _post_json(self.url, self.headers, payload)
         self.calls += 1
         if error:
-            self.errors.append("azure " + error)
+            self.errors.append("openai " + error)
             return None
-        try:
-            return body["choices"][0]["message"]["content"]
-        except (KeyError, IndexError):
-            self.errors.append("azure: unexpected response shape")
+        if not isinstance(body, dict):
+            self.errors.append("openai: unexpected response shape")
             return None
+        if body.get("error"):
+            self.errors.append("openai: " + str(body["error"])[:200])
+            return None
+        text = self._text(body)
+        if not text:
+            why = (body.get("incomplete_details") or {}).get("reason") or body.get("status")
+            self.errors.append("openai: no text in the response ({})".format(why))
+            return None
+        return text
+
+
+Azure = OpenAIResponses
 
 
 # --------------------------------------------------------------------------
@@ -6934,7 +6995,7 @@ if __name__ == "__main__":
     print(json.dumps(main({
         "workato_api_token": os.environ.get("WORKATO_API_TOKEN", ""),
         "slack_bot_token": os.environ.get("SLACK_BOT_TOKEN", ""),
-        "azure_api_key": os.environ.get("AZURE_API_KEY", ""),
+        "azure_api_key": os.environ.get("OPENAI_API_KEY") or os.environ.get("AZURE_API_KEY", ""),
         "text": sys.argv[1] if len(sys.argv) > 1 else "iplanked 90 and 40 ipushup",
         "user_id": sys.argv[2] if len(sys.argv) > 2 else "U038ZCDAY6P",
         "channel": os.environ.get("SLACK_CHANNEL", ""),

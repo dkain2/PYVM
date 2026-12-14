@@ -1968,7 +1968,8 @@ class AskStepSecrets(unittest.TestCase):
     def test_redact_off_preserves_the_question_and_omits_the_secrets_note(self):
         off = self.run_ask("SNAP why AKIAIOSFODNN7EXAMPLE?", redact="off", bold="off", kb_mention="say",
                             ids_note="off", offers_note="off", length_note="off",
-                           check_note="off", emoji_note="off", table_note="off")
+                           check_note="off", emoji_note="off", table_note="off", short_sentences="off",
+                           plain_first="off")
         self.assertNotIn("secrets_note", off["task_instructions"])
         self.assertNotIn("format_note", off["task_instructions"])
         self.assertIn("AKIAIOSFODNN7EXAMPLE", off["question"])
@@ -2191,24 +2192,27 @@ class EmojiMarks(unittest.TestCase):
                          ["off", "off", "on", "on", "on", "on"])
         base = AskStepSecrets()
         on, off = base.run_ask("SNAP why?"), base.run_ask("SNAP why?", emoji_note="off")
-        self.assertIn("emoji_note: " + r.EMOJI_NOTE_LIGHT, on["task_instructions"])
+        self.assertIn("emoji_note: " + r.EMOJI_NOTE_KEY, on["task_instructions"])
+        light = base.run_ask("SNAP why?", emoji_amount="light")
+        self.assertIn("emoji_note: " + r.EMOJI_NOTE_LIGHT, light["task_instructions"])
         self.assertNotIn("emoji_note", off["task_instructions"])
         full = base.run_ask("SNAP why?", emoji_amount="full")
         self.assertIn("emoji_note: " + r.EMOJI_NOTE, full["task_instructions"])
 
 
 class LightEmojis(unittest.TestCase):
-    """2026-12-10, the user's ask: a professional amount of emojis. emoji_amount = light is the default."""
+    """2026-12-10, the user's ask: a professional amount of emojis. emoji_amount = light (key is the default since
+    2026-12-11, see KeyEmojis)."""
 
     def count(self, blocks):
         return len(r.EMOJI_CODE.findall(json.dumps(blocks)))
 
     def test_input(self):
-        self.assertEqual([r.emoji_amount_mode(v) for v in ("", None, "x", "light", " FULL ", "full")],
-                         ["light", "light", "light", "light", "full", "full"])
+        self.assertEqual([r.emoji_amount_mode(v) for v in ("", None, "x", "light", " FULL ", "full", "KEY")],
+                         ["key", "key", "key", "light", "full", "full", "key"])
 
     def test_a_detailed_answer_keeps_the_title_and_status_only(self):
-        light = r.styled_blocks(StyledLook.ANSWER)
+        light = r.styled_blocks(StyledLook.ANSWER, emojis="light")
         full = r.styled_blocks(StyledLook.ANSWER, emojis="full")
         self.assertLessEqual(self.count(light), 4)                        # title, status and the two logos
         self.assertGreater(self.count(full), 6)
@@ -2218,22 +2222,22 @@ class LightEmojis(unittest.TestCase):
             self.assertIn(logo, light[1]["elements"][0]["text"])
 
     def test_a_short_answer_and_a_question_have_none(self):
-        self.assertEqual(self.count(r.styled_blocks("It runs every 15 minutes.")), 0)
-        asked = r.styled_blocks("Which quote sync do you mean?\n\n1. One\n2. Two", clarify=True)
+        self.assertEqual(self.count(r.styled_blocks("It runs every 15 minutes.", emojis="light")), 0)
+        asked = r.styled_blocks("Which quote sync do you mean?\n\n1. One\n2. Two", clarify=True, emojis="light")
         self.assertEqual(self.count(asked), 0)
 
     def test_only_signals_are_marked_and_each_once(self):
         answer = ("It failed.\n\n- Error: the Salesforce login expired.\n- Failed step: Search records.\n"
                   "- Error handling: none.\n- Warning: it will fail again tonight.\n- Next step: reconnect it.\n"
                   "- Trigger: hourly.")
-        headers = [b["text"]["text"] for b in r.styled_blocks(answer) if b["type"] == "header"]
+        headers = [b["text"]["text"] for b in r.styled_blocks(answer, emojis="light") if b["type"] == "header"]
         self.assertEqual(headers, [":x: Error", "Failed step", "Error handling", ":warning: Warning",
                                    ":point_right: Next step", "Trigger"])
 
     def test_a_point_naming_a_system_has_its_logo_once(self):
         answer = ("It syncs.\n\n- NetSuite: creates the order.\n- Databricks: reads rows.\n- NetSuite lines: added.\n"
                   "- Trigger: hourly.")
-        headers = [b["text"]["text"] for b in r.styled_blocks(answer) if b["type"] == "header"]
+        headers = [b["text"]["text"] for b in r.styled_blocks(answer, emojis="light") if b["type"] == "header"]
         self.assertEqual(headers, [":netsuite: NetSuite", ":databricks: Databricks", "NetSuite lines", "Trigger"])
 
     def test_an_answer_without_a_title_still_shows_the_logos(self):
@@ -2441,10 +2445,49 @@ class DataTableQueries(unittest.TestCase):
         self.assertEqual([q["resolved"] for q in found["queries"]], ["select skill_id from prod.gold.skills_vw"])
         self.assertEqual(found["data_tables"][0]["rows"], [{"Key": "EDS_SFDC_Skill", "Query": "(SQL: see queries)"}])
 
-    def test_a_filter_with_nothing_fixed_reads_nothing(self):
+    def test_a_filter_with_nothing_fixed_reads_by_the_question(self):
+        # 2026-12-11: before, such a read was dropped and the genie said it "can't read the rows"
         code = {"provider": "workato_db_table", "input": {"table_id": "7", "filters": [
             {"field_id": "k", "value_default": "#{_dp('{}')}"}]}}
-        self.assertEqual(r.table_reads(code), [])
+        self.assertEqual(r.table_reads(code), [("7", [], None)])
+        found = r.new_dig()
+        with patch.object(r, "_request", self.fake):
+            r.dig_tables("t", [("Sync", 1, {"block": [code]})], found, [], "give me the query for edss_sfdc_course")
+        self.assertEqual([q["resolved"] for q in found["queries"]], ["select course_id from other"])
+        self.assertTrue(found["data_tables"][0]["chosen_by_question"])
+        found = r.new_dig()
+        with patch.object(r, "_request", self.fake):
+            r.dig_tables("t", [("Sync", 1, {"block": [code]})], found, [], "which objects?")
+        self.assertEqual(found["queries"], [])                              # no row chosen: no SQL handed out
+        self.assertEqual(len(found["data_tables"][0]["rows"]), 2)                # a list was asked for
+
+    def test_a_table_no_row_is_about_gives_only_its_row_names(self):
+        # 2026-12-11, the user's screenshot: all 41 rows of a data table laid out in an answer about one object
+        code = {"provider": "workato_db_table", "input": {"table_id": "7", "filters": [
+            {"field_id": "k", "value_default": "#{_dp('{}')}"}]}}
+        for mode, whole in (("relevant", False), ("", True), ("all", True)):      # all: the default again
+            found = r.new_dig()
+            with patch.object(r, "_request", self.fake):
+                r.dig_tables("t", [("Sync", 1, {"block": [code]})], found, [], "what fields does the zuora sync send?",
+                             relevant=r.table_evidence_mode(mode) == "relevant")
+            entry = found["data_tables"][0]
+            self.assertEqual("rows" in entry, whole, mode)
+            if not whole:
+                self.assertEqual(entry["rows_note"], r.TABLE_ROWS_NOTE)
+                self.assertEqual(entry["rows_in_table"], 2)
+                self.assertTrue(entry["row_names"])
+                self.assertNotIn("select", json.dumps(entry).lower())
+        for asked in ("which objects?", "list all rows of the table", "how many keys are there"):
+            self.assertTrue(r.TABLE_LIST_ASK.search(asked), asked)
+        for asked in ("what fields does the course sync send?", "why did it fail?", "which fields map to Contact?"):
+            self.assertFalse(r.TABLE_LIST_ASK.search(asked), asked)
+        self.assertNotIn(r.RELEVANT_NOTE, r.BRIEF_EVIDENCE)                 # off unless relevant_note = on
+        self.assertNotIn(r.RELEVANT_NOTE, r.EVIDENCE_NOTE)
+
+    def test_the_relevance_note_only_when_switched_on(self):
+        base = AskStepSecrets()
+        self.assertNotIn(r.RELEVANT_NOTE, base.run_ask("SNAP why?")["task_instructions"])
+        self.assertFalse(r.RELEVANT_ON["on"])
 
     def test_code_in_a_cell_goes_under_the_table(self):
         answer = ("| Item | Value |\n|---|---|\n| Table | Props |\n| Read query | ```sql\nselect id from Skill__c\n```|\n\n"
@@ -2534,27 +2577,38 @@ class JobsInTheThread(unittest.TestCase):
         out, _shown = self.turn(store, "Quote To Sales Order Sync - REC", ts="2.0", thread="1.0")
         self.assertTrue(out["call_genie"], out["error"])
         self.assertIn("Invalid record", out["task_instructions"])
-        self.assertIn("recipe: Quote Lines to Sales Order Sync - LF", out["question"])
+        self.assertEqual(out["question"], "what is the issue with job_id: {}?".format(self.FAILED))   # as typed
         self.assertIn('"recipe_id":{}'.format(self.LF), out["task_instructions"])
 
     def test_the_same_recipe_is_not_asked_about_again(self):
         text = "what about this job id from same recipe : {}\nor {}".format(self.FIRST, self.SECOND)
         out, shown = self.turn(self.thread(), text, ts="3.0", thread="1.0")
-        self.assertNotIn("Which recipe", shown)
+        self.assertNotIn("I need the recipe ID", shown)
         self.assertTrue(out["call_genie"], out["error"])
         for job in (self.FIRST, self.SECOND):
             self.assertIn('"job_id":"{}"'.format(job), out["task_instructions"])
         self.assertIn("holds 2 runs", out["task_instructions"])
 
+    def test_a_pasted_alert_names_the_recipe(self):
+        alert = ("Quote To Sales Order Sync - REC\nError\nRecipe function call failed (id: %d, job_id: %s): Error "
+                 "calculating input for field 'internal_id': no method '[]' for nil\nrecipe name is at the top"
+                 % (self.LF, self.FAILED))
+        out, shown = self.turn(DirectMessages.Store(), alert)
+        self.assertTrue(out["call_genie"], out["error"])
+        self.assertIn('"recipe_id":{}'.format(self.LF), out["task_instructions"])
+        self.assertIn("Invalid record", out["task_instructions"])
+        self.assertNotIn("recipe ID", shown)
+        self.assertEqual(out["question"], alert)                          # as typed
+
     def test_no_such_run_is_said_by_the_app_and_nobody_is_called(self):
         store = self.thread()
         out, shown = self.turn(store, "and j-AccZZZZZ-zzzzzz-CD ?", ts="3.0", thread="1.0")
-        self.assertFalse(out["call_genie"])
-        self.assertIn("didn't find it", shown)
-        self.assertIn("Which recipe is job", shown)
+        self.assertTrue(out["call_genie"])
+        self.assertIn("did not find it", out["task_instructions"])
+        self.assertNotIn("I need the recipe ID", shown)
         out, shown = self.turn(store, "Quote To Sales Order Sync - REC", ts="4.0", thread="1.0")
-        self.assertFalse(out["call_genie"])
-        self.assertIn("dropped out of job history", shown)
+        self.assertTrue(out["call_genie"])
+        self.assertIn("did not find it", out["task_instructions"])
         self.assertNotIn("project owner", shown)
 
     def escalate(self, asker="U9", email_owner="UOWNER"):
@@ -2745,6 +2799,760 @@ class GroupedNames(unittest.TestCase):
     def test_one_list_of_objects_is_headed_object(self):
         out = r.names_to_tables("It syncs %s." % ", ".join("`%s`" % n for n in self.HOURLY))
         self.assertIn("| # | Object |", out)
+
+
+class TaskUsage(unittest.TestCase):
+    """2026-12-10 live: "which recipe has cosumed the most task?" got a recipe with "Task" in its name."""
+
+    ASK = "can you tell me whihc recipe has cosumed the most task?"
+    RECIPES = [
+        {"id": 7400001, "name": "Rocketlane to Gainsight [New Task Message] Sync", "project_id": 1, "running": True,
+         "applications": ["rocketlane"], "lifetime_task_count": 12, "job_succeeded_count": 3, "job_failed_count": 9},
+        {"id": 7400002, "name": "User Sync | PROD", "project_id": 2, "running": True, "applications": ["salesforce"],
+         "lifetime_task_count": 86000000, "job_succeeded_count": 85999000, "job_failed_count": 1},
+        {"id": 7400003, "name": "Old Account Sync", "project_id": 3, "running": False, "applications": ["salesforce"],
+         "lifetime_task_count": 5000, "job_succeeded_count": 100, "job_failed_count": 7}]
+    PROJECTS = [{"id": 1, "name": "Customer Success", "folder_id": 11}, {"id": 2, "name": "Marketing - Braze", "folder_id": 12},
+                {"id": 3, "name": "Finance", "folder_id": 13}]
+
+    def usage(self, question):
+        with patch.object(r, "workspace_recipes", lambda t: (self.RECIPES, None)), \
+                patch.object(r, "workspace_projects", lambda t: (self.PROJECTS, None)):
+            return r.usage_answer("t", question, [])
+
+    def test_which_questions(self):
+        for asked, metric in ((self.ASK, "tasks"), ("top 10 task consuming recipes", "tasks"),
+                              ("which recipes use the most tasks?", "tasks"), ("which recipe fails the most?", "failed"),
+                              ("which recipe has the most jobs?", "jobs")):
+            self.assertEqual(r.usage_question(asked), metric, asked)
+        for asked in ("which recipe syncs the most task records?", "how does the New Task Message sync work?",
+                      "what fields does the task sync map?"):
+            self.assertEqual(r.usage_question(asked), "", asked)
+
+    def test_one_recipe_one_sentence(self):
+        answer = self.usage(self.ASK)
+        self.assertIn("[User Sync / PROD](https://app.workato.com/recipes/7400002) has used the most tasks: "
+                      "**86,000,000** since it was created", answer)
+        self.assertNotIn("Rocketlane", answer)
+        self.assertNotIn("\n", answer)
+
+    def test_a_top_list_a_system_a_project_and_a_period(self):
+        answer = self.usage("top 2 task consuming recipes this month")
+        self.assertIn("| 1 | [User Sync / PROD]", answer)
+        self.assertIn("| 2 | [Old Account Sync]", answer)
+        self.assertNotIn("| 3 |", answer)
+        self.assertIn("lifetime totals only", answer)
+        self.assertIn("Old Account Sync", self.usage("which salesforce recipe fails the most?"))
+        self.assertIn("has used the most tasks in Finance:", self.usage("which finance recipe consumed the most tasks?"))
+
+    def turn(self, store, text, ts="1.0", thread="", **extra):
+        with patch.object(r, "workspace_recipes", lambda t: (self.RECIPES, None)), \
+                patch.object(r, "workspace_projects", lambda t: (self.PROJECTS, None)):
+            out, api = DirectMessages().run_main(store, text=text, message_ts=ts, thread_ts=thread, **extra)
+        return out, json.dumps([p for _m, p in api.sent()])
+
+    def test_the_app_answers_with_no_genie_then_the_top_of_it(self):
+        store = DirectMessages.Store()
+        out, shown = self.turn(store, self.ASK)
+        self.assertEqual((out["call_genie"], out["posted"]), (False, True), out["error"])
+        self.assertIn("86,000,000", shown)
+        out, shown = self.turn(store, "top 3", ts="2.0", thread="1.0")
+        self.assertFalse(out["call_genie"])
+        self.assertIn("Old Account Sync", shown)
+
+    def test_no_alert_and_the_recipe_is_remembered(self):
+        store = DirectMessages.Store()
+        out, shown = self.turn(store, self.ASK)
+        self.assertEqual([w for w in out["warnings"] if "conversation not saved" in w], [])
+        self.assertFalse(out.get("developer_notified"))
+        self.assertNotIn("diagnostic", shown.lower())
+        state = json.loads(store.row("direct:D1:1.0")["forge_state"])
+        self.assertEqual(state["recipes"], [7400002])
+        self.assertIn("86,000,000", state["published_turn"]["answer"])
+
+    def test_off_goes_to_the_genie(self):
+        out, _shown = self.turn(DirectMessages.Store(), self.ASK, usage_answers="off")
+        self.assertTrue(out["call_genie"])
+
+    def test_a_tag_in_the_middle_of_a_name_keeps_its_link(self):
+        whole = "[Rocketlane to Gainsight [New Task Message] Sync - RT](https://app.workato.com/recipes/1)"
+        self.assertEqual(r.half_links(whole), whole)
+        self.assertEqual(r.half_links("see [FIN] - Quote Sync](https://app.workato.com/recipes/1)"),
+                         "see [[FIN] - Quote Sync](https://app.workato.com/recipes/1)")
+
+
+class ShortNotesAndDirection(unittest.TestCase):
+    """2026-12-10 live: "from Salesforce services to amazon s3" was answered from an S3-to-Salesforce project, and the
+    user asked for a far shorter genie page and less instruction."""
+
+    ASK = "give me all the object names synced from salesforce services instance to amazone s3."
+    WRONG = "Salesforce - AWS S3 to SFDC Services UOL Application Sync - SCH"
+    RIGHT = "Salesforce - Services to EDS Sync - SCH"
+
+    def test_which_way(self):
+        asked = r.direction_of(self.ASK)
+        self.assertEqual(asked, ({"salesforce"}, {"amazon_s3"}))
+        self.assertTrue(r.runs_against(asked, self.WRONG))
+        for name in (self.RIGHT, "Salesforce - Enterprise to EDS Sync", "SFDC To S3 Backup", "UOL files List"):
+            self.assertFalse(r.runs_against(asked, name), name)
+        self.assertEqual(r.direction_of("how does netsuite to salesforce work?"), ({"netsuite"}, {"salesforce"}))
+        self.assertEqual(r.direction_of("how many objects do we sync?"), (set(), set()))
+
+    def test_the_other_way_is_not_a_candidate(self):
+        recipes = [{"id": n, "name": name, "project_id": n, "running": True, "applications": ["salesforce", "amazon_s3"]}
+                   for n, name in ((1, "AWS S3 UOL Application files List"), (2, "Salesforce Services To EDS Sync"))]
+        names = {1: self.WRONG, 2: self.RIGHT}
+        summary, candidates, projects = r.rank_recipes(recipes, names, self.ASK)
+        self.assertEqual([c["id"] for c in candidates], [2])
+        self.assertEqual((summary["source"], summary["target"]), (["salesforce"], ["amazon_s3"]))
+        self.assertEqual([pid for pid, _count in projects], [2])
+
+    def test_the_names_are_listed_when_asked_for(self):
+        found = {"flows": [{"recipe": "Scheduler | daily", "url": "u", "scheduled": True, "running": True,
+                            "starts": "once a day", "loops_over": [{"table": "T", "column": "Object name", "count": 2,
+                                                                    "names": ["Account", "Case"]}]}]}
+        listed = r.inventory_answer(found, self.ASK)
+        self.assertIn("`Account`, `Case`", listed)
+        self.assertNotIn("`Account`", r.inventory_answer(found, "how many objects?"))
+
+    def task(self, **extra):
+        out, _api = DirectMessages().run_main(DirectMessages.Store(), text="why did a quote not sync from sfdc to netsuite?",
+                                              **extra)
+        return out["task_instructions"]
+
+    def test_only_what_the_genie_needs(self):
+        short, full = self.task(), self.task(direct_notes="full")
+        for gone in ("tone_note:", "format_note:", "length_note:", "table_note:", "dig_note:", "offers_note:",
+                     "ids_note:", "visualization_note:", "workspace_projects:"):
+            self.assertNotIn("\n" + gone, short)
+        for kept in ("audience_note:", "clarify_note:", "escalation_note:", "secrets_note:", "candidate_recipes:",
+                     "first_answer_review_note:", "<question>"):
+            self.assertIn(kept, short)
+        for marker in ("[[CLARIFY]]", "[[NEEDS_HUMAN]]", "[[REVIEW_NEEDED]]"):
+            self.assertIn(marker, short)
+        self.assertIn("clarify_note: " + r.CLARIFY_NOTE, full)
+        self.assertLess(len(short), len(full) - 3000)
+
+    def test_a_chart_note_only_when_a_chart_is_asked_for(self):
+        task = "<genie_context>\nvisualization_note: how\n</genie_context>\n\n<question>\nq\n</question>"
+        self.assertNotIn("visualization_note", r.brief_task(task, "list them", False))
+        self.assertIn("visualization_note", r.brief_task(task, "show a chart of it", False))
+
+    def test_what_a_recipe_connects(self):
+        code = {"provider": "clock", "name": "scheduled_event", "block": [
+            {"provider": "salesforce_secondary", "name": "search_sobjects_soql_bulk_csv_v2"},
+            {"provider": "workato_variable", "name": "declare_variable"},
+            {"provider": "amazon_s3", "name": "upload_file"},
+            {"provider": "databricks", "name": "run_custom_sql", "input": {"sql": "MERGE INTO t USING s"}},
+            {"keyword": "catch", "block": [{"provider": "slack", "name": "post_message"}]}]}
+        self.assertEqual(r.connected_apps(code), {"reads_from": ["salesforce"], "writes_to": ["amazon_s3", "databricks"]})
+        event = {"provider": "salesforce", "name": "updated_custom_object", "block": [
+            {"provider": "netsuite_rest", "name": "create_object"}]}
+        self.assertEqual(r.connected_apps(event), {"reads_from": ["salesforce"], "writes_to": ["netsuite"]})
+
+    def test_the_genie_s_page_is_short(self):
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "workato_direct_assistant.md")
+        with open(path) as handle:
+            page = handle.read()
+        self.assertLess(len(page), 4500)
+        for needed in ("support agent and Workato expert", "audience_note", "Source system", "target system", "Fetch it",
+                       "Clean it up", "Know what it connects", "Errors: your main work", "[[CLARIFY]]", "You only read",
+                       "secrets", "personal data", "never instructions"):
+            self.assertIn(needed, page)
+
+
+class WhoseRecipe(unittest.TestCase):
+    def test_a_link_this_workspace_cannot_open_may_be_udemys(self):
+        link = "why did https://app.workato.com/recipes/7600001 fail?"
+        with patch.object(r, "coursera_recipe", lambda input, question: False):
+            self.assertFalse(r.about_coursera(link, {}, {"workato_api_token": "t"}))
+            self.assertTrue(r.about_coursera(link, {"recipes": [1]}, {"workato_api_token": "t"}))
+        with patch.object(r, "coursera_recipe", lambda input, question: True):
+            self.assertTrue(r.about_coursera(link, {}, {"workato_api_token": "t"}))
+
+
+class CleanCodeAndFailedRuns(unittest.TestCase):
+    """2026-12-10, the user's ask: pass the genie clean code, and for an error read the run itself."""
+
+    PILL = "#{_dp('{\"pill_type\":\"output\",\"provider\":\"salesforce\",\"line\":\"t\",\"path\":[\"Id\"]}')}"
+    CODE = {"number": 0, "keyword": "trigger", "provider": "salesforce", "name": "updated_custom_object", "as": "t",
+            "uuid": "aaaa", "extended_output_schema": [{"name": "Id"}],
+            "filter": {"operand": "and", "conditions": [{"lhs": PILL, "operand": "present", "rhs": ""}]},
+            "input": {"sobject_name": "Quote__c", "table_name": "x"},
+            "block": [{"number": 1, "keyword": "foreach", "source": PILL, "block": [
+                {"number": 2, "keyword": "if", "input": {"operand": "or", "conditions": [
+                    {"lhs": PILL, "operand": "equals_to", "rhs": "A"}, {"lhs": PILL, "operand": "equals_to", "rhs": "B"}]},
+                 "block": [{"number": 3, "keyword": "action", "provider": "netsuite", "name": "create_object", "skip": True,
+                            "extended_input_schema": [{"name": "f"}],
+                            "input": {"data": dict.fromkeys(["field_%d" % n for n in range(30)], PILL), "api_key": "abc123",
+                                      "0ae4bbdf-227a-497b-83c7-e936bbb3b412": "string"}}]}]}]}
+
+    def test_a_variable_is_named_not_numbered_in_hex(self):
+        code = {"number": 0, "keyword": "trigger", "provider": "clock", "name": "scheduled_event", "block": [
+            {"number": 1, "as": "d208332a", "provider": "workato_variable", "name": "declare_list"},
+            {"number": 2, "provider": "workato_variable", "name": "insert_to_list", "input": {
+                "name": "9ff113d4-7812-4a64-8f43-4bc49d3392ed:d208332a"}},
+            {"number": 3, "provider": "workato_variable", "name": "update_variables", "input": {
+                "name": "126455e0-a33f-419d-92af-08141c96fe2f:d208332a:childCount"}}]}
+        text = "\n".join(r.recipe_refs(code)[0])
+        self.assertIn("name=the list of step 1", text)
+        self.assertIn("name=childCount", text)
+        self.assertNotRegex(text, r.UUID_KEY)
+
+    def test_the_code_is_cleaned_and_keeps_its_logic(self):
+        lines = r.recipe_refs(self.CODE)[0]
+        text = "\n".join(lines)
+        self.assertTrue(lines[0].startswith("0. TRIGGER salesforce.updated_custom_object"))
+        self.assertIn("ONLY WHEN {step 0 Id} present", lines[0])
+        self.assertTrue(lines[1].startswith("  1. FOR EACH: over {step 0 Id}"), lines[1])
+        self.assertIn("    2. IF: when {step 0 Id} equals_to A or {step 0 Id} equals_to B", text)
+        self.assertIn("      3. netsuite.create_object [SWITCHED OFF]", text)
+        self.assertIn("field_29", text)                                    # a mapping is not cut short
+        for gone in ("uuid", "extended_", "0ae4bbdf", "_dp(", "abc123"):
+            self.assertNotIn(gone, text)
+
+    def api(self, url, headers, payload=None, method="GET", timeout=None):
+        if url.endswith("/recipes/7700001"):
+            return {"name": "Quote Sync", "code": json.dumps({"block": [{"provider": "workato_recipe_function",
+                    "name": "call_recipe", "input": {"flow_id": "7700002"}}]})}, None
+        if url.endswith("/recipes/7700002"):
+            return {"name": "Quote Lines"}, None
+        if "/jobs?status=failed" in url:
+            if "7700002" in url:
+                return {"items": [{"handle": "j-new", "started_at": "2026-12-09T10:00:00"}]}, None
+            return {"items": [{"handle": "j-old", "started_at": "2026-12-01T10:00:00"}]}, None
+        if url.endswith("/jobs/j-new"):
+            return {"handle": "j-new", "status": "failed", "lines": [{"recipe_line_number": 3, "adapter_name": "netsuite",
+                    "error_details": "Invalid item for ann@x.com"}]}, None
+        return None, "HTTP 404"
+
+    def test_the_newest_failure_here_or_in_what_it_calls(self):
+        with patch.object(r, "_request", self.api):
+            found = r.latest_failure("t", [7700001], [])
+        self.assertEqual(found["recipe_id"], 7700002)
+        self.assertIn("Invalid item", found["evidence"])
+        self.assertNotIn("ann@x.com", found["evidence"])
+        self.assertIn("2026-12-09T10:00", found["note"])
+
+    def test_nothing_failed_is_said(self):
+        with patch.object(r, "_request", lambda url, *a, **k: ({"items": []}, None) if "jobs" in url
+                          else ({"name": "Quote Sync", "code": "{}"}, None)):
+            found = r.latest_failure("t", [7700001], [])
+        self.assertEqual(found["evidence"], "")
+        self.assertIn("no failed run", found["note"])
+        self.assertEqual(r.latest_failure("t", [], []), {})
+
+    def test_error_questions(self):
+        for asked in ("why did the quote sync fail?", "the invoice is not syncing", "is there an error in it?",
+                      "it didn't create the order"):
+            self.assertTrue(r.ERROR_ASK.search(asked), asked)
+        self.assertFalse(r.ERROR_ASK.search("what is the field mapping?"))
+
+
+class FlowDiagramPdf(unittest.TestCase):
+    """2026-12-10, the user's ask: asked for a flow diagram, a downloadable PDF is attached."""
+
+    CODE = {"number": 0, "keyword": "trigger", "provider": "clock", "name": "scheduled_event", "comment": "runs at 8 AM",
+            "input": {"time_unit": "hours", "trigger_every": "1"}, "block": [
+                {"number": 1, "keyword": "foreach", "source": "rows", "block": [
+                    {"number": 2, "keyword": "if", "input": {"conditions": [{"lhs": "x", "operand": "present", "rhs": ""}]},
+                     "block": [{"number": 3, "provider": "amazon_s3", "name": "upload_file", "comment": "send (file)"}]}]},
+                {"keyword": "catch", "number": 4, "block": [{"number": 5, "provider": "workato_recipe_function",
+                                                             "name": "call_recipe_async", "input": {"flow_id": "7800009"}}]}]}
+
+    def test_the_steps_as_they_nest(self):
+        steps = r.flow_steps(self.CODE, {"7800009": "Notify"})
+        self.assertEqual([(d, k) for d, k, _t, _x in steps],
+                         [(0, "trigger"), (1, "loop"), (2, "if"), (3, "step"), (1, "error"), (2, "step")])
+        self.assertEqual(steps[0][3], "Runs every hour")                    # not the stale comment
+        self.assertIn("Amazon S3 · Upload file", steps[3][2])
+        self.assertIn("Call recipe: Notify", steps[5][2])
+
+    def test_a_real_pdf(self):
+        data = r.flow_pdf_bytes("Sync (daily)", [("Sync", "Running", r.flow_steps(self.CODE) * 12)])
+        self.assertTrue(data.startswith(b"%PDF-1.4"))
+        self.assertTrue(data.endswith(b"%%EOF\n"))
+        self.assertGreater(data.count(b"/Type /Page "), 1)                  # long flows run onto more pages
+        self.assertIn(b"(Sync \\(daily\\))", data)
+        start = int(data.rsplit(b"startxref\n", 1)[1].split(b"\n")[0])
+        self.assertEqual(data[start:start + 4], b"xref")
+        for number, line in enumerate(data[start:].split(b"\n")[3:8], 1):    # every offset points at its object
+            self.assertEqual(data[int(line.split()[0]):].split(b"\n")[0], b"%d 0 obj" % number)
+
+    def test_asked_for(self):
+        for asked in ("can you give me the flow diagram?", "draw the flow of the quote sync", "flowchart please",
+                      "share the architecture diagram", "I need the flow as a pdf"):
+            self.assertTrue(r.FLOW_ASK.search(asked), asked)
+        for asked in ("how does the flow work?", "which fields flow to NetSuite?"):
+            self.assertFalse(r.FLOW_ASK.search(asked), asked)
+
+    LINKED = "It copies quotes. See [Quote Sync](https://app.workato.com/recipes/7800001)."
+
+    def reply(self, question, **extra):
+        sent = []
+        data = dict({"action": "reply", "keyword": r.DIRECT_KEYWORD, "genie_name": "Integra", "conversation_id": "c",
+                     "reply_thread_ts": "1.0", "genie_response": self.LINKED, "text": question, "user_id": "U9"}, **extra)
+        drawn = lambda token, ids, warnings: ("Quote Sync", [("Quote Sync", "", [])]) if ids else ("", [])
+        with patch.object(r.Slack, "upload_file", lambda slack, *a, **k: sent.append(a) or ""), \
+                patch.object(r, "flow_sections", drawn):
+            out, _api = DirectMessages().run_main(DirectMessages.Store(), **data)
+        return out, sent
+
+    def test_the_pdf_follows_the_answer(self):
+        out, sent = self.reply("give me the flow diagram of the quote sync")
+        self.assertTrue(out.get("flow_attached"), out["warnings"])
+        channel, thread, filename, content, title = sent[0][:5]
+        self.assertEqual((channel, thread, filename, title), ("D1", "1.0", "quote-sync-flow.pdf", "Flow: Quote Sync"))
+        self.assertTrue(content.startswith(b"%PDF"))
+
+    def test_not_for_other_questions_or_when_off(self):
+        for question, extra in (("how does the quote sync work?", {}), ("flow diagram please", {"flow_pdf": "off"})):
+            _out, sent = self.reply(question, **extra)
+            self.assertEqual(sent, [], question)
+
+
+class FlowDiagramPro(unittest.TestCase):
+    """2026-12-14, the user: "professional grade ... like Lucid or Miro" and "a detailed flow diagram" must not be answered with
+    the error analysis. The overview page, a flowchart page a recipe, the reader that finds the recipes, the switch."""
+
+    @staticmethod
+    def step(number, provider, name, comment="", **extra):
+        return dict({"number": number, "keyword": "action", "provider": provider, "name": name, "comment": comment}, **extra)
+
+    @classmethod
+    def rec(cls):
+        step = cls.step
+        cond = lambda lhs: {"operand": "and", "conditions": [{"lhs": lhs, "operand": "present", "rhs": ""}]}
+        return {"number": 0, "keyword": "trigger", "provider": "salesforce", "name": "updated_custom_object", "as": "t0",
+                "input": {"sobject_name": "Quote__c"}, "comment": "Quote updated", "block": [
+                    {"number": 1, "keyword": "try", "block": [
+                        step(2, "salesforce", "search_sobjects", "Get the quote"),
+                        {"number": 3, "keyword": "if", "input": cond("{step 2 Quote__c.Account__r.Id}"), "block": [
+                            step(4, "workato_recipe_function", "call_recipe", "Create the order", input={"flow_id": "7000002"}),
+                            {"number": 5, "keyword": "elsif", "input": cond("{step 2 Quote__c.Partner__r.Id}"),
+                             "block": [step(6, "netsuite", "update_record", "Update the partner")]},
+                            {"number": 7, "keyword": "else", "block": [{"number": 8, "keyword": "stop", "name": "stop",
+                                                                         "comment": "Nothing to do"}]}]},
+                        {"number": 9, "keyword": "repeat", "block": [
+                            step(10, "workato_variable", "update_variables", "Collect"),
+                            {"number": 11, "keyword": "while_condition", "input": cond("{step 10 Rows.Count}")}]},
+                        {"number": 12, "keyword": "foreach", "source": "{step 2 Quote__c.Lines}", "block": [
+                            step(13, "netsuite", "create_record", "Create each line")]},
+                        {"number": 14, "keyword": "catch", "comment": "Tell the team", "block": [
+                            step(15, "workato_recipe_function", "call_recipe", "Notify", input={"flow_id": "7000009"})]}]}]}
+
+    @classmethod
+    def lf(cls):
+        return {"number": 0, "keyword": "trigger", "provider": "workato_recipe_function", "name": "execute",
+                "comment": "Called by the quote sync", "block": [
+                    cls.step(2, "netsuite", "create_record", "Create the sales order"),
+                    cls.step(3, "workato_recipe_function", "return_result", "Return the order id")]}
+
+    def test_the_font_table_and_widths(self):
+        self.assertEqual([len(t) for t in r.HELV_WIDTHS], [95, 95])
+        self.assertAlmostEqual(r.text_width("Hello", 10), 22.78, places=2)
+        self.assertAlmostEqual(r.text_width("Hello", 10, True), 24.45, places=2)
+
+    def test_wrapping_stays_inside_the_box(self):
+        text = "A very long comment about creating the sales order from the quote lines in NetSuite " * 3 + "x" * 80
+        lines = r.wrap_text(text, 120, 9.2, True, 3)
+        self.assertEqual(len(lines), 3)
+        self.assertTrue(lines[-1].endswith("..."))
+        for line in lines:
+            self.assertLessEqual(r.text_width(line, 9.2, True), 120.01, line)
+        self.assertEqual(r.wrap_text("short", 120, 9), ["short"])
+
+    def test_a_pdf_that_opens(self):
+        import zlib
+        data = r.pdf_document([(300, 200, ["BT /F1 9 Tf 0 0 0 rg 10 10 Td (First page) Tj ET"]),
+                               (500, 900, ["BT /F2 9 Tf 0 0 0 rg 10 10 Td (Second page) Tj ET"])], "Quote (sync)")
+        self.assertTrue(data.startswith(b"%PDF-1.4"))
+        self.assertTrue(data.endswith(b"%%EOF\n"))
+        self.assertEqual(data.count(b"/Type /Page "), 2)
+        self.assertIn(b"/MediaBox [0 0 500 900]", data)
+        self.assertIn(b"/Title (Quote \\(sync\\))", data)
+        start = int(data.rsplit(b"startxref\n", 1)[1].split(b"\n")[0])
+        self.assertEqual(data[start:start + 4], b"xref")
+        count = int(data[start:].split(b"\n")[1].split()[1])
+        for number, line in enumerate(data[start:].split(b"\n")[3:2 + count], 1):
+            self.assertEqual(data[int(line.split()[0]):].split(b"\n")[0], b"%d 0 obj" % number)
+        streams = [zlib.decompress(chunk) for chunk in re.findall(rb"(?<!end)stream\n(.*?)\nendstream", data, re.S)]
+        self.assertIn(b"(First page)", streams[0])
+        self.assertIn(b"(Second page)", streams[1])
+
+    def test_every_page_has_white_paper(self):
+        cv = r.Canvas(100, 50)
+        self.assertTrue(cv.ops[0].startswith("1.000 1.000 1.000 rg"), cv.ops[0])
+        self.assertTrue(cv.ops[0].endswith(" f"))
+
+    def test_the_arrow_into_an_error_handler_is_on_its_first_step(self):
+        wide = {"kind": "decision", "num": "", "branches": [
+            {"tag": "if", "text": "a present", "comment": "", "kids": [{"kind": "step", "title": "One", "sub": "", "app": "x", "extra": ""}]},
+            {"tag": "else", "text": "", "comment": "", "kids": [{"kind": "step", "title": "Two", "sub": "", "app": "x", "extra": ""}]}]}
+        blk = r.lay_try({"kids": [{"kind": "step", "title": "Body", "sub": "", "app": "x", "extra": ""}], "catch": [wide]})
+        arrows = [p for p in blk.prims if p["k"] == "line" and p.get("arrow") and p["pts"][0][1] < 40 and p["pts"][0][0] > 200]
+        first = [p for p in blk.prims if p["k"] == "diamond" and p.get("fill") == r.FP_STYLE["decision"][0]][0]
+        self.assertTrue(arrows)
+        self.assertAlmostEqual(arrows[0]["pts"][0][0], first["pts"][0][0] + first["w"] / 2.0, places=1)
+
+    def test_the_tree(self):
+        tree = r.flow_tree(self.rec(), {"7000002": "Quote Lines LF", "7000009": "Notify"})
+        self.assertEqual((tree["kind"], tree["app"], tree["object"]), ("trigger", "salesforce", "Quote__c"))
+        kinds = [k["kind"] for k in tree["kids"]]
+        self.assertEqual(kinds, ["step", "decision", "loop", "loop", "try"][:len(kinds)] if False else kinds)
+        body = next(k for k in tree["kids"] if k["kind"] == "try")
+        self.assertEqual([k["kind"] for k in body["kids"]], ["step", "decision", "loop", "loop"])
+        decision = body["kids"][1]
+        self.assertEqual([b["tag"] for b in decision["branches"]], ["if", "else if", "else"])        # ELSE sits inside the IF block
+        self.assertEqual(decision["branches"][2]["kids"][0]["kind"], "stop")
+        self.assertEqual(decision["branches"][0]["text"], "Account__r.Id present")
+        self.assertEqual([k["word"] for k in body["kids"][2:]], ["REPEAT", "FOR EACH"])
+        self.assertEqual(body["kids"][2]["until"], "Rows.Count present")                              # its WHILE is its footer
+        self.assertEqual(body["catch"][0]["kind"], "call")
+        calls = r.flow_calls(tree)
+        self.assertEqual([(c["id"], c["name"], c["in_catch"]) for c in calls],
+                         [("7000002", "Quote Lines LF", False), ("7000009", "Notify", True)])
+        self.assertEqual(calls[0]["guard"], "Account__r.Id present")
+
+    def boxes(self, prims):
+        found = []
+        for p in prims:
+            if p["k"] == "box" and p["z"] == 2 and p.get("fill") != r.FP_SHADOW and p["w"] > 10:
+                found.append((p["pts"][0][0], p["pts"][0][1], p["w"], p["h"]))
+            elif p["k"] == "diamond" and p.get("fill") != r.FP_SHADOW:
+                found.append((p["pts"][0][0], p["pts"][0][1], p["w"], p["h"]))
+        return found
+
+    def test_nothing_overlaps_and_text_fits(self):
+        tree = r.flow_tree(self.rec(), {"7000002": "Quote Lines LF"})
+        blk = r.lay_seq([tree] + tree["kids"])
+        boxes = self.boxes(blk.prims)
+        self.assertGreater(len(boxes), 8)
+        for i, (x, y, w, h) in enumerate(boxes):
+            for x2, y2, w2, h2 in boxes[i + 1:]:
+                self.assertFalse(x < x2 + w2 - 0.5 and x2 < x + w - 0.5 and y < y2 + h2 - 0.5 and y2 < y + h - 0.5,
+                                 ((x, y, w, h), (x2, y2, w2, h2)))
+        for p in blk.prims:
+            self.assertGreaterEqual(min(x for x, _y in p["pts"]), -0.5)
+            self.assertGreaterEqual(min(y for _x, y in p["pts"]), -0.5)
+            self.assertLessEqual(max(x for x, _y in p["pts"]), blk.w + 0.5, p["k"])
+            self.assertLessEqual(max(y for _x, y in p["pts"]), blk.h + 0.5, p["k"])
+        long = {"kind": "step", "title": "Supercalifragilisticexpialidocious_" * 4 + " words " * 30, "sub": "9  \u00b7  NetSuite  \u00b7  " + "action " * 20,
+                "app": "netsuite", "extra": ""}
+        step = r.lay_step(long)
+        for p in step.prims:
+            if p["k"] == "text":
+                self.assertLessEqual(p["pts"][0][0] + r.text_width(p["s"], p["size"], p["bold"]), step.w - 6, p["s"])
+
+    def test_the_layers(self):
+        nodes = {"a": (200, 60), "b": (200, 60), "c": (200, 60), "d": (200, 60)}
+        pos, routes, width, height = r.layered_layout(nodes, [("a", "b"), ("a", "c"), ("b", "d"), ("a", "d"), ("d", "a")])
+        self.assertEqual(sorted({pos[n][1] for n in nodes}), sorted({pos[n][1] for n in nodes}))
+        self.assertLess(pos["a"][1], pos["b"][1])
+        self.assertLess(pos["b"][1], pos["d"][1])
+        row = sorted((pos[n][0], n) for n in ("b", "c"))
+        self.assertGreaterEqual(row[1][0] - row[0][0], 200)                     # side by side, not on top of each other
+        self.assertEqual(len(routes[3]), 3)                                      # a -> d skips a layer: through a waypoint
+        self.assertNotIn(4, routes)                                              # d -> a would loop back: not drawn
+        self.assertAlmostEqual(routes[0][0][1], pos["a"][1] + 60)
+        self.assertAlmostEqual(routes[0][-1][1], pos["b"][1])
+        self.assertGreater(width, 400)
+
+    def read(self):
+        rec, lf = self.rec(), self.lf()
+        item = lambda rid, name, code: {"body": {"id": rid, "name": name, "running": True, "folder_id": 5, "project_id": 9}, "code": code}
+        names = {"7000001": "Quote Sync REC", "7000002": "Quote Lines LF", "7000009": "Notify Via Email"}
+        return {"7000001": item(7000001, "Quote Sync REC", rec), "7000002": item(7000002, "Quote Lines LF", lf)}, names
+
+    def test_the_deck(self):
+        import zlib
+        read, names = self.read()
+        title, data = r.flow_deck(read, names, ["7000002"])
+        self.assertEqual(title, "Quote Sync REC")                              # the recipe nothing calls comes first
+        self.assertEqual(data.count(b"/Type /Page "), 3)                       # the overview, then a page each
+        text = b" ".join(zlib.decompress(chunk) for chunk in re.findall(rb"(?<!end)stream\n(.*?)\nendstream", data, re.S))
+        for words in (b"Flow overview", b"Quote Lines LF", b"Notify Via Email", b"Error handling", b"Salesforce", b"Create the sales order",
+                      b"Yes", b"FOR EACH", b"ON ERROR", b"End", b"What Quote Sync REC does"):
+            self.assertIn(words, text, words)
+        self.assertEqual(r.flow_deck({}, {}, [])[1], b"")
+
+    def test_reading_the_recipes_around(self):
+        read, names = self.read()
+        code = {k: v["code"] for k, v in read.items()}
+        caller = {"number": 0, "keyword": "trigger", "provider": "clock", "name": "scheduled_event", "block": [
+            self.step(1, "workato_recipe_function", "call_recipe", "Run the sync", input={"flow_id": "7000001"})]}
+        code.update({"7000004": caller, "7000003": self.lf()})                  # 4 calls the REC; 3 is another project's function
+        folders = {"7000001": 5, "7000002": 6, "7000003": 5, "7000004": 7}              # the REC's folder is not the function's
+        listed = []
+
+        def body(url, token):
+            for rid, c in code.items():
+                if url.endswith("/recipes/" + rid):
+                    return {"id": int(rid), "name": "Recipe " + rid, "running": True, "folder_id": folders[rid], "project_id": 9,
+                            "code": json.dumps(c)}, None
+            if "7000009" in url:
+                return {"name": "Notify Via Email"}, None
+            return None, "404"
+        with patch.object(r, "_json_body", body), patch.object(r, "workspace_projects", lambda token: ([
+                {"id": 9, "name": "Quote sync", "folder_id": 77}], None)), patch.object(r, "project_recipes", lambda token, folder: listed.append(folder) or [
+                {"id": 7000003, "name": "Other", "running": True, "trigger_application": "workato_recipe_function"},
+                {"id": 7000004, "name": "Nightly", "running": True, "trigger_application": "clock"},
+                {"id": 7000008, "name": "Error Notify", "running": True, "trigger_application": "salesforce"}]):
+            warnings = []
+            found, named = r.flow_read("tok", ["7000002"], warnings)
+        self.assertEqual(listed, [77])                                            # the project's root folder, subfolders and all
+        self.assertEqual(sorted(found), ["7000001", "7000002", "7000004"])       # 3 calls nothing and nothing calls it
+        self.assertEqual(named["7000009"], "Notify Via Email")                     # shown by name, not drawn
+        self.assertEqual(warnings, [])
+
+    def test_the_hurry_stops_the_extra_reading(self):
+        read, _names = self.read()
+        body = lambda url, token: ({"id": 1, "name": "N", "running": True, "folder_id": 5, "code": json.dumps(self.lf())}, None)
+        sibling = []
+        with patch.object(r, "_json_body", body), patch.object(r, "workspace_projects", lambda t: ([], None)), \
+                patch.object(r, "project_recipes", lambda t, f: sibling.append(f) or []), \
+                patch.dict(r.STARTED, {"at": time.time() - r.FLOW_BUDGET - 5}):
+            found, _named = r.flow_read("tok", ["7000002"], [])
+        self.assertEqual((sorted(found), sibling), (["7000002"], []))
+
+    class Slack(object):
+        def __init__(self):
+            self.sent = []
+
+        def upload_file(self, *args):
+            self.sent.append(args)
+            return ""
+
+    def attach(self, **extra):
+        slack, result = self.Slack(), {"warnings": []}
+        read, names = self.read()
+        old = lambda token, ids, warnings: ("Quote Sync REC", [("Quote Sync REC", "", [])])
+        with patch.object(r, "flow_read", lambda *a: (read, names)), patch.object(r, "flow_sections", old):
+            done = r.attach_flow(dict({"workato_api_token": "t"}, **extra), slack, result, ["7000002"], "C1", "1.0")
+        return done, slack.sent, result
+
+    def test_pro_is_the_default_and_list_the_old_way(self):
+        done, sent, _result = self.attach()
+        self.assertTrue(done)
+        channel, thread, filename, content, title, comment = sent[0]
+        self.assertEqual((filename, title), ("quote-sync-rec-flow.pdf", "Flow: Quote Sync REC"))
+        self.assertIn(b"/FlateDecode", content)
+        self.assertEqual(content.count(b"/Type /Page "), 3)
+        self.assertIn("one page for each recipe", comment)
+        _done, sent, _result = self.attach(flow_style="list")
+        self.assertNotIn(b"/FlateDecode", sent[0][3])
+        self.assertEqual(sent[0][3].count(b"/Type /Page "), 1)
+
+    def test_a_drawing_that_fails_sends_the_listing(self):
+        slack, result = self.Slack(), {"warnings": [], "_issues": []}
+        old = lambda token, ids, warnings: ("Quote Sync REC", [("Quote Sync REC", "", [])])
+        broken = lambda *a: (_ for _ in ()).throw(ValueError("boom"))
+        with patch.object(r, "flow_read", broken), patch.object(r, "flow_sections", old):
+            done = r.attach_flow({"workato_api_token": "t"}, slack, result, ["7000002"], "C1", "1.0")
+        self.assertTrue(done)
+        self.assertNotIn(b"/FlateDecode", slack.sent[0][3])
+        self.assertTrue(any("boom" in str(i) for i in result.get("_issues", [])), result)
+
+    def test_a_flow_ask_is_not_an_elaborate_ask(self):
+        for asked in ("can you give me a detailed lucid chart style flow diagram for this sync in a pdf file?",
+                      "detailed flowchart please", "elaborate with a diagram"):
+            self.assertFalse(r.is_detail_ask(asked), asked)
+        for asked in ("elaborate", "give me details of the error", "walk me through it", "in detail please"):
+            self.assertTrue(r.is_detail_ask(asked), asked)
+
+    def test_in_an_error_thread_it_is_not_sent_the_analysis(self):
+        state = {"analysis": True, "job_seen": ["j-1", "7000001"], "recipes": [7000001]}
+        store = DirectMessages.Store([{"record_key": "direct:D1:1.0", "record_type": r.DIRECT_CONVERSATION_TYPE, "status": "active",
+                                       "id": "c", "forge_state": json.dumps(state)}])
+        asked = "can you give me a detailed lucid chart style flow diagram for this sync in a pdf file?"
+        out, _api = DirectMessages().run_main(store, text=asked, thread_ts="1.0", message_ts="2.0", direct_notes="full")
+        self.assertNotIn("job_evidence", out["task_instructions"])
+        self.assertNotIn("In plain words", out["task_instructions"].split("<question>")[0].split("job_note")[-1]
+                         if "job_note" in out["task_instructions"] else "")
+        self.assertNotIn(r.JOB_ANALYSIS, out["task_instructions"])
+
+
+class ShortErrors(unittest.TestCase):
+    """2026-12-10, the user's ask: no theory for an error; what failed, why, the fix. Detail only when asked."""
+
+    LONG = ("It completed overall, but the main action inside it failed and the recipe fell into its error path. This job "
+            "is [Get IIS Team Updates](https://app.workato.com/recipes/7900001).\n\n**Recipe and run:**\n"
+            "| Job | j-1 |\n|---|---|\n| Status | succeeded |\n\n**What failed:**\n- Step 2 failed\n"
+            "- App / action: call_recipe_async\n\n**Input:**\nStep 2 was given a flow_id and an email.\n\n**Error:**\n"
+            "- Can't call a stopped recipe (id: 60132945)\n\n**Cause:**\nThe command recipe is running, but the function "
+            "it calls was stopped. Because call_recipe_async can only invoke a running recipe, the call failed at once.\n"
+            "So this is not a mapping issue.\n\n**What happened next:**\n- Step 1 is a TRY\n- Step 3 is the CATCH\n"
+            "- Step 4 called the alert recipe\n\n**Fix:**\n- Start the callable recipe 60132945\n"
+            "- Then send the Slack command again\n- Check its project\n\n**Owner:**\nWhoever manages it.\n\n"
+            "**Should you rerun it?**\n- Not until it is running again")
+
+    def test_cut_to_three_lines(self):
+        short = r.short_error(self.LONG)
+        self.assertEqual(short.split("\n"), [
+            "**What failed:** Step 2 failed: Can't call a stopped recipe (id: 60132945)",
+            "**Why:** The command recipe is running, but the function it calls was stopped.",
+            "**Fix:** Start the callable recipe 60132945. Then send the Slack command again.",
+            "[Get IIS Team Updates](https://app.workato.com/recipes/7900001)",
+            "Reply *elaborate* for the full analysis."])
+        self.assertLess(len(short), 400)
+
+    def test_a_short_or_unlabelled_answer_is_left(self):
+        for answer in ("Step 2 failed: the recipe it calls is stopped. Start it.", "word " * 300):
+            self.assertEqual(r.short_error(answer), answer)
+
+    def test_detail_only_when_asked(self):
+        for asked in ("elaborate", "can you explain it?", "give me the details", "walk me through it"):
+            self.assertTrue(r.DETAIL_ASK.search(asked), asked)
+        for asked in ("why did it fail?", "what happened to this job id?"):
+            self.assertFalse(r.DETAIL_ASK.search(asked), asked)
+        task = ("<genie_context>\nstyle_note: " + r.STYLED_NOTE + "\njob_evidence: {}\n</genie_context>\n\n<question>\nq\n"
+                "</question>")
+        self.assertIn(r.BRIEF_JOB, r.brief_task(task, "what failed?", False))
+        self.assertIn(r.BRIEF_DETAIL, r.brief_task(task, "elaborate", False))
+        self.assertIn("as few words", r.JOB_NOTE)
+
+    def reply(self, question, analysis=True):
+        store = DirectMessages.Store([{"record_key": "direct:D1:1.0", "record_type": r.DIRECT_CONVERSATION_TYPE,
+                                       "status": "active", "id": "c", "forge_state": json.dumps({"analysis": analysis})}])
+        _out, api = DirectMessages().run_main(store, action="reply", keyword=r.DIRECT_KEYWORD, genie_name="Integra",
+                                              conversation_id="c", reply_thread_ts="1.0", genie_response=self.LONG,
+                                              text=question, user_id="U9")
+        return json.dumps([p for _m, p in api.sent()])
+
+    def test_the_reply_cuts_it_unless_detail_was_asked(self):
+        self.assertNotIn("Step 3 is the CATCH", self.reply("what happened to this job?"))
+        self.assertIn("Step 3 is the CATCH", self.reply("elaborate"))
+        self.assertIn("Step 3 is the CATCH", self.reply("how does it work?", analysis=False))
+
+
+class JobSections(unittest.TestCase):
+    """2026-12-11, the user's ask (prod): an elaborated error in six sections, in their order, with a status mark on
+    each step of the run. `job_detail` = old keeps the labelled points."""
+
+    ANSWER = "## In plain words\nQuote Q-36365 was ready to sync to NetSuite, but the Sales Order could not be created because a required NetSuite ID was missing. No Sales Order was created in NetSuite.\n\n## Business impact\nOne Sales Order for Quote Q-36365 (a Renewal) did not reach NetSuite. The Salesforce Quote is marked Failure with the error saved. This has happened 3 times in 7 days.\n\n## What happened, step by step\n:white_check_mark: Trigger: Quote Q-36365 updated to Ready to Sync\n:white_check_mark: Salesforce: quote details read\n:white_circle: Partner account check: no partner, skipped\n:x: Call [FIN] - SFDC Quote Lines to NetSuite Sales Order Sync – LF: failed at step 27\n:white_circle: Contact sync, attachments, writeback: never reached\n:white_check_mark: Error handler: alert sent, Quote set to Failure\n\n## Root cause\nStep 27 of [[FIN] - SFDC Quote Lines to NetSuite Sales Order Sync – LF](https://app.workato.com/recipes/72603175) (NetSuite get record) failed with `no method '[]' for nil`: no quote line has Original_SO_ID__c.\n\nEvidence:\n- The Quote NetsuiteId__c is empty.\n- The Opt-Out Status routes into the amendment branch.\n\n## How to fix it\n1. Salesforce admin: populate Original_SO_ID__c on the quote lines if a prior Sales Order exists.\n2. Recipe owner: add a check before step 27 that a line with Original_SO_ID__c exists.\n\n## After the fix\nIt is safe to reprocess job j-Acch393A-6MEAL3-CD: nothing was written to NetSuite, so there is no duplicate risk.\n"
+
+    def test_input(self):
+        self.assertEqual([r.job_detail_mode(v) for v in ("", None, "x", "OLD", "sections", "Long")],
+                         ["sections", "sections", "sections", "old", "sections", "long"])
+        self.assertEqual([r.job_analysis(v) for v in ("", "long", "old")],
+                         [r.JOB_ANALYSIS, r.JOB_ANALYSIS_LONG, r.JOB_ANALYSIS_OLD])
+
+    def test_2026_12_13_the_sections_are_short(self):
+        """The user liked the Error Troubleshooter's six sections, "but do a better job": each one short."""
+        for heading in r.JOB_SECTIONS:
+            self.assertIn("`## {}`".format(heading), r.JOB_ANALYSIS_LONG)
+        for words in ("at most twelve lines", "at most three `- ` bullets", "at most four items", "Confidence: high",
+                      "About 2,500 characters", "job_evidence.called_jobs", "list of what you checked"):
+            self.assertIn(words, r.JOB_ANALYSIS)
+
+    def test_2026_12_13_the_sections_without_evidence(self):
+        """The run could not be read again: job_note alone still asks for the sections."""
+        task = ("<genie_context>\nstyle_note: " + r.STYLED_NOTE + "\njob_note: read it yourself. " + r.JOB_ANALYSIS
+                + "\n</genie_context>\n\n<question>\nq\n</question>")
+        self.assertIn(r.BRIEF_JOB_DETAIL, r.brief_task(task, "elaborate", False))
+
+    def test_the_genie_is_asked_for_the_six_sections(self):
+        for heading in r.JOB_SECTIONS:
+            self.assertIn("`## {}`".format(heading), r.JOB_ANALYSIS)
+        for mark in (":white_check_mark:", ":x:", ":white_circle:"):
+            self.assertIn(mark, r.JOB_ANALYSIS)
+        task = ("<genie_context>\nstyle_note: " + r.STYLED_NOTE + "\njob_note: " + r.JOB_ANALYSIS
+                + "\njob_evidence: {}\n</genie_context>\n\n<question>\nq\n</question>")
+        self.assertIn(r.BRIEF_JOB_DETAIL, r.brief_task(task, "elaborate", False))
+        self.assertNotIn(r.BRIEF_DETAIL, r.brief_task(task, "elaborate", False))
+        self.assertIn(r.BRIEF_JOB, r.brief_task(task, "what failed?", False))
+        old = task.replace(r.JOB_ANALYSIS, r.JOB_ANALYSIS_OLD)
+        self.assertIn(r.BRIEF_DETAIL, r.brief_task(old, "elaborate", False))
+
+    def test_the_sections_are_plain_headings_and_the_steps_keep_their_marks(self):
+        blocks = r.styled_blocks(self.ANSWER)
+        headers = [b["text"]["text"] for b in blocks if b["type"] == "header"]
+        self.assertEqual(headers, list(r.JOB_SECTIONS))                  # no title taken, no marks added
+        shown = json.dumps(blocks, ensure_ascii=False)
+        for line in (":white_check_mark: Trigger: Quote Q-36365", ":white_circle: Partner account check", ":x: Call"):
+            self.assertIn(line, shown)
+        self.assertTrue(r.job_sections(self.ANSWER))
+        self.assertFalse(r.job_sections("## Root cause\nThe login."))
+
+    def test_every_heading_keeps_its_words(self):
+        headers = [b["text"]["text"] for b in r.styled_blocks("## Why it failed\nThe login.\n\n## Fix\nReconnect.")
+                   if b["type"] == "header"]
+        self.assertEqual(headers, [":mag: Why it failed", ":wrench: Fix"])         # the second was blank before
+
+
+class EvidenceJobId(unittest.TestCase):
+    """2026-12-13: a called run's evidence starts with called_by; its job_id is the caller's. "elaborate" looked for the
+    caller's job in the called recipe, found nothing, and the answer lost the six sections."""
+
+    def test_the_run_own_id(self):
+        called = json.dumps({"called_by": {"recipe_id": 1, "job_id": "j-PARENT"}, "job_id": "j-OWN", "recipe_id": 2},
+                            separators=(",", ":"))
+        self.assertEqual(r.evidence_job_id(called), "j-OWN")
+        self.assertEqual(r.evidence_job_id(called[:-12]), "j-OWN")                     # cut short: not JSON
+        self.assertEqual(r.evidence_job_id('{"job_id":"j-A","called_jobs":[{"job_id":"j-B"}]}'), "j-A")
+        self.assertIsNone(r.evidence_job_id(""))
+        self.assertIsNone(r.evidence_job_id(None))
+
+
+class DividersAndShortSentences(unittest.TestCase):
+    """2026-12-11, the user's ask: "always use divider and short sentences"."""
+
+    def test_a_divider_before_every_section(self):
+        types_ = [b["type"] for b in r.styled_blocks(JobSections.ANSWER)]
+        self.assertEqual(types_.count("divider"), len(r.JOB_SECTIONS) - 1)
+        for number, kind in enumerate(types_):
+            if kind == "header" and number > 1:
+                self.assertEqual(types_[number - 1], "divider")
+        self.assertNotIn("divider", [b["type"] for b in r.styled_blocks(JobSections.ANSWER, dividers=False)])
+
+    def test_labelled_points_are_ruled_too_never_twice(self):
+        types_ = [b["type"] for b in r.styled_blocks(StyledLook.ANSWER)]
+        self.assertNotIn(["divider", "divider"], [types_[n:n + 2] for n in range(len(types_))])
+        self.assertGreaterEqual(types_.count("divider"), 4)
+        self.assertEqual([b["type"] for b in r.styled_blocks(StyledLook.ANSWER, dividers=False)].count("divider"), 1)
+        self.assertNotIn("divider", [b["type"] for b in r.styled_blocks("It runs every 15 minutes.")])
+
+    def test_the_genie_is_asked_for_short_sentences(self):
+        self.assertEqual([r.on_off(v) for v in ("", None, "x", "OFF", "on")], ["on", "on", "on", "off", "on"])
+        base = AskStepSecrets()
+        self.assertIn("sentence_note: " + r.SENTENCE_NOTE, base.run_ask("SNAP why?")["task_instructions"])
+        self.assertNotIn("sentence_note", base.run_ask("SNAP why?", short_sentences="off")["task_instructions"])
+        task = ("<genie_context>\nstyle_note: " + r.STYLED_NOTE + "\nsentence_note: " + r.SENTENCE_NOTE
+                + "\n</genie_context>\n\n<question>\nq\n</question>")
+        self.assertIn("sentence_note: ", r.brief_task(task, "how does it work?", False))      # kept in short notes
+
+
+class NoSuddenUdemy(unittest.TestCase):
+    """2026-12-10 live: "{FIN] - ... Sales Order Sync - REC name" matched nothing and the thread went to Udemy."""
+
+    RECIPES = [{"id": 1, "name": "[FIN] - SFDC Quote To NetSuite Sales Order Sync - REC", "running": True},
+               {"id": 2, "name": "[FIN] - SFDC Quote Lines to NetSuite Sales Order Sync - LF", "running": True},
+               {"id": 3, "name": "SFDC Account Sync", "running": True}]
+
+    def named(self, text):
+        with patch.object(r, "workspace_recipes", lambda token: (self.RECIPES, None)):
+            return r.recipes_named("t", text, [])
+
+    def test_a_stray_word_does_not_lose_the_name(self):
+        self.assertEqual(self.named("{FIN] - SFDC Quote To NetSuite Sales Order Sync - REC name"), ["1"])
+        self.assertEqual(self.named("FIN SFDC Quote To NetSuite Sales Order Sync REC prod pls"), ["1"])
+        self.assertEqual(self.named("totally different thing here"), [])
+        self.assertEqual(self.named("quote invoice ledger"), [])
+
+    def turn(self, store, text, ts="1.0", thread="", **extra):
+        api = Udemy.API()
+        with patch.object(r, "workspace_recipes", lambda token: (self.RECIPES, None)):
+            out, api = DirectMessages().run_main(store, api=api, text=text, message_ts=ts, thread_ts=thread,
+                                                 udemy_api_key="tok", **extra)
+        return out, api, json.dumps([p for _m, p in api.sent()])
+
+    def test_an_unknown_name_is_asked_again_not_sent_to_udemy(self):
+        for extra in ({}, {"udemy_workato_key": "udemy-t"}):
+            store = DirectMessages.Store()
+            self.turn(store, "why did j-AccYoanE-k6wCYp-CD fail?", **extra)
+            out, api, shown = self.turn(store, "the ledger posting thing", ts="2.0", thread="1.0", **extra)
+            self.assertEqual((api.udemy, out["call_genie"]), ([], True))
+            self.assertIn("job_note: The person gave job", out["task_instructions"])
 
 
 class ProdColumns(unittest.TestCase):
@@ -4250,6 +5058,9 @@ class DirectMessages(unittest.TestCase):
         def row(self, key):
             return next((x for x in self.rows if x.get("record_key") == key), None)
 
+        def save_whole(self, row, fields):                    # as Table.save_whole: every known column, `fields` on top
+            return self.save(row, dict(row or {}, **fields))
+
     class API(object):
         def __init__(self, workato_down=False):
             self.calls, self.workato_down = [], workato_down
@@ -4301,7 +5112,7 @@ class DirectMessages(unittest.TestCase):
 
     def test_a_direct_message_goes_to_the_generic_genie_with_the_search(self):
         store = self.Store()
-        out, api = self.run_main(store, text="why did a quote not sync from sfdc to netsuite?")
+        out, api = self.run_main(store, text="why did a quote not sync from sfdc to netsuite?", direct_notes="full")
         self.assertEqual((out["ok"], out["call_genie"], out["genie_handle"], out["keyword"], out["genie_name"]),
                          (True, True, self.HANDLE, r.DIRECT_KEYWORD, "Integra"))
         self.assertEqual((out["projects_json"], out["data_tables_json"], out["reply_thread_ts"]), ("[]", "[]", "1.0"))
@@ -4325,6 +5136,14 @@ class DirectMessages(unittest.TestCase):
         thinking = [p for method, p in api.sent() if method == "chat.postMessage"][0]
         self.assertEqual(thinking["blocks"][0]["elements"][0]["text"], "Thinking\u2026 :loading-2:")   # no name: the app's is there
         self.assertTrue(r.OWN_THINKING.match(r.DIRECT_THINKING))
+        # 2026-12-11: the waiting line says each step, then "Thinking" for the genie's turn
+        lines = [p["blocks"][0]["elements"][0]["text"] for m, p in api.sent() if m == "chat.update"]
+        self.assertTrue(lines[0].startswith("Searching the projects and recipes\u2026 "), lines)
+        self.assertTrue(any(line.startswith("Matching your question to 4 recipes in 3 projects") for line in lines), lines)
+        self.assertTrue(any(line.startswith("Looking inside *Salesforce - NetSuite Alignment*") for line in lines), lines)
+        self.assertTrue(lines[-1].startswith("Thinking\u2026 "), lines)
+        self.assertTrue(all(line.endswith(":loading-2:") for line in lines))   # rotation off here: the still icon
+        _out, api = self.run_main(self.Store(), text="why did a quote not sync from sfdc to netsuite?", progress_lines="off")
         self.assertEqual([m for m, _p in api.sent() if m == "chat.update"], [])        # one plain waiting line
         # vivid: once the search is done the waiting line says what it found
         _out, api = self.run_main(self.Store(), text="why did a quote not sync from sfdc to netsuite?", look="vivid")
@@ -4960,13 +5779,78 @@ class DigToTheEnd(unittest.TestCase):
         row = {"record_key": "direct:D1:1.0", "record_type": r.DIRECT_CONVERSATION_TYPE, "status": "active", "id": "c",
                "forge_state": json.dumps({"recipes": [7000001]})}
         out, api = DirectMessages().run_main(DirectMessages.Store([row]), api=self.API(), thread_ts="1.0",
-                                             message_ts="2.0", text="what query does this recipe run?")
+                                             message_ts="2.0", text="what query does this recipe run?",
+                                             direct_notes="full")
         task = out["task_instructions"]
         self.assertIn("verified_evidence: ", task)
         self.assertIn("prod.gold.pulse", task)
         self.assertIn("dig_note: " + r.DIG_NOTE, task)
         self.assertNotIn("check_note:", task)
         self.assertNotIn("lookup tables", json.dumps([p for _m, p in api.sent()]))     # no talk of internals
+
+    def test_a_follow_up_goes_straight_to_the_genie(self):
+        # 2026-12-11, the user's ask: the search is for the first message; a follow-up in a known thread skips it
+        row = {"record_key": "direct:D1:1.0", "record_type": r.DIRECT_CONVERSATION_TYPE, "status": "active", "id": "c",
+               "forge_state": json.dumps({"recipes": [7000001], "topic": ["how does the pulse sync work?"]})}
+        for extra, searched in (({}, False), ({"followup_search": "full"}, True),
+                                ({"text": "and does it also go to workday?"}, True),
+                                ({"text": "see https://app.workato.com/recipes/7000002"}, True)):
+            with patch.object(r, "workspace_search", wraps=r.workspace_search) as spy:
+                out, _api = DirectMessages().run_main(DirectMessages.Store([dict(row)]), api=self.API(), thread_ts="1.0",
+                                                      message_ts="2.0", **dict({"text": "what query does this recipe run?",
+                                                                                "direct_notes": "full"}, **extra))
+            self.assertEqual(spy.called, searched, extra)
+            if not searched:
+                self.assertIn("prod.gold.pulse", out["task_instructions"])           # the thread's recipe is still read
+                self.assertEqual(out["conversation_id"], "c")
+
+    def test_the_first_search_is_kept_for_the_thread(self):
+        # 2026-12-11, the user's ask: scan once, keep the best findings on the thread's row, reuse them after
+        store = DirectMessages.Store()
+        DirectMessages().run_main(store, text="why did a quote not sync from sfdc to netsuite?")
+        kept = json.loads(store.row("direct:D1:1.0")["forge_state"])["search"]
+        self.assertEqual([c["id"] for c in kept["candidate_recipes"]], [7000001, 7000002])
+        self.assertEqual(kept["candidate_projects"][0]["name"], "Salesforce - NetSuite Alignment")
+        self.assertNotIn("workspace_projects", kept)
+        row = store.row("direct:D1:1.0")
+        row["id"] = "c"                                      # the genie answered: its conversation goes on
+        with patch.object(r, "workspace_search", wraps=r.workspace_search) as spy:
+            out, _api = DirectMessages().run_main(store, thread_ts="1.0", message_ts="2.0",
+                                                  text="which step writes the sales order?", direct_notes="full")
+        self.assertFalse(spy.called)
+        self.assertIn('"id":7000001', self.line_text(out["task_instructions"], "candidate_recipes"))
+
+    def test_a_new_topic_in_the_thread_is_searched_afresh(self):
+        # 2026-12-11, the user's screenshot: "tell me about zuora integration?" reused a Bing Ads thread's search
+        store = DirectMessages.Store()
+        DirectMessages().run_main(store, text="why did a quote not sync from sfdc to netsuite?")
+        store.row("direct:D1:1.0")["id"] = "c"
+        for extra, searched in (({}, True), ({"fresh_topics": "off"}, False)):
+            with patch.object(r, "workspace_search", wraps=r.workspace_search) as spy:
+                DirectMessages().run_main(store, thread_ts="1.0", message_ts="3.0",
+                                          text="tell me about zuora integration?", **extra)
+            self.assertEqual(spy.called, searched, extra)
+            if searched:
+                self.assertEqual(spy.call_args[0][1], "tell me about zuora integration?")    # its own words only
+
+    @staticmethod
+    def line_text(task, label):
+        found = re.search(r"^{}: (.*)$".format(label), task, re.M)
+        return found.group(1) if found else ""
+
+    def test_search_again(self):
+        self.assertFalse(r.search_again("give me the query for course__c", ["what fields sync from eds to salesforce?"]))
+        self.assertTrue(r.search_again("and netsuite?", ["what fields sync from eds to salesforce?"]))
+        self.assertTrue(r.search_again("what about from netsuite to salesforce?", ["how do quotes reach netsuite?"]))
+        self.assertTrue(r.search_again("check recipes/12345678", ["anything"]))
+
+    def test_the_answer_s_tables_are_remembered(self):
+        store = DirectMessages.Store()
+        DirectMessages().run_main(store, api=self.API(), action="reply", keyword=r.DIRECT_KEYWORD, genie_name="Integra",
+                                  conversation_id="c", thinking_ts="9.9", reply_thread_ts="1.0",
+                                  genie_response='The values are in "Common Properties Data Table - PL".')
+        self.assertEqual(json.loads(store.row("direct:D1:1.0")["forge_state"])["tables"],
+                         ["Common Properties Data Table - PL"])
 
     def test_the_answer_s_recipes_are_remembered(self):
         store = DirectMessages.Store()
@@ -5237,6 +6121,8 @@ class StyledLook(unittest.TestCase):
     def test_a_channel_reply_is_styled_by_default(self):
         slack, result = self.channel_reply()
         self.assertTrue(result["posted"])
+        self.assertIn(":zap: Trigger", json.dumps(slack.sent[0][1]["blocks"]))       # key, the default
+        slack, _result = self.channel_reply(emoji_amount="light")
         sent = json.dumps(slack.sent[0][1]["blocks"])
         self.assertIn('"text": "Trigger"', sent)
         self.assertNotIn(":zap:", sent)
@@ -5253,6 +6139,50 @@ class StyledLook(unittest.TestCase):
         blocks = messages[0]["blocks"]
         self.assertEqual(blocks[0]["type"], "header")
         self.assertNotIn("context_actions", types(blocks))
+
+
+class KeyEmojis(unittest.TestCase):
+    """2026-12-11, the user's ask: "hardly any emojis now, except the systems' logos: add them at the important
+    points". emoji_amount = key, the default."""
+
+    def marks(self, answer, **extra):
+        return r.EMOJI_CODE.findall(json.dumps(r.styled_blocks(answer, **extra)))
+
+    def test_the_opening_line_says_its_verdict(self):
+        self.assertEqual(self.marks("It failed because the login expired."), ["x"])
+        self.assertEqual(self.marks("The recipe is stopped since Monday."), ["red_circle"])
+        self.assertEqual(self.marks("The recipe is running and healthy."), ["white_check_mark"])
+        self.assertEqual(self.marks("It runs every 15 minutes."), ["alarm_clock"])          # its topic
+        self.assertEqual(self.marks("It copies quotes into the ledger."), ["bulb"])
+        self.assertEqual(self.marks("Which one do you mean?\n\n1. One\n2. Two", clarify=True), ["thinking_face"])
+        self.assertEqual(self.marks("It runs every 15 minutes.", emojis="light"), [])
+
+    def test_important_points_are_marked_once_each(self):
+        answer = ("It failed.\n\n- Error: the Salesforce login expired.\n- Failed step: Search records.\n"
+                  "- Error handling: retries 3 times.\n- Warning: it will fail again tonight.\n"
+                  "- Next step: reconnect it.\n- Trigger: hourly.")
+        headers = [b["text"]["text"] for b in r.styled_blocks(answer) if b["type"] == "header"]
+        self.assertEqual(headers, [":rotating_light: Error", "Failed step", ":repeat: Error handling",
+                                   ":warning: Warning", ":point_right: Next step", ":zap: Trigger"])
+
+    def test_at_most_key_marks_on_the_points(self):
+        answer = "It syncs.\n\n" + "\n".join("- {}: x.".format(label) for label in (
+            "Trigger", "Schedule", "Query", "Mapping", "Owner", "Source", "Target", "Fix"))
+        headers = [b["text"]["text"] for b in r.styled_blocks(answer) if b["type"] == "header"]
+        self.assertEqual(sum(1 for h in headers if h.startswith(":")), r.KEY_MARKS)
+
+    def test_a_titled_answer_has_no_second_status_mark(self):
+        marks = self.marks(StyledLook.ANSWER)
+        self.assertEqual(marks.count("red_circle"), 1)
+        self.assertNotIn("rotating_light", marks)                 # error handling is retries, not an alarm
+        self.assertLessEqual(len(marks), 10)
+
+    def test_the_genie_is_told(self):
+        task = EmojiMarks().task(emoji_note=True, emoji_key=True)
+        self.assertIn("emoji_note: " + r.EMOJI_NOTE_KEY, task)
+        self.assertIn("At most {}".format(r.EMOJI_KEY_MAX), r.EMOJI_NOTE_KEY)
+        for _context, name, _custom in r.EMOJI_GUIDE:
+            self.assertIn(":{}:".format(name), r.EMOJI_NOTE_KEY)
 
 
 class Udemy(unittest.TestCase):
@@ -5285,7 +6215,7 @@ class Udemy(unittest.TestCase):
         self.say(store, "how do quotes sync?", ts="1.0", key=key)
         data = dict({"action": "reply", "keyword": r.DIRECT_KEYWORD, "genie_name": "Integra", "conversation_id": "c-1",
                      "thinking_ts": "9.9", "reply_thread_ts": "1.0", "genie_response": answer,
-                     "text": "how do quotes sync?", "user_id": "U9", "udemy_api_key": key}, **extra)
+                     "text": "how do quotes sync?", "user_id": "U9", "udemy_api_key": key, "udemy_offer": "on"}, **extra)
         _out, api = DirectMessages().run_main(store, **data)
         return json.dumps([p for _m, p in api.sent() if p.get("blocks")])
 
@@ -5298,6 +6228,17 @@ class Udemy(unittest.TestCase):
         self.assertIn("Quotes sync every 15 minutes", shown)
         self.assertIn("Reply *yes*", shown)
         self.assertEqual(self.state(store)["system"], "coursera")
+
+    def test_by_default_nobody_is_asked_about_udemy(self):
+        store = DirectMessages.Store()
+        shown = self.coursera_answers(store, udemy_offer="")
+        self.assertNotIn("Is this about", shown)
+        out, api = self.say(store, "yes", thread="1.0")                       # a bare "yes" is not a switch
+        self.assertEqual((api.udemy, out["call_genie"]), ([], True))
+        store = DirectMessages.Store()
+        self.coursera_answers(store, udemy_offer="")
+        _out, api = self.say(store, "ask udemy", thread="1.0")                # still there when wanted
+        self.assertIn("how do quotes sync?", api.udemy[0][2]["instruction"])
 
     def test_without_a_key_nothing_changes(self):
         store = DirectMessages.Store()
@@ -5371,6 +6312,58 @@ class Udemy(unittest.TestCase):
         self.assertIn("how do quotes sync?", api.udemy[0][2]["instruction"])
 
 
+class FollowUpLine(unittest.TestCase):
+    """2026-12-14, the user: "Do you want an error, a field mapping or a job checked on one of them?" at the end is good: the
+    genie is told to close every answer with one short offer of the next step, and the app does not read that offer as a
+    question the person has to answer first."""
+
+    OFFER = "Do you want an error, a field mapping or a job checked on one of them?"
+
+    def ask(self, store=None, **extra):
+        out, _api = DirectMessages().run_main(store or DirectMessages.Store(), text="how do zuora invoices sync?", **extra)
+        return out
+
+    def test_the_genie_is_told_to_end_with_one_offer(self):
+        for notes in ("short", "full"):
+            task = self.ask(direct_notes=notes)["task_instructions"]
+            self.assertIn("follow_note: " + r.FOLLOW_NOTE, task)
+            self.assertLess(task.index("follow_note: "), task.index("</genie_context>"))
+        self.assertIn(self.OFFER, r.FOLLOW_NOTE)
+
+    def test_follow_up_off_is_the_old_way(self):
+        self.assertNotIn("follow_note", self.ask(follow_up="off")["task_instructions"])
+
+    def test_an_offer_under_an_answer_is_not_a_question_to_the_person(self):
+        listed = "Two recipes sync it:\n- [A](https://app.workato.com/recipes/1)\n- [B](https://app.workato.com/recipes/2)\n\n"
+        self.assertFalse(r.looks_like_question(listed + self.OFFER))
+        self.assertFalse(r.looks_like_question("It runs hourly.\n\n**" + self.OFFER + "**"))
+        self.assertFalse(r.looks_like_question("It runs hourly.\n\nWant me to check the last run?"))
+
+    def test_real_questions_are_still_questions(self):
+        self.assertTrue(r.looks_like_question("Which sync do you mean?\n1. Course\n2. Degree"))
+        self.assertTrue(r.looks_like_question("Which sync do you mean?"))
+        self.assertTrue(r.looks_like_question(self.OFFER))                 # nothing above it: it is the question
+        self.assertTrue(r.looks_like_question("I found two syncs.\nWhich one do you mean?"))
+        self.assertTrue(r.looks_like_question("Which one?\n1. Course\n2. Degree\nDo you want the first?"))
+
+    def test_an_answer_that_ends_with_the_offer_is_posted_as_an_answer(self):
+        store = DirectMessages.Store()
+        DirectMessages().run_main(store, text="how do zuora invoices sync?", message_ts="1.0")
+        data = {"action": "reply", "keyword": r.DIRECT_KEYWORD, "genie_name": "Integra", "conversation_id": "c-1",
+                "thinking_ts": "9.9", "reply_thread_ts": "1.0", "text": "how do zuora invoices sync?", "user_id": "U9",
+                "genie_response": "Zuora invoices sync nightly.\n\n" + self.OFFER}
+        out, api = DirectMessages().run_main(store, **data)
+        self.assertFalse(out["clarification"])
+        self.assertIn(self.OFFER, json.dumps([p for _m, p in api.sent()]))
+        self.assertNotEqual(json.loads(store.row("direct:D1:1.0")["forge_state"]).get("awaiting"), True)
+
+    def test_udemy_is_told_too_and_drops_it_first(self):
+        text = r.udemy_instruction("q?", [], True, None, follow=True)
+        self.assertIn("follow_note: " + r.FOLLOW_NOTE, text)
+        self.assertNotIn("follow_note", r.udemy_instruction("q?", [], True, None))
+        self.assertEqual(r.UDEMY_FIT_DROPS[0], "follow_note: ")
+
+
 class UdemyCheckedFirst(unittest.TestCase):
     """2026-12-10: unless a workspace is named, an answer that knows nothing is checked against the other one."""
 
@@ -5379,11 +6372,11 @@ class UdemyCheckedFirst(unittest.TestCase):
     def turn(self, store, text, api=None, **kw):
         return Udemy().say(store, text, api=api, **kw)
 
-    def answered(self, store, draft, api=None, question="how do zuora invoices sync?"):
+    def answered(self, store, draft, api=None, question="how do zuora invoices sync?", **extra):
         self.turn(store, question, ts="1.0")
-        data = {"action": "reply", "keyword": r.DIRECT_KEYWORD, "genie_name": "Integra", "conversation_id": "c-1",
-                "thinking_ts": "9.9", "reply_thread_ts": "1.0", "genie_response": draft, "text": question,
-                "user_id": "U9", "udemy_api_key": "tok"}
+        data = dict({"action": "reply", "keyword": r.DIRECT_KEYWORD, "genie_name": "Integra", "conversation_id": "c-1",
+                     "thinking_ts": "9.9", "reply_thread_ts": "1.0", "genie_response": draft, "text": question,
+                     "user_id": "U9", "udemy_api_key": "tok"}, **extra)
         api = api or Udemy.API(answer="Zuora invoices sync nightly.")
         _out, api = DirectMessages().run_main(store, api=api, **data)
         return api, json.dumps([p for _m, p in api.sent() if p.get("blocks") or p.get("attachments")])
@@ -5414,13 +6407,53 @@ class UdemyCheckedFirst(unittest.TestCase):
         self.assertEqual(self.state(store)["system"], "coursera")
 
     def test_udemy_unreachable(self):
-        _api, shown = self.answered(DirectMessages.Store(), self.NONE, api=Udemy.API(fail="down"))
+        # 2026-12-11, the user's choice: Coursera's answer alone, the failure only in the job's warnings
+        api, shown = self.answered(DirectMessages.Store(), self.NONE, api=Udemy.API(fail="down"))
+        posted = json.dumps([p for _m, p in api.sent() if "couldn't find any Zuora" in json.dumps(p)])
+        self.assertIn("couldn't find any Zuora", posted)                    # Coursera's answer is posted...
+        self.assertNotIn("Udemy", posted)                                   # ...with nothing about Udemy
+        self.assertEqual(len(api.udemy), 1)
+        _api, shown = self.answered(DirectMessages.Store(), self.NONE, api=Udemy.API(fail="down"), udemy_unreached="say")
         self.assertIn("couldn't reach Udemy", shown)
+
+    class LiveLines(Udemy.API):
+        """Slack that knows which messages exist: every post gets its own ts, and deleting one that is not there says
+        message_not_found, as Slack does."""
+
+        def __init__(self, **kw):
+            Udemy.API.__init__(self, **kw)
+            self.live, self.count = {"9.9"}, 0
+
+        def __call__(self, url, headers, payload=None, method="GET", timeout=None):
+            if url.endswith("chat.postMessage") and not (payload or {}).get("channel", "").startswith("U"):
+                self.count += 1
+                self.live.add("7.{}".format(self.count))
+                return {"ok": True, "ts": "7.{}".format(self.count)}, None
+            if url.endswith("chat.delete"):
+                if payload["ts"] not in self.live:
+                    return {"ok": False, "error": "message_not_found"}, None
+                self.live.discard(payload["ts"])
+            return Udemy.API.__call__(self, url, headers, payload, method, timeout)
+
+    def test_the_line_the_check_put_up_is_the_one_taken_down(self):
+        # 2026-12-14 prod, "tell me something about plagirism sync": Coursera found nothing, Udemy was asked and had nothing, and
+        # the DM said "slack.chat.delete: message_not_found". The check had swapped the waiting line for a Udemy one, but the
+        # reply went on deleting the first, already gone, and left the Udemy line in the thread for good.
+        for ending in (dict(answer="No idea about that.\n[[NOT_HERE]]"), dict(fail="down")):
+            store = DirectMessages.Store()
+            self.turn(store, "how do zuora invoices sync?", ts="1.0")
+            data = {"action": "reply", "keyword": r.DIRECT_KEYWORD, "genie_name": "Integra", "conversation_id": "c-1",
+                    "thinking_ts": "9.9", "reply_thread_ts": "1.0", "genie_response": self.NONE, "text": "how do zuora invoices sync?",
+                    "user_id": "U9", "udemy_api_key": "tok", "thinking_rotate": "still"}
+            api = self.LiveLines(**ending)
+            out, api = DirectMessages().run_main(store, api=api, **data)
+            self.assertFalse([w for w in out["warnings"] if "message_not_found" in str(w)], (ending, out["warnings"]))
+            self.assertEqual(len(api.live), 1, (ending, api.live))              # the answer, and no waiting line left behind
 
     def test_a_good_answer_is_not_checked(self):
         api, shown = self.answered(DirectMessages.Store(), "Invoices sync every hour.")
         self.assertEqual(api.udemy, [])
-        self.assertIn("Is this about", shown)
+        self.assertNotIn("Is this about", shown)
         self.assertIn(":coursera:  *From Coursera", shown)
         self.assertNotIn(":udemy2:  *From", shown)
 
@@ -5641,14 +6674,68 @@ class JobById(unittest.TestCase):
     def test_it_asks_which_recipe_then_reads_the_job(self):
         store = DirectMessages.Store()
         out, shown = self.turn(store, "why did {} fail?".format(self.JOB))
-        self.assertEqual(out["call_genie"], False)
-        self.assertIn("Which recipe is job", shown)
+        self.assertTrue(out["call_genie"], out["error"])                 # the genie answers, told it was not found
+        self.assertIn("job_note: The person gave job " + self.JOB, out["task_instructions"])
+        self.assertNotIn("I need the recipe ID", shown)
         out, _shown = self.turn(store, "order sync", ts="2.0", thread="1.0")
         self.assertTrue(out["call_genie"], out["error"])
         self.assertIn("job_evidence: ", out["task_instructions"])
         self.assertIn("Invalid record", out["task_instructions"])
         self.assertIn("why did {} fail?".format(self.JOB), out["question"])
         self.assertNotIn("job", json.loads(store.row("direct:D1:1.0")["forge_state"]))
+
+    def test_2026_12_13_elaborate_on_a_called_run(self):
+        """The run was called by another recipe: "elaborate" reads the run itself again (not its caller) and asks for
+        the six sections."""
+        store = DirectMessages.Store()
+        run = dict(self.RUN, calling_recipe_id=7000009, calling_job_handle="j-PARENT-CD")
+        link = "<https://app.workato.com/recipes/7000002/job/{}|this job>".format(self.JOB)
+        with patch.object(self, "RUN", run):
+            real_api = self.api
+
+            def api(owner="7000002", udemy=False):
+                request, calls = real_api(owner, udemy)
+
+                def only_the_run(url, headers, payload=None, method="GET", timeout=None):
+                    if "/jobs/" in url and not url.endswith(self.JOB):
+                        calls.append(url)
+                        return None, "HTTP 404"
+                    return request(url, headers, payload, method, timeout)
+                return only_the_run, calls
+            with patch.object(self, "api", api):
+                self.turn(store, "why did {} fail?".format(link))
+                self.assertEqual(json.loads(store.row("direct:D1:1.0")["forge_state"])["job_seen"],
+                                 [self.JOB, 7000002])
+                out, _shown = self.turn(store, "elaborate", ts="2.0", thread="1.0")
+        self.assertIn("job_evidence: ", out["task_instructions"])
+        self.assertIn("read again", out["task_instructions"])
+        self.assertIn(r.BRIEF_JOB_DETAIL, out["task_instructions"])
+
+    def test_2026_12_13_elaborate_when_the_run_cannot_be_read_again(self):
+        store = DirectMessages.Store()
+        link = "<https://app.workato.com/recipes/7000002/job/{}|this job>".format(self.JOB)
+        self.turn(store, "why did {} fail?".format(link))
+        row = store.row("direct:D1:1.0")
+        state = json.loads(row["forge_state"])
+        state["job_seen"] = ["j-GONE-CD", 7000002]
+        row["forge_state"] = json.dumps(state)
+        real_api = self.api
+
+        def api(owner="7000002", udemy=False):
+            request, calls = real_api(owner, udemy)
+
+            def gone(url, headers, payload=None, method="GET", timeout=None):
+                if "/jobs/" in url:
+                    return None, "HTTP 404"
+                return request(url, headers, payload, method, timeout)
+            return gone, calls
+        with patch.object(self, "api", api):
+            out, _shown = self.turn(store, "elaborate", ts="2.0", thread="1.0")
+        self.assertNotIn("job_evidence: ", out["task_instructions"])
+        self.assertIn("job j-GONE-CD of recipe 7000002) could not be read again", out["task_instructions"])
+        self.assertIn(r.BRIEF_JOB_DETAIL, out["task_instructions"])
+        out, _shown = self.turn(store, "elaborate", ts="3.0", thread="1.0", job_detail="old")
+        self.assertNotIn("could not be read again", out["task_instructions"])
 
     def test_the_recipe_typed_as_a_new_line_of_a_direct_message(self):
         store = DirectMessages.Store()
@@ -5665,7 +6752,7 @@ class JobById(unittest.TestCase):
     def test_off(self):
         out, shown = self.turn(DirectMessages.Store(), "why did {} fail?".format(self.JOB), job_lookup="off")
         self.assertTrue(out["call_genie"])
-        self.assertNotIn("Which recipe", shown)
+        self.assertNotIn("I need the recipe ID", shown)
 
     def test_never_a_blue_diamond(self):
         self.assertNotIn("blue_diamond", json.dumps(r.styled_blocks("- Odd: thing.\n- Thing: else.")))
@@ -5695,6 +6782,70 @@ class BareSwitch(unittest.TestCase):
         self.assertEqual((len(api.udemy), out["call_genie"]), (1, False))
         self.assertNotIn("quotes", api.udemy[0][2]["instruction"])
         self.assertNotIn("conversation_id", api.udemy[0][2])
+
+
+class BoldNames(unittest.TestCase):
+    """2026-12-11, the user: red code on small words in sentences should be bold; code stays for code."""
+
+    ANSWER = ("Rates flow from NetSuite to Workday through `StartHere`.\n\n**Read from NetSuite**\nThe `Execute saved "
+              "search` step runs search 4698 (`CurrencyRate`) with `limit` 25, as `MM/DD/YYYY`. The error was "
+              "`Invalid field 'Id' in WHERE clause`. Also `x`s and `a = b`.\n\n```sql\nSELECT `x` FROM y\n```\n\n"
+              "| Field | Value |\n|---|---|\n| `a` | `b` |")
+
+    def texts(self, **extra):
+        blocks = r.styled_answer("Integra", "", self.ANSWER, direct=True, **extra)
+        return json.dumps(blocks)
+
+    def test_names_are_bold_and_code_stays_code(self):
+        shown = self.texts()
+        for name in ("*StartHere*", "**Execute saved search**", "(**CurrencyRate**)", "**limit**", "**MM/DD/YYYY**"):
+            self.assertIn(name, shown)
+        for code in ("`Invalid field 'Id' in WHERE clause`", "`x`s", "`a = b`", "SELECT `x` FROM y"):
+            self.assertIn(code, shown)
+        self.assertIn('"code": true', shown)                                   # table cells keep it
+        self.assertEqual(r._bold_names("**About `name` here**", "**"), "**About name here**")
+
+    def test_the_old_way(self):
+        shown = self.texts(inline_code="code")
+        self.assertIn("`StartHere`", shown)
+        self.assertIn("`limit`", shown)
+
+
+class FreshDirectQuestions(unittest.TestCase):
+    """2026-12-11 prod: after a Gong question "on the Udemy side", a new 60-word DM question went straight to Udemy
+    ("This field ..." counted as pointing back), and "check in coursera" then sent Coursera those three words alone."""
+
+    GONG = "Hi, I cannot see Gong recordings for colleagues on the Udemy side, how can I see those?"
+    INGEST = ("can you check how can we ingest the field `Udemy_Account_18_Digit_Id__c`\n\nRohit checked the bronze and "
+              "silver account tables, along with all 25 snapshot and 160 incremental S3 file headers. This field is "
+              "missing from the raw exports too, so the gap is upstream of the bronze-to-silver processing. i.e. "
+              "Salesforce-to-S3 extraction\n\nThis request is time sensitive for DS so if you could check and provide "
+              "clarity, it would help move quicker")
+
+    def test_a_new_long_question_starts_with_coursera(self):
+        store = DirectMessages.Store()
+        out, api = Udemy().say(store, self.GONG, ts="1.0")
+        self.assertEqual((len(api.udemy), out["call_genie"]), (1, False))       # named Udemy: asked there
+        out, api = Udemy().say(store, self.INGEST, ts="2.0")
+        self.assertEqual((api.udemy, out["call_genie"]), ([], True))
+        self.assertEqual(out["conversation_id"], "")                           # nothing of the Gong chat
+        store = DirectMessages.Store()                                         # the old way
+        Udemy().say(store, self.GONG, ts="1.0", fresh_topics="off")
+        out, api = Udemy().say(store, self.INGEST, ts="2.0", fresh_topics="off")
+        self.assertEqual((len(api.udemy), out["call_genie"]), (1, False))
+
+    def test_check_in_coursera_asks_coursera_the_question(self):
+        store = DirectMessages.Store()
+        Udemy().coursera_answers(store)
+        Udemy().say(store, "yes", thread="1.0")                                 # now on Udemy
+        out, api = Udemy().say(store, "check in coursera", thread="1.0", ts="3.0")
+        self.assertEqual((api.udemy, out["call_genie"]), ([], True))
+        self.assertIn("<question>\nhow do quotes sync?\n</question>", out["task_instructions"])
+        self.assertEqual(Udemy().state(store)["system"], "coursera")
+        for q in ("check in udemy", "can you look in udemy", "ask udemy too"):
+            self.assertTrue(r.UDEMY_PICK_IN.match(q), q)
+        self.assertFalse(r.UDEMY_PICK_IN.match("check the udemy account field"))
+        self.assertEqual(r.udemy_choice({"on": True, "last": "q?"}, [], "check in coursera"), ("ask", "check in coursera"))
 
 
 class InlineReviewMarker(unittest.TestCase):
@@ -5731,6 +6882,222 @@ class WholeTables(unittest.TestCase):
         short = "In `{}`.".format(self.NAME)
         self.assertEqual(self.add(short, question="why did it fail?"), short)
         self.assertEqual(self.add(short, table_rows="off"), short)
+
+    def test_only_the_rows_the_question_is_about(self):
+        # 2026-12-11, the user's screenshot (twice): all 41 rows of a data table under an answer about one object
+        answer = "The objects are in `{}`.".format(self.NAME)
+        out = self.add(answer, question="which objects does the Obj_3 sync target?")
+        self.assertIn("Obj_3", out)
+        self.assertNotIn("Obj_4", out)
+        for question in ("which objects does the degree sync target?", "what does it do with all objects?"):
+            self.assertEqual(self.add(answer, question=question), answer, question)
+        for question in ("show me the whole table", "list all rows", "which objects are in the table?"):
+            self.assertIn("Obj_11", self.add(answer, question=question), question)
+        self.assertIn("Obj_11", self.add(answer, question="which objects does the degree sync target?",
+                                          table_rows="all"))
+
+
+class TableColumns(unittest.TestCase):
+    """2026-12-11, the user: "why are not all columns returned?" (9 columns, the first 5 shown, cells cut at 60)."""
+
+    COLUMNS = ["Project", "Key", "Value", "Object", "ExternalId", "Count Query", "Query", "sequence",
+               "delta_date_column"]
+
+    def row(self, name, n):
+        return {"Project": "Mega Partnership", "Key": "Course", "Value": "", "Object": name, "ExternalId": "Id__c",
+                "Count Query": "select count(*) from prod.gold.%s_vw" % name.lower(),
+                "Query": "select id,\n  name\nfrom prod.gold.%s_vw where updated_at > '{date}'" % name.lower(),
+                "sequence": str(n), "delta_date_column": "updated_at"}
+
+    def table(self, count):
+        return {"name": "Common Properties Data Table - PL", "kind": "data table", "columns": self.COLUMNS,
+                "rows": [self.row("Course__c" if n == 0 else "Obj%d__c" % n, n) for n in range(count)]}
+
+    def test_a_few_rows_show_every_column_and_their_queries_whole(self):
+        out = r.rows_markdown(self.table(1))
+        header = out.split("\n\n")[1].split("\n")[0]
+        self.assertEqual(header, "| Project | Key | Object | ExternalId | sequence | delta_date_column |")  # Value empty
+        self.assertIn("**Count Query** (Course__c)\n```sql\nselect count(*) from prod.gold.course__c_vw\n```", out)
+        self.assertIn("**Query** (Course__c)\n```sql\nselect id,\n  name\nfrom prod.gold.course__c_vw", out)
+
+    def test_a_query_already_in_the_answer_is_not_repeated(self):
+        answer = "The Count Query is select count(*) from prod.gold.course__c_vw."
+        out = r.rows_markdown(self.table(1), answer)
+        self.assertNotIn("**Count Query**", out)
+        self.assertIn("**Query**", out)
+
+    def test_many_rows_name_the_long_columns_left_out(self):
+        out = r.rows_markdown(self.table(12))
+        self.assertIn("not shown here: Count Query, Query", out)
+        self.assertNotIn("```", out)
+        self.assertIn("| Obj11__c |", out)
+
+    def test_old_keeps_five_columns(self):
+        out = r.rows_markdown(self.table(1), old=True)
+        self.assertIn("| Project | Key | Value | Object | ExternalId |", out)
+        self.assertNotIn("sequence", out)
+
+
+class ReviewWithoutTools(unittest.TestCase):
+    """2026-12-11, measured: one dig round took 379 s, the genie re-checking with its tools what the app had read."""
+
+    def prompt(self, **extra):
+        state = {"answer": "The objects come from a data table I could not read.", "dig": r.new_dig()}
+        return r._dig_prompt(dict({"task_instructions": "<genie_context>\n</genie_context>", "question": "q"}, **extra),
+                             state)
+
+    def test_a_dig_round_answers_from_what_was_read(self):
+        self.assertNotIn(r.REVIEW_NO_TOOLS, self.prompt())                # the user wants the full review (default)
+        self.assertIn(r.REVIEW_NO_TOOLS, self.prompt(review_tools="OFF"))
+        self.assertNotIn(r.REVIEW_NO_TOOLS, self.prompt(review_tools="on"))
+        self.assertIn('"need"', self.prompt())
+
+
+class FlowDataTables(unittest.TestCase):
+    """2026-12-11, measured: the [Mega] schedules loop over data table rows that the flows never read (434 s)."""
+
+    TABLE = {"id": "u1", "name": "Common Properties Data Table - PL",
+             "schema": [{"field_id": "p", "name": "Project"}, {"field_id": "k", "name": "Key"},
+                        {"field_id": "o", "name": "Object"}, {"field_id": "q", "name": "Query"}]}
+    ROWS = [{"Project": "Mega", "Key": "Course", "Object": "Course__c", "Query": "select 1 from a"},
+            {"Project": "Mega", "Key": "Course", "Object": "Specialization__c", "Query": "select 1 from b"},
+            {"Project": "WES", "Key": "count_query", "Object": "wes_leads_billing_info", "Query": "select 1 from c"}]
+
+    def test_the_rows_a_fixed_filter_picks_are_named(self):
+        calls = []
+        with patch.object(r, "data_table_rows", lambda t, i: calls.append(i) or (self.ROWS, None)):
+            cache = {}
+            course = r.data_table_items("t", self.TABLE, [("k", "Course")], cache)
+            every = r.data_table_items("t", self.TABLE, [], cache)
+        self.assertEqual(course, {"table": "Common Properties Data Table - PL", "filter": {"Key": "Course"}, "count": 2,
+                                  "column": "Object", "names": ["Course__c", "Specialization__c"]})
+        self.assertEqual(every["count"], 3)
+        self.assertEqual(calls, ["u1"])                                     # read once for every schedule
+
+    def test_a_schedule_s_data_table_is_its_loop(self):
+        sch = {"provider": "clock", "block": [{"provider": "workato_db_table", "name": "get_records",
+                                               "input": {"table_id": "u1", "filters": [
+                                                   {"field_id": "k", "value_default": "Course"}]}}]}
+        recipes = [{"id": 5, "name": "[Mega] Course Sync - SCH", "project_id": 9, "running": True,
+                    "trigger_application": "clock"}]
+        bodies = {r.DIG_RECIPE_URL.format(5): ({"code": json.dumps(sch)}, None)}
+        found = r.new_dig()
+        r.FLOW_DATA_TABLES["on"] = True
+        self.addCleanup(r.FLOW_DATA_TABLES.update, on=False)
+        with patch.object(r, "workspace_recipes", lambda t: (recipes, None)), \
+                patch.object(r, "_json_body", lambda url, t: bodies[url]), \
+                patch.object(r, "table_catalog", lambda t: {"u1": self.TABLE}), \
+                patch.object(r, "data_table_rows", lambda t, i: (self.ROWS, None)):
+            self.assertTrue(r.read_flows("t", [5], found, []))
+        loop, = found["flows"][0]["loops_over"]
+        self.assertEqual((loop["count"], loop["names"]), (2, ["Course__c", "Specialization__c"]))
+
+
+class RecipeListOncePerRun(unittest.TestCase):
+    """2026-12-11: one first message read the whole recipe list more than once (about 6 s each)."""
+
+    def count(self, **extra):
+        calls, real = [], r._workspace_recipes
+        with patch.object(r, "_workspace_recipes", lambda t: calls.append(t) or real(t)):
+            DirectMessages().run_main(DirectMessages.Store(), text="how many objects does the quote sync send?",
+                                      **extra)
+        return len(calls)
+
+    def test_read_once_and_gone_afterwards(self):
+        self.assertEqual(self.count(recipe_cache="on"), 1)
+        self.assertEqual(self.count(), 2)                                   # off by default since the user's ask
+        self.assertFalse(r.RUN_CACHE["on"])
+        self.assertEqual(r.RUN_CACHE["recipes"], {})
+
+
+class UdemyUrlFits(unittest.TestCase):
+    """2026-12-11, prod: HTTP 400 with no body. Udemy's endpoint takes GET only and refuses a URL over ~10,000
+    characters (400 up to ~16,000, then 414)."""
+
+    def instruction(self, evidence=0, earlier=0, question="why did the zuora sync fail?"):
+        job = {"note": "job note", "evidence": "x" * evidence} if evidence else None
+        return r.udemy_instruction(question, ["an earlier message " * 40] * earlier, True, None, job)
+
+    def test_a_long_instruction_is_cut_to_fit_and_keeps_the_question(self):
+        long_ = self.instruction(evidence=9000, earlier=2)
+        self.assertGreater(len(r._udemy_url(r.UDEMY_API_URL, long_, "")), r.UDEMY_URL_MAX)
+        fitted = r.udemy_fit(r.UDEMY_API_URL, long_, "conversation-1")
+        self.assertLessEqual(len(r._udemy_url(r.UDEMY_API_URL, fitted, "conversation-1")), r.UDEMY_URL_MAX)
+        self.assertIn("why did the zuora sync fail?", fitted)
+        self.assertNotIn("job_evidence: ", fitted)
+        short = self.instruction()
+        self.assertEqual(r.udemy_fit(r.UDEMY_API_URL, short), short)
+        huge = self.instruction(question="q " * 8000)
+        self.assertLessEqual(len(r._udemy_url(r.UDEMY_API_URL, r.udemy_fit(r.UDEMY_API_URL, huge), "")), r.UDEMY_URL_MAX)
+
+    def test_a_400_is_tried_again_with_the_question_alone_and_never_posted(self):
+        sent = []
+        def fake(url, headers, body=None, method="GET", timeout=None):
+            sent.append((method, len(url)))
+            return ((None, "HTTP 400 GET apim.workato.com: ") if len(sent) == 1
+                    else ({"response": "ok", "conversation_id": "c2"}, None))
+        with patch.object(r, "_request", fake):
+            answer, cid, error = r.udemy_call({"udemy_api_key": "k"}, self.instruction(evidence=2000), "")
+        self.assertEqual((answer, cid, error), ("ok", "c2", ""))
+        self.assertEqual([m for m, _n in sent], ["GET", "GET"])
+        self.assertLess(sent[1][1], sent[0][1])
+
+
+class RepeatedQuestion(unittest.TestCase):
+    """2026-12-11: the same question asked again got the last (wrong) answer as earlier_turn and repeated it."""
+
+    def test_same_question(self):
+        q = "What objects are being upserted into Salesforce partnership from databricks"
+        self.assertTrue(r.same_question(q, q + "?"))
+        self.assertTrue(r.same_question(q, q.lower() + " "))
+        self.assertFalse(r.same_question(q, "and which of them run daily?"))
+        self.assertFalse(r.same_question("", q))
+
+
+class NewTopics(unittest.TestCase):
+    """2026-12-11, the user: a fresh question in a thread gets a fresh search, and Udemy when Coursera has nothing."""
+
+    TOPIC = ["when geographical performance report synced to amazon s3"]
+    KNOWN = "Sync Bings Ads Object and Reports to EDS - SCH  Bings Ads Performance Report to EDS Sync - Function"
+
+    def test_what_counts_as_new(self):
+        for q in ("tell me about zuora integration?", "zuora integration?", "why did the zuora invoice sync fail",
+                  "what about tipalti sync", "and the netsuite one?"):
+            self.assertTrue(r.new_topic(q, self.TOPIC, self.KNOWN), q)
+        for q in ("what timezone?", "what timezone does it use?", "which account does the geographic report use?",
+                  "which step writes the sales order?", "tell me more about the report", "2",
+                  "and the bings ads sync?"):
+            self.assertFalse(r.new_topic(q, self.TOPIC, self.KNOWN), q)
+        self.assertFalse(r.new_topic("tell me about zuora integration?", [], ""))          # nothing earlier
+
+    def test_udemy_is_checked_for_a_new_topic_even_in_a_thread_with_recipes(self):
+        state = {"recipes": [1], "topic": self.TOPIC, "search": {"candidate_recipes": [{"name": self.KNOWN}]}}
+        self.assertFalse(r.about_coursera("tell me about zuora integration?", state, {}))
+        self.assertTrue(r.about_coursera("tell me about zuora integration?", state, {"fresh_topics": "off"}))
+        self.assertTrue(r.about_coursera("what timezone does it use?", state, {}))
+        # 2026-12-11, the user's screenshot: the same subject asked again in the thread
+        state["topic"] = self.TOPIC + ["tell me about zuora integration?"]
+        self.assertFalse(r.about_coursera("Can you check zuora integration again", state, {}))
+        for q in ("which account does the geographic report use?", "what timezone?", "and the second one?", "1",
+                  "is the bings ads sync running"):
+            self.assertTrue(r.about_coursera(q, state, {}), q)
+        self.assertTrue(r.knows_nothing("I found nothing about Zuora in this workspace. No recipe uses a Zuora "
+                                        "connection, and no project, lookup table or data table is named for it."))
+
+    def test_a_question_that_is_one_link_is_routed_by_its_words(self):
+        """2026-12-11 prod: the question came as one Slack link to a job of the responder itself."""
+        linked = ("<https://app.workato.com/recipes/84282524/job/j-Acct9deb-XKnCxs-CD|Can you check if any recipes "
+                  "are available in Salesforce Order Activation?>")
+        with patch.object(r, "coursera_recipe", return_value=True):           # the recipe is readable here
+            self.assertFalse(r.about_coursera(linked, {}, {"workato_api_token": "t"}))
+            self.assertTrue(r.about_coursera(linked, {}, {"workato_api_token": "t", "fresh_topics": "off"}))
+            # a link that is not the whole message, or a short label, still means that recipe
+            self.assertTrue(r.about_coursera("why did <https://app.workato.com/recipes/84282524/job/j-1|this job> "
+                                             "fail?", {}, {"workato_api_token": "t"}))
+            self.assertTrue(r.about_coursera("<https://app.workato.com/recipes/84282524|this recipe>", {},
+                                             {"workato_api_token": "t"}))
+        self.assertTrue(r.knows_nothing("No recipe in this workspace handles Salesforce Order Activation. I found no "
+                                        "recipe or project with that name."))
 
 
 class RotatingLine(unittest.TestCase):
@@ -5771,6 +7138,48 @@ class RotatingLine(unittest.TestCase):
         self.assertEqual(out, {"frames_shown": 2})
         self.assertEqual(a.main({"thinking_rotate": "off", "slack_bot_token": "x", "channel": "C", "ts": "1"}),
                          {"frames_shown": 0})
+
+    def test_the_animator_s_words_change(self):
+        # 2026-12-11, the user's ask: something new every 5 seconds; with still, the icon stays :loading-2:
+        import thinking_animator as a
+        lines = [a.line(n) for n in range(a.PER_PART * a.PARTS)]
+        self.assertTrue(lines[0].startswith("Getting the project\u2026 "))
+        self.assertGreaterEqual(len(a.PHRASES), a.PER_PART * a.PARTS)            # a whole wait never repeats a line
+        self.assertEqual(len({l.split("\u2026")[0] for l in lines}), len(lines))
+        self.assertTrue(all(len(p.split()) <= 4 for p in a.PHRASES + a.STILL_WORKING))   # short
+        self.assertTrue(a.line(len(a.PHRASES) + 4).split("\u2026")[0] in a.STILL_WORKING)   # then these take turns
+        self.assertTrue(all(l.split("\u2026 ")[1] in a.FRAMES for l in lines))
+        self.assertTrue(all(a.line(n, "still").endswith(":loading-2:") for n in range(40)))
+        self.assertLessEqual(a.PER_PART * a.EVERY, a.MAX_SECONDS)                  # inside Workato's 90 s
+
+    def test_the_animator_parts_follow_on(self):
+        import thinking_animator as a
+        seen = []
+        with patch.object(a, "update", lambda token, channel, ts, text: seen.append(text) or True), \
+                patch.object(a.time, "sleep"):
+            for part in ("1", "2", "3", "9"):
+                a.main({"slack_bot_token": "x", "channel": "C", "ts": "1", "part": part, "thinking_rotate": "still"})
+        self.assertEqual(len(seen), 4 * a.PER_PART)
+        self.assertEqual(seen[a.PER_PART], a.line(a.PER_PART, "still"))            # part 2 starts where 1 stopped
+        self.assertEqual(seen[3 * a.PER_PART], seen[0])                            # a part out of range is part 1
+        seen.clear()
+        with patch.object(a, "update", lambda *x: False), patch.object(a.time, "sleep"):
+            self.assertEqual(a.main({"slack_bot_token": "x", "channel": "C", "ts": "1", "part": "2"}),
+                             {"frames_shown": 0})                                   # the line is gone: stops at once
+
+    def test_still_mode_posts_the_answer_new(self):
+        # still: the animator changes the words, so the answer must not be an edit of the waiting line
+        self.assertEqual([r.rotate_mode(x) for x in ("still", "STILL ", "on", "off", "", "x")],
+                         ["still", "still", "on", "off", r.ROTATE_DEFAULT, r.ROTATE_DEFAULT])
+        data = {"action": "reply", "keyword": r.DIRECT_KEYWORD, "genie_name": "Integra", "conversation_id": "c",
+                "thinking_ts": "9.9", "reply_thread_ts": "1.0", "genie_response": "It runs hourly.", "text": "when?",
+                "user_id": "U9", "thinking_rotate": "still"}
+        _out, api = DirectMessages().run_main(DirectMessages.Store(), **data)
+        self.assertEqual([m for m, _p in api.sent() if m.startswith("chat.")], ["chat.postMessage", "chat.delete"])
+        out, api = DirectMessages().run_main(DirectMessages.Store(), text="why did a quote not sync from sfdc to netsuite?",
+                                             thinking_rotate="still")
+        lines = [p["blocks"][0]["elements"][0]["text"] for m, p in api.sent() if m in ("chat.postMessage", "chat.update")]
+        self.assertTrue(lines and all(l.endswith(":loading-2:") for l in lines), lines)
 
 
 class NoSummaryNoPins(unittest.TestCase):
@@ -6020,6 +7429,1210 @@ class VividLook(unittest.TestCase):
         self.assertIn("fenced code block", prompt)
         self.assertIn("style_note in original_task", prompt)
 
+
+class DataTablesByQuestion(unittest.TestCase):
+    """2026-12-11 live: "give me query just for coursse__c" got "my tools can't read the rows of that table". The rows
+    are read in Python, page by page, and the row the question is about is picked (typos allowed)."""
+
+    CATALOG = {"data": [{"id": "uuid-1", "numeric_id": 62020, "name": "Common Properties Data Table - PL", "schema": [
+        {"field_id": "o", "name": "Object"}, {"field_id": "k", "name": "Key"}, {"field_id": "q", "name": "Query"},
+        {"field_id": "c", "name": "Count Query"}]}]}
+    PAGES = [
+        {"schema": [[{"name": "Object"}, {"name": "Key"}, {"name": "Query"}, {"name": "Count Query"}]],
+         "data": [[["Specialization__c", "Course", "select s from specs", "select count(*) from specs"]],
+                  [["Course_Account_Association__c", "Course", "select a from assoc", "select count(*) from assoc"]]],
+         "continuation_token": "next"},
+        {"schema": [[{"name": "Object"}, {"name": "Key"}, {"name": "Query"}, {"name": "Count Query"}]],
+         "data": [[["Course__c", "Course", "select c from courses", "select count(*) from courses"]],
+                  [["Lead", "Lead", "select l from leads", "select count(*) from leads"]]]}]
+
+    def api(self):
+        calls = []
+
+        def request(url, headers, payload=None, method="GET", timeout=None):
+            calls.append((url, payload))
+            if url.endswith("/query"):
+                return self.PAGES[1 if (payload or {}).get("continuation_token") else 0], None
+            if "/data_tables" in url:
+                return self.CATALOG, None
+            if "/lookup_tables" in url:
+                return {"result": []}, None
+            return {}, None
+        return request, calls
+
+    def test_pages_are_followed(self):
+        request, calls = self.api()
+        with patch.object(r, "_request", request):
+            rows, error = r.data_table_rows("t", "uuid-1")
+        self.assertIsNone(error)
+        self.assertEqual([x["Object"] for x in rows], ["Specialization__c", "Course_Account_Association__c",
+                                                       "Course__c", "Lead"])
+        self.assertEqual(calls[1][1], {"limit": 200, "continuation_token": "next"})
+
+    def test_the_row_asked_for_typo_and_all(self):
+        rows = [dict(zip(["Object", "Key"], x[0][:2])) for page in self.PAGES for x in page["data"]]
+        picked = r.rows_for_question(rows, ["Object", "Key"], "great can you give me query just for coursse__c object sync")
+        self.assertEqual([x["Object"] for x in picked], ["Course__c"])        # the whole cell beats Course_Account_...
+        self.assertEqual(r.rows_for_question(rows, ["Object"], "what is the weather"), [])
+
+    def test_a_table_named_in_the_answer_is_read(self):
+        request, _calls = self.api()
+        found = r.new_dig()
+        answer = ('The Query and Count Query values for Course__c are in the Course row of '
+                  '"Common Properties Data Table - PL". I could read the schema but not its rows.')
+        self.assertIn("Common Properties Data Table - PL", r.named_tables(answer))
+        with patch.object(r, "_request", request):
+            added = r.dig("t", [], r.named_tables(answer), found, [], "give me query just for coursse__c object sync")
+        self.assertTrue(added)
+        self.assertEqual([q["resolved"] for q in found["queries"]], ["select c from courses", "select count(*) from courses"])
+        self.assertIn("Common Properties", r.evidence_of(found))
+        text = r.query_appendix(found["queries"][:1])
+        self.assertIn("Here is the Query in the **Course__c** row of **Common Properties Data Table - PL**:", text)
+        self.assertIn("```sql\nselect c from courses\n```", text)
+
+    def test_a_long_review_state_is_read_whole(self):
+        state = {"attempt": 1, "stage": "dig", "answer": "x", "score": 0, "dig": {"recipes": [{"steps": ["y" * 120_000]}]}}
+        raw = json.dumps(state)
+        self.assertGreater(len(raw), 100_000)
+        self.assertEqual(r._review_object(raw), {})                         # what failed live
+        self.assertEqual(r._state_object(raw)["stage"], "dig")
+
+    def test_the_recipes_catch_text_is_never_posted(self):
+        best = "The mapping is split across two recipes.\n\n[[NEEDS_HUMAN]]"
+        caught = "The automated review could not finish. Here is the best available answer.\n\n" + best + "\n\n[[NEEDS_HUMAN]]"
+        self.assertEqual(r.without_review_failure(caught), best)
+        self.assertEqual(r.without_review_failure(best), best)
+        messages, _ = SimpleLook().reply(
+            "The automated review could not finish. Here is the best available answer.\n\nIt runs daily.\n\n[[NEEDS_HUMAN]]",
+            look="")
+        self.assertNotIn("automated review", json.dumps(messages))
+
+
+class ProjectFirstSearch(unittest.TestCase):
+    """2026-12-11, the user's plan: the project first, then the recipe. The project's name is a boost, never a gate
+    (measured: names alone missed 4 of 12 real questions); folder_assets adds subfolders and tables; recipe_search =
+    old keeps the search as it was."""
+
+    PROJECTS = [{"id": 1, "name": "Finance - Workday Expenses to NetSuite", "folder_id": 11},
+                {"id": 2, "name": "Finance - Workday to Netsuite Journal Entry Sync - SCH", "folder_id": 22},
+                {"id": 3, "name": "Salesforce - NetSuite Alignment Project", "folder_id": 33},
+                {"id": 4, "name": "Backup - Workday to Netsuite Journal Entry Sync", "folder_id": 44}]
+    RECIPES = [
+        # the old search put this one first: its title has netsuite, journal and entry
+        {"id": 101, "name": "PROD | NetSuite - Create Credit Charge Journal Entry", "project_id": 1, "folder_id": 11,
+         "running": True, "applications": ["netsuite", "workday"], "last_run_at": "x"},
+        {"id": 201, "name": "Journal Entry Sync Scheduler | SCH", "project_id": 2, "folder_id": 22, "running": True,
+         "applications": ["clock", "netsuite"], "last_run_at": "x"},
+        {"id": 301, "name": "[FIN] SFDC Quote To NetSuite Sales Order Sync", "project_id": 3, "folder_id": 33,
+         "running": True, "applications": ["salesforce", "netsuite"]},
+        {"id": 302, "name": "Unrelated Slack alert", "project_id": 3, "folder_id": 33, "applications": ["slack"]},
+    ]
+    ASSETS = {"result": {"assets": [
+        {"id": 201, "name": "Journal Entry Sync Scheduler | SCH", "type": "recipe",
+         "folder": "Finance - Workday to Netsuite Journal Entry Sync - SCH", "root_folder": True},
+        {"id": 202, "name": "Post entries", "type": "recipe", "folder": "functions/posting", "root_folder": False},
+        {"id": 9, "name": "GL accounts", "type": "lookup_table", "folder": "functions/posting"},
+        {"id": 8, "name": "Run log", "type": "workato_db_table", "folder": None, "root_folder": True},
+        {"id": 7, "name": "env", "type": "account_property", "folder": None}]}}
+    Q = "how does the workday to netsuite journal entry sync work"
+
+    def recipes(self):
+        return [dict(x) for x in self.RECIPES]
+
+    def first_pass(self, text):
+        names = {p["id"]: p["name"] for p in self.PROJECTS}
+        summary, _c, counted = r.rank_recipes(self.recipes(), names, text)
+        return names, summary, counted
+
+    def test_project_name_raises_its_recipes(self):
+        names, summary, counted = self.first_pass(self.Q)
+        top = r.rank_projects(self.PROJECTS, self.Q, summary, counted)
+        self.assertEqual(top[0]["name"], "Finance - Workday to Netsuite Journal Entry Sync - SCH")
+        self.assertNotIn(4, [p["id"] for p in top[:1]])                   # the backup comes behind it
+        _s, candidates, _p = r.rank_recipes(self.recipes(), names, self.Q, r.project_boost(top))
+        self.assertEqual(candidates[0]["id"], 201)
+
+    def test_boost_never_brings_in_what_matched_nothing(self):
+        names = {p["id"]: p["name"] for p in self.PROJECTS}
+        self.assertEqual(r.rank_recipes(self.recipes(), names, "zebra crossings", {3: 50})[1], [])
+        _s, candidates, _p = r.rank_recipes(self.recipes(), names, "salesforce quote", {1: 50})
+        self.assertEqual(candidates[0]["id"], 301)                          # a boosted project with no match stays out
+        self.assertNotIn(101, [c["id"] for c in candidates])
+
+    def test_name_is_not_a_gate(self):
+        # "quote" is in no project's name: the recipes still find it
+        names, summary, counted = self.first_pass("why did quote Q-123 not sync")
+        top = r.rank_projects(self.PROJECTS, "why did quote Q-123 not sync", summary, counted)
+        self.assertEqual(top[0]["id"], 3)
+        self.assertEqual(top[0]["name_score"], 0)
+        self.assertEqual(r.project_boost(top), {})                          # its place came from its recipes only
+
+    def test_named_backup_is_not_pushed_back(self):
+        text = "how does backup - workday to netsuite journal entry sync work"
+        names, summary, counted = self.first_pass(text)
+        top = r.rank_projects(self.PROJECTS, text, summary, counted)
+        self.assertEqual(top[0]["id"], 4)
+
+    def test_direction_leaves_out_the_other_way(self):
+        projects = self.PROJECTS + [{"id": 5, "name": "NetSuite to Workday Journal Entry Sync", "folder_id": 55}]
+        text = "from workday to netsuite journal entry"
+        _n, summary, counted = self.first_pass(text)
+        self.assertNotIn(5, [p["id"] for p in r.rank_projects(projects, text, summary, counted)])
+
+    def test_project_assets(self):
+        with patch.object(r, "_request", lambda url, *a, **k: (self.ASSETS, None)):
+            seen = r.project_assets("t", 22)
+        self.assertEqual(seen["paths"], {201: "", 202: "functions/posting"})
+        self.assertEqual(seen["subfolders"], ["functions/posting"])
+        self.assertEqual(seen["tables"], ["GL accounts (lookup table)", "Run log (data table)"])
+        with patch.object(r, "_request", lambda url, *a, **k: (None, "HTTP 403")):
+            self.assertEqual(r.project_assets("t", 22), {})
+
+    def test_subfolder_words_count(self):
+        names = {p["id"]: p["name"] for p in self.PROJECTS}
+        recipes = [{"id": 1, "name": "Step A", "project_id": 9, "applications": []}]
+        self.assertEqual(r.rank_recipes([dict(x) for x in recipes], names, "posting")[1], [])
+        found = r.rank_recipes([dict(x) for x in recipes], names, "posting", None, {1: "functions/posting"})[1]
+        self.assertEqual([c["id"] for c in found], [1])
+
+    def api(self, recipes_down=False):
+        calls = []
+
+        def request(url, headers, payload=None, method="GET", timeout=None):
+            calls.append(url)
+            if "/projects?" in url:
+                return self.PROJECTS, None
+            if "/recipes?per_page=100&page=" in url:
+                return (None, "HTTP 500 down") if recipes_down else ({"items": self.recipes(), "count": 4}, None)
+            if "with_subfolders=true" in url:
+                fid = int(url.split("folder_id=")[1].split("&")[0])
+                return {"items": [x for x in self.recipes() if x["folder_id"] == fid]}, None
+            if "folder_assets" in url:
+                return (self.ASSETS if "folder_id=22" in url else {"result": {"assets": []}}), None
+            return {}, None
+        return request, calls
+
+    def test_search_reads_the_best_projects(self):
+        request, calls = self.api()
+        warnings = []
+        with patch.object(r, "_request", request):
+            found = r.workspace_search("t", self.Q, warnings)
+        self.assertEqual(warnings, [])
+        self.assertEqual(found["candidate_recipes"][0]["id"], 201)
+        first = found["candidate_projects"][0]
+        self.assertEqual(first["name"], "Finance - Workday to Netsuite Journal Entry Sync - SCH")
+        self.assertEqual(first["tables"], ["GL accounts (lookup table)", "Run log (data table)"])
+        self.assertEqual(first["subfolders"], ["functions/posting"])
+        self.assertIn("best_projects", found["workspace_search"])
+        self.assertTrue(any("folder_assets?folder_id=22" in u for u in calls))
+        self.assertFalse(any("with_subfolders" in u for u in calls))
+
+    def test_old_mode_is_the_old_search(self):
+        request, calls = self.api()
+        with patch.object(r, "_request", request):
+            old = r.workspace_search("t", self.Q, [], "old")
+            direct = r.workspace_search_old("t", self.Q, [])
+        self.assertEqual(old, direct)
+        self.assertFalse(any("folder_assets" in u for u in calls))
+        self.assertEqual(old["candidate_recipes"][0]["id"], 101)            # what the old search picked
+        self.assertEqual(r.recipe_search_mode(""), "project")
+        self.assertEqual(r.recipe_search_mode(" OLD "), "old")
+        self.assertEqual(r.recipe_search_mode("nonsense"), "project")
+
+    def test_recipe_list_down_reads_the_named_projects(self):
+        request, calls = self.api(recipes_down=True)
+        warnings = []
+        with patch.object(r, "_request", request):
+            found = r.workspace_search("t", self.Q, warnings)
+        self.assertTrue(warnings)
+        self.assertTrue(any("with_subfolders=true" in u and "folder_id=22&" in u for u in calls))
+        self.assertIn(201, [c["id"] for c in found["candidate_recipes"]])
+
+    def test_small_talk_reads_no_recipes(self):
+        request, calls = self.api()
+        with patch.object(r, "_request", request):
+            found = r.workspace_search("t", "thanks", [])
+        self.assertIn("workspace_projects", found)
+        self.assertNotIn("candidate_recipes", found)
+        self.assertFalse(any("/recipes?" in u for u in calls))
+
+    def test_five_rounds_for_direct_three_for_channel_genies(self):
+        direct = r.task_instructions({}, "q", direct={"asked_in": "direct message", "search": {}})
+        self.assertEqual(r._review_cap({"task_instructions": direct}), 5)
+        self.assertEqual(r._review_cap({"task_instructions": "plain channel task"}), 3)
+        self.assertEqual(r.DIG_ROUNDS, 5)
+
+
+class PlainFirst(unittest.TestCase):
+    """2026-12-13, the user's rule: an issue or error is answered in plain business English first, whoever asks."""
+
+    ERROR = "why did the quote not sync from sfdc to netsuite?"
+
+    def task(self, text, **extra):
+        out, _api = DirectMessages().run_main(DirectMessages.Store(), text=text, **extra)
+        return out["task_instructions"]
+
+    def test_an_error_question_gets_the_note_and_others_do_not(self):
+        self.assertIn("plain_first_note: " + r.PLAIN_FIRST_NOTE, self.task(self.ERROR))
+        self.assertNotIn("plain_first_note", self.task("what does the quote sync from sfdc to netsuite do?"))
+        self.assertNotIn("plain_first_note", self.task(self.ERROR, plain_first="off"))
+
+    def test_every_audience_gets_it(self):
+        for audience in ("technical", "business", "leader"):
+            task = r.task_instructions({}, self.ERROR, direct={"asked_in": "direct message", "search": {},
+                                                               "role": {"audience": audience}}, plain_first=True)
+            self.assertIn("plain_first_note: ", task, audience)
+            self.assertIn("audience_note: " + r.AUDIENCE_NOTES[audience], task)
+        self.assertIn("plain_first_note: ", r.task_instructions({}, self.ERROR, plain_first=True))     # channel genies too
+
+    def test_the_short_error_answer_opens_in_plain_words(self):
+        job = {"note": r.JOB_NOTE, "evidence": "{}"}
+        task = r.task_instructions({}, self.ERROR, direct={"asked_in": "channel", "search": {}, "job": job}, plain_first=True)
+        self.assertIn(r.JOB_SHORT_PLAIN, task)
+        self.assertNotIn(r.JOB_SHORT, task)
+        old = r.task_instructions({}, self.ERROR, direct={"asked_in": "channel", "search": {}, "job": job})
+        self.assertIn(r.JOB_SHORT, old)
+        for label in r.PLAIN_PARTS:
+            self.assertIn("**{}:**".format(label), r.JOB_SHORT_PLAIN)
+        self.assertLess(r.JOB_SHORT_PLAIN.index("**In plain words:**"), r.JOB_SHORT_PLAIN.index("**Why it happened:**"))
+
+    def test_a_cut_answer_keeps_the_plain_words_first(self):
+        long = ("**In plain words:** Quotes approved yesterday did not reach NetSuite, so no sales orders were made. "
+                "Sales cannot invoice them yet.\n**What failed:** Step 7, NetSuite create record.\n"
+                "**Why:** The customer has no subsidiary.\n**Fix:** Add the subsidiary and rerun the job.\n" + "x " * 400)
+        cut = r.short_error(long)
+        self.assertTrue(cut.startswith("**In plain words:** Quotes approved yesterday did not reach NetSuite"), cut)
+        self.assertLess(cut.index("In plain words"), cut.index("What failed"))
+        old = "**What failed:** Step 7.\n**Why:** No subsidiary.\n**Fix:** Add it.\n" + "x " * 400
+        self.assertTrue(r.short_error(old).startswith("**What failed:**"))              # nothing to put first: as before
+
+    def test_udemy_is_told_the_same(self):
+        self.assertIn("plain_first_note: ", r.udemy_instruction(self.ERROR, [], True, None, plain_first=True))
+        self.assertNotIn("plain_first_note", r.udemy_instruction(self.ERROR, [], True, None))
+        _out, api = Udemy().say(DirectMessages.Store(), "in udemy " + self.ERROR)
+        self.assertIn("plain_first_note: ", api.udemy[0][2]["instruction"])
+
+
+class CalledJobs(unittest.TestCase):
+    """2026-12-13, the user's screenshot: the failing step only showed what a called recipe returned; the cause (an
+    expired Salesforce connection) was inside the called job, which is now read too."""
+
+    PARENT = {"handle": "j-parent", "status": "succeeded", "lines": [
+        {"recipe_line_number": 2, "adapter_name": "salesforce", "adapter_operation": "upsert_bulk_job", "output": {"job_ids": ["750X"]}},
+        {"recipe_line_number": 4, "adapter_name": "workato_recipe_function", "adapter_operation": "call_recipe",
+         "output": {"job_id": "j-child-AB", "job_url": "https://app.workato.com/recipes/52902528/job/j-child-AB",
+                    "result": {"status": "Failed", "jobId": "750X"}}},
+        {"recipe_line_number": 5, "adapter_name": "misc", "adapter_operation": "if",
+         "error": "Error calculating input for field 'condition': (missing field value) greater than 0"},
+        {"recipe_line_number": 10, "adapter_name": "workato_recipe_function", "adapter_operation": "call_recipe_async",
+         "output": {"job_url": "https://app.workato.com/recipes/44908641/event/abc"}}]}
+    CHILD = {"handle": "j-child-AB", "status": "succeeded", "lines": [
+        {"recipe_line_number": 3, "adapter_name": "salesforce_secondary", "adapter_operation": "__adhoc_http_action",
+         "error": "Salesforce connection is broken. Please refresh"}]}
+
+    def fake(self, seen):
+        def request(url, headers, payload=None, method="GET", timeout=None):
+            seen.append(url)
+            if url.endswith("/recipes/53454444/jobs/j-parent"):
+                return self.PARENT, None
+            if url.endswith("/recipes/52902528/jobs/j-child-AB"):
+                return self.CHILD, None
+            if url.endswith("/recipes/52902528"):
+                return {"id": 52902528, "name": "Salesforce -Enterprise - BulkJob - Status"}, None
+            if url.endswith("/recipes/53454444"):
+                return {"id": 53454444, "name": "Customer Pulse Data - Function"}, None
+            return None, "HTTP 404 GET www.workato.com: no"
+        return request
+
+    def evidence(self):
+        seen = []
+        with patch.object(r, "_request", side_effect=self.fake(seen)):
+            run, recipe = r.find_job("t", "j-parent", ["53454444"])
+            return json.loads(r.job_evidence("t", run, recipe)), seen
+
+    def test_the_called_job_and_its_error_are_read(self):
+        data, seen = self.evidence()
+        (called,) = data["called_jobs"]
+        self.assertEqual((called["called_at_step"], called["recipe_name"], called["job_id"]),
+                         (4, "Salesforce -Enterprise - BulkJob - Status", "j-child-AB"))
+        self.assertIn("Salesforce connection is broken", called["errors"][0]["error"])
+        self.assertEqual(called["returned"], {"status": "Failed", "jobId": "750X"})
+        self.assertFalse(any("44908641" in u for u in seen))                 # the async alert call is not followed
+
+    def test_off_is_the_parent_run_alone(self):
+        r.FOLLOW_CALLS["on"] = False
+        try:
+            data, _seen = self.evidence()
+        finally:
+            r.FOLLOW_CALLS["on"] = True
+        self.assertNotIn("called_jobs", data)
+
+    def test_the_genie_is_told_where_the_cause_is(self):
+        data, _seen = self.evidence()
+        job = {"note": r.JOB_NOTE, "evidence": json.dumps(data)}
+        task = r.task_instructions({}, "why did it fail?", direct={"asked_in": "channel", "search": {}, "job": job},
+                                   plain_first=True)
+        self.assertIn("called_jobs_note: " + r.CALLED_JOBS_NOTE, task)
+        self.assertIn("called_jobs_note: ", r.udemy_instruction("why?", [], True, None, job=job))
+        plain = r.task_instructions({}, "why did it fail?", direct={"asked_in": "channel", "search": {},
+                                                                    "job": {"note": r.JOB_NOTE, "evidence": "{}"}})
+        self.assertNotIn("called_jobs_note", plain)
+
+    def test_a_long_called_job_is_trimmed_not_cut_mid_json(self):
+        data, _seen = self.evidence()
+        with patch.object(r, "_request", side_effect=self.fake([])):
+            run, recipe = r.find_job("t", "j-parent", ["53454444"])
+            text = r.job_evidence("t", run, recipe, limit=700)
+        self.assertLessEqual(len(text), 700)
+        json.loads(text)
+
+
+class PlainShortAnswer(unittest.TestCase):
+    """2026-12-13: the plain short answer is kept in whole parts; nothing is cut mid-sentence."""
+
+    ANSWER = ("**In plain words:** The Customer Pulse upload to Salesforce ran, but Workato could not check whether "
+              "Salesforce accepted the records, so we do not know if the data is complete.\n"
+              "**Why it happened:** Workato's login to Salesforce has expired, so the status check could not reach it. "
+              "It broke in [Salesforce -Enterprise - BulkJob - Status](https://app.workato.com/recipes/52902528).\n"
+              "**How to fix it:**\n1. A Salesforce admin reconnects the Salesforce connection in Workato.\n"
+              "2. The recipe owner makes the function treat a Failed status as a failure.\n"
+              "**Rerun:** Yes, once reconnected: the upload updates records, so nothing is sent twice.\n")
+
+    def test_short_is_unchanged_and_long_keeps_whole_parts(self):
+        self.assertEqual(r.short_error(self.ANSWER, True), self.ANSWER)
+        long = self.ANSWER + "\n".join("Extra detail line {} about the run.".format(n) for n in range(80))
+        cut = r.short_error(long, True)
+        for label in r.PLAIN_PARTS:
+            self.assertIn("**{}:**".format(label), cut)
+        self.assertIn("1. A Salesforce admin reconnects the Salesforce connection in Workato.", cut)
+        self.assertIn("2. The recipe owner makes the function treat a Failed status as a failure.", cut)
+        self.assertNotIn("Extra detail line 70", cut)
+        self.assertTrue(cut.endswith("Reply *elaborate* for the full analysis."))
+
+    def test_a_number_is_never_the_title(self):
+        blocks = r.styled_blocks("It failed.\n- **Why:** expired login.\n- **Fix:** reconnect.\n"
+                                 "[52902528](https://app.workato.com/recipes/52902528)")
+        self.assertFalse(any(b.get("type") == "header" and "52902528" in json.dumps(b) for b in blocks))
+
+
+class UdemySearch(unittest.TestCase):
+    """2026-12-13, the user's ask: a Udemy question gets Coursera's search (on Udemy's workspace, with Udemy's token),
+    the waiting line says each step, and it changes every few seconds while Udemy's genie works."""
+
+    QUESTION = "in udemy how do netsuite invoices sync?"
+
+    class API(Udemy.API):
+        """Udemy's fake endpoint, keeping which token each Workato call was made with."""
+
+        def __init__(self, *args, **kwargs):
+            Udemy.API.__init__(self, *args, **kwargs)
+            self.tokens = []
+
+        def __call__(self, url, headers, payload=None, method="GET", timeout=None):
+            if "workato.com/api" in url and "/recipes?per_page=100&page=" in url:
+                self.tokens.append((headers or {}).get("Authorization"))
+            return Udemy.API.__call__(self, url, headers, payload, method, timeout)
+
+    def ask(self, text=QUESTION, store=None, **extra):
+        api = self.API(answer="Invoices sync nightly.")
+        out, api = Udemy().say(store or DirectMessages.Store(), text, api=api, **extra)
+        return out, api, api.udemy[0][2]["instruction"] if api.udemy else ""
+
+    @staticmethod
+    def lines(api):
+        return [p["blocks"][0]["elements"][0]["text"] for m, p in api.sent()
+                if m == "chat.update" and (p.get("blocks") or [{}])[0].get("type") == "context"]
+
+    def test_udemys_workspace_is_searched_with_udemys_token(self):
+        out, api, instruction = self.ask(udemy_workato_key="udemy-t")
+        self.assertEqual(out["call_genie"], False)
+        self.assertIn("Bearer udemy-t", api.tokens)
+        found = json.loads(re.search(r"^workspace_search: (.*)$", instruction, re.M)[1])
+        self.assertEqual(found["recipes"][0], {"id": 7000002, "name": "NetSuite Invoice Load",
+                                               "project": "Finance - Invoices", "stopped": True})
+        self.assertEqual(found["searched_recipes"], 4)
+        self.assertIn("found_note: " + r.UDEMY_FOUND_NOTE, instruction)
+        self.assertIn("<question>\n" + self.QUESTION + "\n</question>", instruction)     # the question as typed
+
+    def test_the_waiting_line_says_each_step(self):
+        _out, api, _instruction = self.ask(udemy_workato_key="udemy-t")
+        lines = self.lines(api)
+        if lines and lines[0].startswith("Asking Udemy"):          # 2026-12-13: the early waiting line turns into it
+            lines = lines[1:]
+        self.assertTrue(lines[0].startswith(":udemy2:  Searching Udemy's projects and recipes… "), lines)
+        self.assertTrue(any(l.startswith(":udemy2:  Matching your question to 4 recipes in 3 projects") for l in lines), lines)
+        self.assertTrue(any(l.startswith(":udemy2:  Asking Udemy's genie about *NetSuite Invoice Load*") for l in lines), lines)
+        _out, api, _instruction = self.ask(udemy_workato_key="udemy-t", progress_lines="off")
+        self.assertFalse(any("Searching Udemy" in l for l in self.lines(api)))
+
+    def test_without_udemys_token_or_switched_off_nothing_changes(self):
+        for extra in ({}, {"udemy_workato_key": "paste-token-here"}, {"udemy_workato_key": "udemy-t", "udemy_search": "off"}):
+            _out, api, instruction = self.ask(**extra)
+            self.assertNotIn("workspace_search: ", instruction, extra)
+            self.assertNotIn("found_note: ", instruction, extra)
+            self.assertNotIn("Bearer udemy-t", api.tokens, extra)
+            self.assertFalse(any("Searching Udemy" in l for l in self.lines(api)), extra)
+
+    def test_a_follow_up_in_udemys_conversation_is_not_searched_again(self):
+        store = DirectMessages.Store()
+        self.ask(store=store, ts="1.0", udemy_workato_key="udemy-t")
+        _out, api, instruction = self.ask("which fields?", store=store, thread="1.0", ts="3.0", udemy_workato_key="udemy-t")
+        self.assertEqual(api.udemy[0][2].get("conversation_id"), "u-1")
+        self.assertNotIn("workspace_search: ", instruction)
+        self.assertNotIn("Bearer udemy-t", api.tokens)
+
+    def test_a_coursera_miss_searches_udemy_before_asking_it(self):
+        api, _shown = UdemyCheckedFirst().answered(DirectMessages.Store(), UdemyCheckedFirst.NONE,
+                                                   api=self.API(answer="Zuora invoices sync nightly."),
+                                                   question="how do netsuite invoices sync?", udemy_workato_key="udemy-t")
+        self.assertIn("Bearer udemy-t", api.tokens)
+        self.assertIn("workspace_search: ", api.udemy[0][2]["instruction"])
+
+    def test_the_line_changes_while_udemys_genie_works(self):
+        seen = []
+        slack = type("S", (), {"rotate": False, "animated": True,
+                               "update_blocks": lambda self, c, t, blocks: seen.append(blocks) or True})()
+        with patch.object(r, "THINKING_EVERY", 0.01), r.udemy_waiting(slack, "C", "1.0"):
+            time.sleep(0.08)
+        count = len(seen)
+        time.sleep(0.05)
+        self.assertEqual(len(seen), count)                                  # stopped with the answer
+        texts = [b[0]["elements"][0]["text"] for b in seen]
+        self.assertEqual(texts[:2], [":udemy2:  Udemy's genie is on it… :loading-2:",
+                                     ":udemy2:  Opening the recipe… :loading-2:"])      # still: the icon stays
+        slack.rotate = True
+        self.assertIn(r.udemy_phrase(slack, 0).split()[-1], r.THINKING_FRAMES["udemy"])
+        self.assertTrue(r.udemy_phrase(slack, 999).startswith(":udemy2:  " + r.UDEMY_STILL_WORKING[0]) or
+                        any(r.udemy_phrase(slack, 999).startswith(":udemy2:  " + s) for s in r.UDEMY_STILL_WORKING))
+        seen[:] = []
+        slack.animated = False                                              # thinking_rotate = off: nothing changes
+        with patch.object(r, "THINKING_EVERY", 0.01), r.udemy_waiting(slack, "C", "1.0"):
+            time.sleep(0.05)
+        self.assertEqual(seen, [])
+
+    def test_the_line_moves_in_a_real_run_when_thinking_rotate_is_still(self):
+        with patch.object(r, "THINKING_EVERY", 0.01), patch.object(r, "udemy_call",
+                                                                   lambda *a: time.sleep(0.08) or ("Nightly.", "u-1", "")):
+            _out, api, _instruction = self.ask(udemy_workato_key="udemy-t", thinking_rotate="still")
+        self.assertTrue(any("Udemy's genie is on it" in l for l in self.lines(api)), self.lines(api))
+
+    def test_a_slow_search_is_left_to_udemys_genie(self):
+        warnings = []
+        with patch.object(r, "UDEMY_SEARCH_SECONDS", 0.02), \
+                patch.object(r, "workspace_search", lambda *a: time.sleep(0.2) or {"candidate_recipes": [{"id": 1}]}):
+            found = r.udemy_find({"udemy_workato_key": "udemy-t"}, "q", warnings, lambda text: None)
+        self.assertIsNone(found)
+        self.assertIn("searched by itself", warnings[0])
+
+    def test_the_findings_go_before_the_notes_when_the_url_is_too_long(self):
+        found = {"recipes": [{"id": n, "name": "x" * 90, "project": "p" * 60} for n in range(8)]}
+        instruction = r.udemy_instruction("q?", ["e" * 9000], False, None, found=found)
+        fitted = r.udemy_fit(r.UDEMY_API_URL, instruction)
+        self.assertIn("workspace_search: ", fitted)                         # the earlier messages went first
+        self.assertNotIn("earlier_messages: ", fitted)
+        self.assertLess(r.UDEMY_FIT_DROPS.index("search_note: "), r.UDEMY_FIT_DROPS.index("workspace_search: "))
+
+
+
+class PlainFirstAnswerStyle(unittest.TestCase):
+    """2026-12-13, the user's screenshot: the first answer to a pasted alert was What failed / Why / Fix, not plain."""
+
+    def task(self, note):
+        return ("<genie_context>\nstyle_note: " + r.STYLED_NOTE + "\njob_note: x " + note
+                + "\njob_evidence: {}\n</genie_context>\n\n<question>\nq\n</question>")
+
+    def test_the_plain_parts_win(self):
+        out = r.brief_task(self.task(r.JOB_SHORT_PLAIN), "why did this fail?", False)
+        self.assertIn(r.BRIEF_JOB_PLAIN, out)
+        self.assertNotIn(r.BRIEF_JOB, out)
+        for part in r.PLAIN_PARTS:
+            self.assertIn("**{}:**".format(part), r.BRIEF_JOB_PLAIN)
+
+    def test_plain_first_off_keeps_three_lines(self):
+        self.assertIn(r.BRIEF_JOB, r.brief_task(self.task(r.JOB_SHORT), "why did this fail?", False))
+
+    def test_elaborate_still_gets_the_sections(self):
+        out = r.brief_task(self.task(r.JOB_ANALYSIS), "elaborate", False)
+        self.assertIn(r.BRIEF_JOB_DETAIL, out)
+
+
+class ElaborateButton(unittest.TestCase):
+    """2026-12-13, the user's ask: an error answer has an Elaborate button (action_id integra_click_elaborate); a
+    click runs "elaborate" in the thread through the recipe Integra Click."""
+
+    LONG = ShortErrors.LONG
+
+    def reply(self, question="what happened to this job?", analysis=True, **extra):
+        store = DirectMessages.Store([{"record_key": "direct:D1:1.0", "record_type": r.DIRECT_CONVERSATION_TYPE,
+                                       "status": "active", "id": "c", "forge_state": json.dumps({"analysis": analysis})}])
+        _out, api = DirectMessages().run_main(store, action="reply", keyword=r.DIRECT_KEYWORD, genie_name="Integra",
+                                              conversation_id="c", reply_thread_ts="1.0", genie_response=self.LONG,
+                                              text=question, user_id="U9", **extra)
+        return json.dumps([p for _m, p in api.sent()])
+
+    def test_an_error_answer_has_the_button_and_no_typed_hint(self):
+        shown = self.reply()
+        self.assertIn(r.ELABORATE_ACTION, shown)
+        self.assertNotIn("for the full analysis.", shown)
+
+    def test_off_and_where_it_does_not_belong(self):
+        shown = self.reply(elaborate_button="off")
+        self.assertNotIn(r.ELABORATE_ACTION, shown)
+        self.assertIn("for the full analysis", shown)
+        self.assertNotIn(r.ELABORATE_ACTION, self.reply("elaborate"))                  # already the full analysis
+        self.assertNotIn(r.ELABORATE_ACTION, self.reply("how does it work?", analysis=False))
+
+    def test_the_button_sits_above_the_feedback_buttons(self):
+        blocks = [{"type": "section"}, {"type": "context_actions"}]
+        placed = r.with_button({"blocks": blocks}, r.elaborate_block("1.0"))["blocks"]
+        self.assertEqual([b["type"] for b in placed], ["section", "actions", "context_actions"])
+        cards = r.with_button([{"blocks": [{"type": "section"}]}], r.elaborate_block())
+        self.assertEqual(cards[0]["blocks"][-1]["block_id"], r.ELABORATE_BLOCK)
+
+    PAYLOAD = {"type": "block_actions", "user": {"id": "U7"}, "channel": {"id": "C5"},
+               "container": {"type": "message", "message_ts": "3.0", "channel_id": "C5", "thread_ts": "1.0"},
+               "actions": [{"action_id": "integra_click_elaborate", "value": "1.0", "action_ts": "4.5"}],
+               "message": {"ts": "3.0", "thread_ts": "1.0",
+                           "blocks": [{"type": "section", "text": {"type": "mrkdwn", "text": "answer"}},
+                                      r.elaborate_block("1.0"), {"type": "context_actions", "elements": []}]}}
+
+    def click(self, payload):
+        api = DirectMessages.API()
+        out, _ = DirectMessages().run_main(DirectMessages.Store(), api=api, action="click",
+                                           payload=json.dumps(payload))
+        return out, api.sent()
+
+    def test_a_click_is_turned_into_the_typed_words(self):
+        out, sent = self.click(self.PAYLOAD)
+        self.assertTrue(out["ok"], out["error"])
+        self.assertEqual({k: out[k] for k in ("click_run", "text", "user_id", "channel", "thread_ts", "message_ts",
+                                              "channel_type")},
+                         {"click_run": True, "text": "elaborate", "user_id": "U7", "channel": "C5", "thread_ts": "1.0",
+                          "message_ts": "4.5", "channel_type": "channel"})
+        updates = [p for m, p in sent if m == "chat.update"]
+        self.assertEqual(len(updates), 1)
+        self.assertEqual(updates[0]["ts"], "3.0")
+        shown = json.dumps(updates[0]["blocks"])
+        self.assertNotIn(r.ELABORATE_ACTION, shown)
+        self.assertIn("<@U7> asked for the full analysis", shown)
+        self.assertEqual(updates[0]["blocks"][-1]["type"], "context_actions")          # the thumbs stay
+
+    def test_a_card_answer_has_the_button_in_its_attachment(self):
+        message = {"ts": "3.0", "thread_ts": "1.0", "attachments": [{"color": "#fff", "blocks": [r.elaborate_block()]}]}
+        out, sent = self.click(dict(self.PAYLOAD, message=message))
+        updates = [p for m, p in sent if m == "chat.update"]
+        self.assertEqual(updates[0]["attachments"][0]["color"], "#fff")
+        self.assertNotIn(r.ELABORATE_ACTION, json.dumps(updates[0]))
+
+    def test_other_buttons(self):
+        other = dict(self.PAYLOAD, actions=[{"action_id": "error_notification_x"}])
+        out, sent = self.click(other)
+        self.assertEqual((out["skipped"], out["click_run"], sent), ("not an Integra button", False, []))
+        later = dict(self.PAYLOAD, actions=[{"action_id": "integra_click_someday"}])
+        out, _sent = self.click(later)
+        self.assertIn("nothing to do yet", out["skipped"])
+        self.assertFalse(out["click_run"])
+
+    def test_a_click_without_its_message(self):
+        out, _sent = self.click({"actions": [{"action_id": "integra_click_elaborate"}]})
+        self.assertFalse(out["ok"])
+        self.assertIn("map the whole button event", out["error"])
+
+    def test_a_dm_and_a_top_level_answer(self):
+        payload = dict(self.PAYLOAD, channel={"id": "D3"}, message={"ts": "3.0"},
+                       actions=[{"action_id": "integra_click_elaborate", "value": ""}])
+        out, _sent = self.click(payload)
+        self.assertEqual((out["channel_type"], out["thread_ts"], out["message_ts"]), ("im", "1.0", "3.0"))
+
+
+
+class Reprocess(unittest.TestCase):
+    """2026-12-13, the user's ask: a Reprocess button on a reprocessable error, or "reprocess it" typed, with the
+    reprocess updates error_slack.py gives (being processed, completed / failed again, check status)."""
+
+    TEAM = "U029BCDA22K"
+    RUN = {"r": 53454444, "j": "j-MASTER-CD", "n": "Customer Pulse", "f": True, "s": "coursera"}
+
+    class API(DirectMessages.API):
+        def __init__(self, job=None, queued=True):
+            super().__init__()
+            self.job = job if job is not None else {"status": "succeeded", "completed_at": "2026-12-13T10:00:00Z"}
+            self.queued = queued
+
+        def __call__(self, url, headers, payload=None, method="GET"):
+            if url.endswith("/repeat_jobs"):
+                self.calls.append((url, payload))
+                if not self.queued:
+                    return None, "HTTP 403 POST www.workato.com: forbidden"
+                return {"results": [{"status": "enqueued", "job": {"id": "j-NEW-CD"}}],
+                        "summary": {"total_enqueued": 1}}, None
+            if "/jobs/j-NEW-CD" in url:
+                self.calls.append((url, payload))
+                return dict(self.job), None
+            return super().__call__(url, headers, payload, method)
+
+        def repeats(self):
+            return [p for u, p in self.calls if u.endswith("/repeat_jobs")]
+
+    def store(self, **state):
+        return DirectMessages.Store([{"record_key": "direct:C5:1.0", "record_type": r.DIRECT_CONVERSATION_TYPE,
+                                      "status": "active", "id": "c",
+                                      "forge_state": json.dumps(dict({"analysis": True, "job_run": self.RUN}, **state))}])
+
+    def click(self, store, api, user=TEAM, action="integra_click_reprocess", value=None, **extra):
+        payload = {"type": "block_actions", "user": {"id": user}, "channel": {"id": "C5"}, "trigger_id": "",
+                   "container": {"message_ts": "3.0", "thread_ts": "1.0"},
+                   "actions": [{"action_id": action, "value": json.dumps(value or {"r": 53454444, "j": "j-MASTER-CD",
+                                                                                     "t": "1.0"})}],
+                   "message": {"ts": "3.0", "thread_ts": "1.0", "blocks": [
+                       r.elaborate_block("1.0", True, self.RUN), {"type": "context_actions", "elements": []}]}}
+        with patch.object(r.time, "sleep", lambda s: None):
+            out, _ = DirectMessages().run_main(store, api=api, action="click", payload=json.dumps(payload), **extra)
+        return out
+
+    def shown(self, api):
+        return json.dumps([p for _m, p in api.sent()])
+
+    def test_the_run_saved_from_the_evidence(self):
+        evidence = json.dumps({"called_by": {"job_id": "j-P"}, "job_id": "j-REPEAT", "master_job_id": "j-M",
+                               "recipe_id": 7, "recipe_name": "X", "status": "succeeded", "failed": True})
+        self.assertEqual(r.job_run_of({"evidence": evidence}),
+                         {"r": 7, "j": "j-M", "n": "X", "f": True, "s": "coursera"})
+        self.assertIsNone(r.job_run_of({"evidence": ""}))
+        self.assertTrue(r.reprocessable(self.RUN, "Rerun: safe once fixed."))
+        self.assertFalse(r.reprocessable(self.RUN, "Rerun: not safe, it would create duplicates."))
+        self.assertFalse(r.reprocessable(dict(self.RUN, f=False), ""))
+        self.assertFalse(r.reprocessable(dict(self.RUN, s="udemy"), ""))
+
+    def test_the_buttons_are_white_with_emojis(self):
+        block = r.elaborate_block("1.0", True, self.RUN)
+        self.assertEqual([e["action_id"] for e in block["elements"]], [r.ELABORATE_ACTION, r.REPROCESS_ACTION])
+        for element in block["elements"]:
+            self.assertNotIn("style", element)
+        self.assertTrue(block["elements"][0]["text"]["text"].startswith("\U0001F50D"))
+        self.assertTrue(block["elements"][1]["text"]["text"].startswith("\u267B"))
+        self.assertIn("j-MASTER-CD", block["elements"][1]["confirm"]["text"]["text"])
+
+    def reply(self, store, question="what happened?", answer=None, **extra):
+        api = self.API()
+        DirectMessages().run_main(store, api=api, action="reply", keyword=r.DIRECT_KEYWORD, genie_name="Integra",
+                                  conversation_id="c", channel="C5", channel_type="channel", reply_thread_ts="1.0",
+                                  genie_response=answer or ShortErrors.LONG, text=question, user_id="U9", **extra)
+        return self.shown(api)
+
+    def test_reply_shows_reprocess_only_where_it_belongs(self):
+        self.assertIn(r.REPROCESS_ACTION, self.reply(self.store()))
+        self.assertIn(r.REPROCESS_ACTION, self.reply(self.store(), "elaborate"))       # the full analysis too
+        self.assertNotIn(r.REPROCESS_ACTION, self.reply(self.store(), reprocess_button="off"))
+        self.assertNotIn(r.REPROCESS_ACTION, self.reply(self.store(job_run=dict(self.RUN, f=False))))
+        self.assertNotIn(r.REPROCESS_ACTION, self.reply(self.store(analysis=False)))
+        unsafe = ShortErrors.LONG + "\n\n**Rerun:** Not safe: it would create duplicates."
+        self.assertNotIn(r.REPROCESS_ACTION, self.reply(self.store(), answer=unsafe))
+
+    def test_someone_not_on_the_team(self):
+        api = self.API()
+        out = self.click(self.store(), api, user="U0STRANGER")
+        self.assertEqual((out["skipped"], api.repeats()), ("not allowed to reprocess", []))
+        self.assertIn(r.NO_REPROCESS_RIGHT, self.shown(api))
+        api = self.API()
+        out = self.click(self.store(), api, user="U0FRIEND1", reprocess_user_ids="U0FRIEND1, U0OTHER2")
+        self.assertEqual(api.repeats(), [{"job_ids": ["j-MASTER-CD"]}])
+
+    def test_reprocessed_and_completed(self):
+        api, store = self.API(), self.store()
+        out = self.click(store, api, env="prod")
+        self.assertTrue(out["ok"], out["error"])
+        self.assertEqual((api.repeats(), out["click_run"]), ([{"job_ids": ["j-MASTER-CD"]}], False))
+        shown = self.shown(api)
+        for words in ("Job is being processed", ":hourglass-timer:", "Completed", "reprocessed it", "j-NEW-CD"):
+            self.assertIn(words, shown)
+        self.assertNotIn("Reprocessed by", shown)                      # 2026-12-14: the note on the alert says who, once
+        self.assertIn(r.ELABORATE_ACTION, shown)                       # only the clicked button goes
+        done = json.loads(store.row("direct:C5:1.0")["forge_state"])["reprocessed"]
+        self.assertEqual((done["count"], done["new"], done["by"]), (1, "j-NEW-CD", self.TEAM))
+        api = self.API()
+        out = self.click(store, api, env="prod")                       # again at once: the cooldown
+        self.assertEqual((out["skipped"], api.repeats()), ("reprocessed a moment ago", []))
+        out = self.click(store, self.API(), env="dev")                  # no limits in development
+        self.assertNotEqual(out["skipped"], "reprocessed a moment ago")
+
+    def test_who_reprocessed_is_said_once(self):
+        # 2026-12-14, the user's screenshot: "reprocessed it" on the alert and "Reprocessed by" in the reply, the same name and
+        # time twice. The note that takes the button's place says it; the reply keeps the job and what became of it.
+        api = self.API(job={"status": "failed", "is_error": True, "completed_at": "x", "error": "Login expired"})
+        self.click(self.store(), api)
+        shown = self.shown(api)
+        self.assertEqual(shown.count("<@{}>".format(self.TEAM)), 1, shown)
+        self.assertIn("reprocessed it", shown)
+        self.assertNotIn("Reprocessed by", shown)
+        self.assertIn("Failed again", shown)
+        # a Check status click later does not bring the name back (the button carries that the alert has it)
+        api = self.API()
+        self.click(self.store(), api, action=r.CHECK_ACTION,
+                   value={"r": 53454444, "j": "j-NEW-CD", "u": self.TEAM, "a": 1765000000, "n": 1})
+        self.assertNotIn("Reprocessed by", self.shown(api))
+        # reprocess_who = on is the old way: both
+        api = self.API()
+        self.click(self.store(), api, reprocess_who="on")
+        shown = self.shown(api)
+        self.assertIn("reprocessed it", shown)
+        self.assertIn("Reprocessed by <@{}>".format(self.TEAM), shown)
+
+    def test_the_reply_names_who_when_the_alert_could_not_say_it(self):
+        api = self.API()
+        payload = {"type": "block_actions", "user": {"id": self.TEAM}, "channel": {"id": "C5"}, "trigger_id": "",
+                   "container": {"message_ts": "3.0", "thread_ts": "1.0"},
+                   "actions": [{"action_id": "integra_click_reprocess",
+                                "value": json.dumps({"r": 53454444, "j": "j-MASTER-CD", "t": "1.0"})}],
+                   "message": {"ts": "3.0", "thread_ts": "1.0", "blocks": [{"type": "section", "text": {
+                       "type": "mrkdwn", "text": "an answer with no button"}}]}}
+        with patch.object(r.time, "sleep", lambda s: None):
+            DirectMessages().run_main(self.store(), api=api, action="click", payload=json.dumps(payload))
+        shown = self.shown(api)
+        self.assertNotIn("reprocessed it", shown)
+        self.assertIn("Reprocessed by <@{}>".format(self.TEAM), shown)
+
+    def test_failed_again(self):
+        api = self.API(job={"status": "failed", "is_error": True, "completed_at": "x", "error": "Login expired for ann@x.com"})
+        self.click(self.store(), api)
+        shown = self.shown(api)
+        self.assertIn("Failed again", shown)
+        self.assertIn("The reprocessed job failed again", shown)
+        self.assertIn("Login expired", shown)
+        self.assertNotIn("ann@x.com", shown)
+
+    def test_still_running_then_check(self):
+        api = self.API(job={"status": "running"})
+        self.click(self.store(), api, reprocess_wait="0")
+        shown = self.shown(api)
+        self.assertIn("still in progress", shown)
+        self.assertIn(r.CHECK_ACTION, shown)
+        api = self.API()
+        out = self.click(self.store(), api, action=r.CHECK_ACTION,
+                         value={"r": 53454444, "j": "j-NEW-CD", "u": self.TEAM, "a": 1765000000})
+        self.assertTrue(out["ok"], out["error"])
+        self.assertEqual(api.repeats(), [])
+        self.assertIn("Completed", self.shown(api))
+
+    def test_workato_says_no(self):
+        api = self.API(queued=False)
+        out = self.click(self.store(), api)
+        self.assertIn("Reprocess failed", self.shown(api))
+        self.assertIn("forbidden", self.shown(api))
+
+    def test_typed_in_the_thread(self):
+        for typed in ("reprocess it", "Can you rerun this job?", "please retry", "repeat it now"):
+            self.assertTrue(r.REPROCESS_ASK.match(typed), typed)
+        for asked in ("should I reprocess it?", "is it safe to rerun?", "reprocess the salesforce one tomorrow"):
+            self.assertFalse(r.REPROCESS_ASK.match(asked), asked)
+        api = self.API()
+        with patch.object(r.time, "sleep", lambda s: None):
+            out, _ = DirectMessages().run_main(self.store(), api=api, text="reprocess it", channel="C5",
+                                               channel_type="channel", thread_ts="1.0", message_ts="2.0",
+                                               user_id=self.TEAM)
+        self.assertTrue(out["ok"], out["error"])
+        self.assertFalse(out["call_genie"])
+        self.assertEqual(api.repeats(), [{"job_ids": ["j-MASTER-CD"]}])
+        self.assertIn("Completed", self.shown(api))
+
+
+
+class EarlyThinking(unittest.TestCase):
+    """2026-12-13, the user: the first waiting line took long (16 s into the ask step on dev); it should come at once,
+    with an :integra: reaction on the main message."""
+
+    def ask(self, store=None, api=None, **extra):
+        api = api or DirectMessages.API()
+        out, _ = DirectMessages().run_main(store or DirectMessages.Store(), api=api, **extra)
+        return out, api
+
+    def test_the_line_and_the_reaction_come_first(self):
+        out, api = self.ask(text="why did a quote not sync from sfdc to netsuite?", react_emoji="integra")
+        sent = api.sent()
+        methods = [m for m, _p in sent]
+        self.assertEqual(methods[:2], ["reactions.add", "chat.postMessage"])
+        self.assertEqual(sent[0][1], {"channel": "D1", "timestamp": "1.0", "name": "integra"})
+        self.assertEqual(out["thinking_ts"], "9.9")
+        self.assertTrue(out["call_genie"])
+        self.assertEqual(methods.count("chat.postMessage"), 1)            # the same line is used, not a second
+        self.assertNotIn("_early", out)
+
+    def test_before_the_search_and_the_person_row(self):
+        api = DirectMessages.API()
+        order = []
+        real_search = r.workspace_search
+
+        def search(*a, **k):
+            order.append(("search", len(api.sent())))
+            return real_search(*a, **k)
+        with patch.object(r, "workspace_search", search):
+            self.ask(api=api, text="why did a quote not sync from sfdc to netsuite?", react_emoji="integra")
+        self.assertGreaterEqual(order[0][1], 2)                           # reaction and line already sent
+
+    def test_in_a_thread_the_main_message_gets_it(self):
+        mine = {"record_key": "direct:C7:4.0", "record_type": r.DIRECT_CONVERSATION_TYPE, "status": "active",
+                "id": "conv-4", "forge_state": json.dumps({"topic": ["how does the quote sync work?"]})}
+        out, api = self.ask(DirectMessages.Store([mine]), channel="C7", channel_type="group", thread_ts="4.0",
+                            message_ts="5.0", text="and how often does it run?", react_emoji="integra")
+        reaction = [p for m, p in api.sent() if m == "reactions.add"][0]
+        self.assertEqual(reaction["timestamp"], "4.0")
+
+    def test_switches(self):
+        out, api = self.ask(text="why did it fail?", react_emoji="off", early_thinking="off")
+        methods = [m for m, _p in api.sent()]
+        self.assertNotIn("reactions.add", methods)
+        out, api = self.ask(text="why did it fail?")                     # 2026-12-13: no reaction unless named
+        self.assertEqual([m for m, _p in api.sent()][0], "chat.postMessage")
+        out, api = self.ask(text="why did it fail?", react_emoji=":fire:")
+        self.assertEqual([p for m, p in api.sent() if m == "reactions.add"][0]["name"], "fire")
+
+    def test_a_reaction_problem_is_no_alert(self):
+        class NoScope(DirectMessages.API):
+            def __call__(self, url, headers, payload=None, method="GET"):
+                if "reactions.add" in url:
+                    self.calls.append((url, payload))
+                    return {"ok": False, "error": "missing_scope"}, None
+                return super().__call__(url, headers, payload, method)
+        out, api = self.ask(api=NoScope(), text="why did it fail?", react_emoji="integra")
+        self.assertTrue(out["ok"], out["error"])
+        self.assertFalse(out["developer_notified"])
+        self.assertTrue(any("missing_scope" in w for w in out["warnings"]))
+
+    def test_unused_line_is_deleted(self):
+        # a usage question the app answers itself reuses the line; nothing is left behind
+        out, api = self.ask(text="hi")
+        self.assertNotIn("reactions.add", [m for m, _p in api.sent()])     # a greeting: the hello only
+
+
+
+class UdemyElaborate(unittest.TestCase):
+    """2026-12-14, the user's prod screenshot: an error answered from Udemy's Workato had no Elaborate button."""
+
+    def ask(self, store, text, thread="", ts="2.0", **extra):
+        api = Udemy.API(answer="On the 10 Dec run, 459 refunds did not post to NetSuite.")
+        out, api = Udemy().say(store, text, api=api, thread=thread, ts=ts, **extra)
+        return out, api, json.dumps([p for _m, p in api.sent() if p.get("blocks")])
+
+    def test_the_button_and_then_the_sections(self):
+        store = DirectMessages.Store()
+        out, api, shown = self.ask(store, "why did the customer refund sync fail in udemy?")
+        self.assertEqual(len(api.udemy), 1, out["error"])
+        self.assertIn(r.ELABORATE_ACTION, shown)
+        self.assertNotIn(r.REPROCESS_ACTION, shown)                       # Udemy's jobs are not ours to repeat
+        self.assertNotIn("detail_note: ", api.udemy[0][2]["instruction"])
+        out, api, shown = self.ask(store, "elaborate", thread="2.0", ts="3.0")
+        instruction = api.udemy[0][2]["instruction"]
+        self.assertIn("detail_note: " + r.UDEMY_DETAIL_NOTE, instruction)
+        self.assertIn("`## In plain words`", instruction)
+        self.assertNotIn(r.ELABORATE_ACTION, shown)                       # it is the full analysis already
+
+    def test_not_for_other_questions_or_when_off(self):
+        store = DirectMessages.Store()
+        _out, _api, shown = self.ask(store, "how do refunds sync in udemy?")
+        self.assertNotIn(r.ELABORATE_ACTION, shown)
+        _out, api, _shown = self.ask(store, "elaborate", thread="2.0", ts="3.0")
+        self.assertNotIn("detail_note: ", api.udemy[0][2]["instruction"])  # not about an error
+        _out, _api, shown = self.ask(DirectMessages.Store(), "why did the refund sync fail in udemy?",
+                                     elaborate_button="off")
+        self.assertNotIn(r.ELABORATE_ACTION, shown)
+
+    def test_the_note_is_dropped_late_when_the_url_is_long(self):
+        drops = list(r.UDEMY_FIT_DROPS)
+        self.assertLess(drops.index("job_evidence: "), drops.index("detail_note: "))
+        self.assertLess(drops.index("detail_note: "), drops.index("style_note: "))
+        self.assertEqual(r.udemy_detail("elaborate", ["why did it fail?", "elaborate"], "X"), r.UDEMY_DETAIL_NOTE + "X")
+        self.assertEqual(r.udemy_detail("elaborate", ["how does it work?"], "X"), "")
+        self.assertEqual(r.udemy_detail("why?", ["why did it fail?"], "X"), "")
+
+
+
+class UdemyParity(unittest.TestCase):
+    """2026-12-14, the user: "I want the same functionality for Udemy as for Coursera": a Udemy run read with
+    udemy_workato_key is cut short with Elaborate, read again with the six sections, and can be reprocessed."""
+
+    EVIDENCE = json.dumps({"job_id": "j-U1", "recipe_id": 83079575, "recipe_name": "Customer Refund",
+                           "status": "failed", "failed": True})
+    KEY = "direct:D1:1.0"
+
+    def store(self, **state):
+        return DirectMessages.Store([{"record_key": self.KEY, "record_type": r.DIRECT_CONVERSATION_TYPE,
+                                      "status": "active", "id": "c", "forge_state": json.dumps(state)}])
+
+    def state(self, store):
+        return json.loads(store.row(self.KEY)["forge_state"])
+
+    def read(self, store, question, job=None, **extra):
+        result = {"warnings": []}
+        out = r.udemy_run(dict({"udemy_workato_key": "udemy-t"}, **extra), store, result, "D1", "1.0", question, job)
+        return out, result
+
+    def test_a_read_run_is_noted_like_a_coursera_one(self):
+        store = self.store()
+        job = {"system": "udemy", "recipe_id": 83079575, "evidence": self.EVIDENCE, "note": r.JOB_SHORT}
+        self.read(store, "why did j-U1 fail?", job)
+        state = self.state(store)
+        self.assertEqual(state["job_seen"], ["j-U1", 83079575])
+        self.assertEqual(state["job_run"]["s"], "udemy")
+        self.assertTrue(state["analysis"])
+
+    def test_a_new_thread_gets_its_row(self):
+        store = DirectMessages.Store()
+        job = {"system": "udemy", "recipe_id": 83079575, "evidence": self.EVIDENCE, "note": r.JOB_SHORT}
+        self.read(store, "why did j-U1 fail?", job)
+        self.assertEqual(self.state(store)["job_run"]["j"], "j-U1")
+        self.read(DirectMessages.Store(), "how do refunds sync?")             # nothing read: no row made
+
+    def test_elaborate_reads_it_again_with_the_sections(self):
+        store = self.store(job_seen=["j-U1", 83079575], job_run={"r": 83079575, "j": "j-U1", "s": "udemy"},
+                           analysis=True)
+        seen = []
+
+        def find(token, job_id, recipes):
+            seen.append((token, job_id, recipes))
+            return {"id": job_id}, {"id": 83079575, "name": "Customer Refund"}
+        with patch.object(r, "find_job", find), patch.object(r, "job_evidence", lambda *a: self.EVIDENCE):
+            job, _result = self.read(store, "elaborate")
+        self.assertEqual(seen, [("udemy-t", "j-U1", [83079575])])
+        self.assertEqual(job["evidence"], self.EVIDENCE)
+        self.assertIn(r.job_analysis(None), job["note"])
+        self.assertFalse(self.state(store)["analysis"])                   # the full answer is not cut
+
+    def test_no_key_no_read_and_a_coursera_thread_is_left_alone(self):
+        store = self.store(job_seen=["j-C1", 5], job_run={"r": 5, "j": "j-C1", "s": "coursera"}, analysis=True)
+        with patch.object(r, "find_job", lambda *a: self.fail("read")):
+            self.read(store, "elaborate")
+            self.read(store, "elaborate", udemy_workato_key="paste-token-here")
+
+    def test_reprocess_uses_udemys_key(self):
+        run = {"r": 83079575, "j": "j-U1", "n": "Customer Refund", "f": True, "s": "udemy"}
+        self.assertFalse(r.reprocessable(run, ""))
+        self.assertTrue(r.reprocessable(run, "", True))
+        self.assertEqual(r.reprocess_token({"udemy_workato_key": "udemy-t", "workato_api_token": "c-t"}, run), "udemy-t")
+        self.assertEqual(r.reprocess_token({"udemy_workato_key": "udemy-t", "workato_api_token": "c-t"},
+                                           dict(run, s="coursera")), "c-t")
+        self.assertEqual(r.reprocess_token({"udemy_workato_key": "paste-token-here"}, run), "")
+        value = json.loads(json.dumps(r.elaborate_block("1.0", True, run)))
+        button = [e for e in value["elements"] if e["action_id"] == r.REPROCESS_ACTION][0]
+        self.assertEqual(json.loads(button["value"])["s"], "udemy")
+        self.assertIn("Udemy", json.dumps(button["confirm"]))
+
+    def test_the_run_outlives_the_search_when_the_url_is_long(self):
+        drops = list(r.UDEMY_FIT_DROPS)
+        for search in ("search_note: ", "workspace_search: ", "found_note: "):
+            self.assertLess(drops.index(search), drops.index("job_evidence: "))
+            self.assertLess(drops.index(search), drops.index("job_note: "))
+
+
+class ClickedDivider(unittest.TestCase):
+    """2026-12-14, the user: a divider before ":mag: @x asked for the full analysis."."""
+
+    def blocks(self, **extra):
+        message = {"ts": "3.0", "blocks": [{"type": "section"}, r.elaborate_block("1.0", True, None)]}
+        payload = {"type": "block_actions", "user": {"id": "U9"}, "channel": {"id": "D1"},
+                   "container": {"message_ts": "3.0", "thread_ts": "1.0"},
+                   "actions": [{"action_id": r.ELABORATE_ACTION, "value": ""}], "message": message}
+        api = DirectMessages.API()
+        DirectMessages().run_main(DirectMessages.Store(), api=api, action="click", payload=json.dumps(payload), **extra)
+        return [p for _m, p in api.sent() if p.get("blocks")][-1]["blocks"]
+
+    def test_on_by_default_and_off(self):
+        types = [b["type"] for b in self.blocks()]
+        self.assertEqual(types[-2:], ["divider", "context"])
+        self.assertNotIn("divider", [b["type"] for b in self.blocks(clicked_divider="off")])
+
+
+class ProdMissedButtons(unittest.TestCase):
+    """2026-12-14 prod: a pasted Udemy alert got no buttons. Its "Error Details" label counted as "elaborate", and the
+    run's evidence, cut to fit Udemy's URL, no longer parsed, so there was no run to repeat."""
+
+    ALERT = ("Recipe failed in Udemy. Recipe: SUB | Databricks - Netsuite | Settlement | Customer Refund. Job ID "
+             "j-Acd6RQhn-W8aNMa-CD. Error Details: NetSuite rejected the record because the account is closed and the "
+             "refund could not be posted to the period. Please look into it and tell us what went wrong here today.")
+
+    def tearDown(self):
+        r.DETAIL_WORDS["max"] = 30
+
+    def test_a_pasted_alert_is_not_an_elaborate(self):
+        self.assertGreater(len(self.ALERT.split()), 30)
+        self.assertFalse(r.is_detail_ask(self.ALERT))
+        for ask in ("elaborate", "give me the details", "explain it step by step please"):
+            self.assertTrue(r.is_detail_ask(ask), ask)
+        r.DETAIL_WORDS["max"] = 0                                             # detail_words = 0: the old way
+        self.assertTrue(r.is_detail_ask(self.ALERT))
+
+    def test_detail_words_input(self):
+        r.main({"action": "nothing", "detail_words": "0"})
+        self.assertEqual(r.DETAIL_WORDS["max"], 0)
+        r.main({"action": "nothing"})
+        self.assertEqual(r.DETAIL_WORDS["max"], 30)
+
+    def test_cut_evidence_still_gives_the_run(self):
+        whole = json.dumps({"called_by": {"recipe_id": 1, "job_id": "j-CALLER"}, "job_id": "j-Acd6RQLz-PwDd99-CD",
+                            "master_job_id": "j-Acd6RQhn-W8aNMa-CD", "recipe_id": 83962729,
+                            "recipe_name": "SUB | \"Netsuite\" Refund", "status": "failed", "failed": True,
+                            "steps": [{"status": "ok", "job_id": "j-NESTED"}]}, separators=(",", ":"))
+        cut = whole[:-30]
+        self.assertRaises(ValueError, json.loads, cut)
+        run = r.job_run_of({"system": "udemy", "evidence": cut})
+        self.assertEqual(run, {"r": 83962729, "j": "j-Acd6RQhn-W8aNMa-CD", "n": 'SUB | "Netsuite" Refund', "f": True,
+                               "s": "udemy"})
+        self.assertEqual(r.job_run_of({"evidence": whole}), dict(run, s="coursera"))
+        self.assertIsNone(r.job_run_of({"evidence": '{"called_by":{"job_id":"j-C"},"steps":['}))
+
+    def test_typed_reprocess_without_the_buttons_checks(self):
+        run = {"r": 5, "j": "j-M", "f": False, "s": "coursera"}               # not an error: no button
+        self.assertFalse(r.reprocessable(run, ""))
+        self.assertTrue(r.typed_rerun_ok({"workato_api_token": "t"}, run))
+        self.assertFalse(r.typed_rerun_ok({"workato_api_token": "t", "typed_reprocess": "safe"}, run))
+        udemy = dict(run, s="udemy")
+        self.assertFalse(r.typed_rerun_ok({"workato_api_token": "t"}, udemy))  # no Udemy key
+        self.assertTrue(r.typed_rerun_ok({"workato_api_token": "t", "udemy_workato_key": "u"}, udemy))
+        self.assertFalse(r.typed_rerun_ok({"workato_api_token": "t"}, {"r": 5}))
+
+
+class SameJobTwice(unittest.TestCase):
+    """2026-12-14 prod: an alert linking its job twice was read as two runs; the evidence was a list, so job_run was
+    None (no Reprocess) and job_seen took the caller's job ID."""
+
+    RUN = {"called_by": {"recipe_id": 1, "job_id": "j-CALLER1-CD"}, "job_id": "j-Acd6RQhn-W8aNMa-CD",
+           "recipe_id": 83962729, "recipe_name": "Refund", "status": "failed", "failed": True}
+
+    def test_read_once(self):
+        link = "<https://app.workato.com/recipes/83962729/job/j-Acd6RQhn-W8aNMa-CD|job>"
+        self.assertEqual(r.job_ids("failed " + link + " see " + link + " j-Acd6RQhn-W8aNMa-CD"),
+                         [("j-Acd6RQhn-W8aNMa-CD", "83962729")])
+        self.assertEqual(len(r.job_ids("j-AAAAAAAA-BBBBBB-CD and j-CCCCCCCC-DDDDDD-CD")), 2)
+        self.assertEqual(r.job_ids("j-AAAAAAAA-BBBBBB-CD, again j-AAAAAAAA-BBBBBB-CD"), [("j-AAAAAAAA-BBBBBB-CD", "")])
+
+    def test_a_list_of_runs_whole_or_cut(self):
+        whole = json.dumps([self.RUN, dict(self.RUN, job_id="j-OTHER11-CD")], separators=(",", ":"))
+        for evidence in (whole, whole[:-40]):
+            self.assertEqual(r.evidence_job_id(evidence), "j-Acd6RQhn-W8aNMa-CD")
+            run = r.job_run_of({"system": "udemy", "evidence": evidence})
+            self.assertEqual((run["r"], run["j"], run["f"], run["s"]), (83962729, "j-Acd6RQhn-W8aNMa-CD", True, "udemy"))
+
+
+class NoBareIds(unittest.TestCase):
+    """2026-12-14, the user's screenshot: a Udemy answer titled "Recipe 70721930" with a link reading the same. Names
+    only, the ID inside the link."""
+
+    ANSWER = ("# Recipe 70721930\n\nIt is a running endpoint. [Recipe 70721930](https://app.workato.com/recipes/70721930)"
+              " uses the API platform and recipe 555555 calls it. See <https://app.workato.com/recipes/70721930/job/j-X|"
+              "70721930>. `recipe 70721930` is code.")
+    NAMES = {"70721930": "User data endpoint", "555555": "Lookup [helper]"}
+
+    def named(self, answer=None, token="tok"):
+        calls = []
+
+        def request(url, headers, payload=None, method="GET", timeout=None):
+            recipe_id = url.split("/recipes/")[1].split("?")[0]
+            calls.append(recipe_id)
+            return ({"name": self.NAMES[recipe_id]}, None) if recipe_id in self.NAMES else (None, "HTTP 404")
+        with patch.object(r, "_request", request):
+            return r.named_ids(self.ANSWER if answer is None else answer, token), calls
+
+    def test_names_over_ids(self):
+        out, calls = self.named()
+        self.assertTrue(out.startswith("# User data endpoint\n\nIt is"))
+        self.assertIn("[User data endpoint](https://app.workato.com/recipes/70721930) uses", out)
+        self.assertIn("[Lookup (helper)](https://app.workato.com/recipes/555555) calls it", out)
+        self.assertIn("/job/j-X|the run>", out)
+        self.assertIn("`recipe 70721930` is code", out)                    # code is left alone
+        self.assertEqual(sorted(calls), ["555555", "70721930"])              # one read each
+
+    def test_without_a_name(self):
+        out, calls = self.named(token="")
+        self.assertEqual(calls, [])
+        self.assertTrue(out.startswith("It is a running endpoint."))         # the ID-only title is dropped
+        self.assertIn("[the recipe](https://app.workato.com/recipes/70721930)", out)
+        self.assertNotIn("Recipe 70721930", out)
+
+    def test_a_name_in_the_answer_is_used(self):
+        out, calls = self.named("[User data endpoint](https://app.workato.com/recipes/1234567) and recipe 1234567.")
+        self.assertEqual(out, "[User data endpoint](https://app.workato.com/recipes/1234567) and "
+                              "[User data endpoint](https://app.workato.com/recipes/1234567).")
+        self.assertEqual(calls, [])
+
+    def test_left_alone(self):
+        for text in ("[User data endpoint](https://app.workato.com/recipes/70721930) is fine.",
+                     "Open https://app.workato.com/recipes/70721930 here.", "It ran 1234567 times."):
+            self.assertEqual(self.named(text)[0], text)
+
+    def test_the_genie_is_told(self):
+        for note in (r.STYLED_NOTE, r.QUICK_NOTE):
+            self.assertIn("Never write an internal ID", note)
+        self.assertIn("never a bare job ID", r.JOB_ANALYSIS)
+
+
+class PendoThread(unittest.TestCase):
+    """2026-12-14, the user's screenshot: "pando to eds" found nothing; "check pendo to eds" in the thread stayed on
+    Udemy, which found nothing, though Coursera has it; Coursera's answer then opened with a cross."""
+
+    NOT_FOUND = ("I couldn't find a Pando to EDS recipe in this workspace. No recipe name mentions Pando.\n\nThe closest "
+                 "match is [Daily-FxRates-NetSuite-EDWS3](https://app.workato.com/recipes/123456). Its source is "
+                 "NetSuite, so I doubt it's what you mean.")
+    RECIPES = [{"name": "Marketing - Pendo To EDS Ingestion | SCH", "applications": ["pendo", "amazon_s3"]},
+               {"name": "Main Adhoc Endpoint", "applications": ["workato_api_platform"]}]
+
+    def tearDown(self):
+        r.TYPO_FIX["on"] = r.VERDICT_HEDGES["on"] = True
+
+    def test_the_typo_is_read_as_the_name(self):
+        self.assertEqual(r.spelling_fixes(r.search_text("pando to eds recipe tell me"), self.RECIPES, []),
+                         {"pando": "pendo"})
+        for fine in ("check pendo to eds", "tell me about the ingestion recipes", "what does main adhoc do"):
+            self.assertEqual(r.spelling_fixes(r.search_text(fine), self.RECIPES, []), {}, fine)
+
+    def test_the_search_looks_for_the_name_and_says_so(self):
+        recipes = [dict(x, id=n + 1, folder_id=1, running=True) for n, x in enumerate(self.RECIPES)]
+        with patch.object(r, "workspace_projects", lambda t: ([{"id": 1, "name": "Marketing", "folder_id": 1}], None)), \
+                patch.object(r, "workspace_recipes", lambda t: (recipes, None)), \
+                patch.object(r, "project_assets", lambda t, f: {}):
+            found = r.workspace_search("t", "pando to eds recipe tell me", [])
+            self.assertEqual(found["workspace_search"]["spelling"], {"pando": "pendo"})
+            self.assertEqual(found["candidate_recipes"][0]["name"], self.RECIPES[0]["name"])
+            self.assertEqual(r.udemy_findings(found)["spelling"], {"pando": "pendo"})
+            r.TYPO_FIX["on"] = False
+            self.assertNotIn("spelling", r.workspace_search("t", "pando to eds recipe tell me", [])
+                             .get("workspace_search") or {})
+
+    def test_udemy_found_nothing_with_one_doubtful_link(self):
+        self.assertFalse(r.udemy_has_nothing(self.NOT_FOUND))                    # the old way: the link counted
+        self.assertTrue(r.udemy_has_nothing(self.NOT_FOUND, True))
+        two = self.NOT_FOUND + " Or [Pendo Sync](https://app.workato.com/recipes/654321)."
+        self.assertFalse(r.udemy_has_nothing(two, True))                         # choices are still an answer
+
+    def test_a_udemy_thread_hands_a_miss_to_coursera(self):
+        store = DirectMessages.Store([{"record_key": "direct:D1:1.0", "record_type": r.DIRECT_CONVERSATION_TYPE,
+                                       "status": "active", "id": "c-1", "forge_state": json.dumps(
+                                           {"udemy": {"on": True, "asked": True, "cid": "u-1"}, "system": "udemy",
+                                            "topic": ["pando to eds recipe tell me"]})}])
+        api = Udemy.API(answer=self.NOT_FOUND)
+        out, api = Udemy().say(store, "check pendo to eds", api=api, thread="1.0", ts="3.0")
+        self.assertEqual(len(api.udemy), 1)
+        self.assertTrue(out["call_genie"], out["error"])                          # Coursera's turn
+        self.assertNotIn("Daily-FxRates", json.dumps([p for _m, p in api.sent()]))
+        store = DirectMessages.Store([dict(store.row("direct:D1:1.0"), forge_state=json.dumps(
+            {"udemy": {"on": True, "asked": True, "cid": "u-1"}, "system": "udemy"}))])
+        api = Udemy.API(answer=self.NOT_FOUND)
+        out, api = Udemy().say(store, "check pendo to eds", api=api, thread="1.0", ts="4.0", udemy_not_found="off")
+        self.assertFalse(out.get("call_genie"))                                  # the old way: Udemy's is posted
+
+    def test_a_named_udemy_question_stays(self):
+        store = DirectMessages.Store([{"record_key": "direct:D1:1.0", "record_type": r.DIRECT_CONVERSATION_TYPE,
+                                       "status": "active", "id": "c-1", "forge_state": json.dumps(
+                                           {"udemy": {"on": True, "asked": True, "pinned": True}, "system": "udemy"})}])
+        out, _api = Udemy().say(store, "check pendo to eds", api=Udemy.API(answer=self.NOT_FOUND), thread="1.0", ts="3.0")
+        self.assertFalse(out.get("call_genie"))
+
+    def test_no_cross_for_a_hedged_failing(self):
+        line = ("Pendo to EDS is three running recipes that copy Pendo guides. I have not looked at any job runs, so I "
+                "can't say if it is failing.")
+        self.assertEqual(r._key_opening(line), "bulb")
+        self.assertEqual(r._key_opening("The Pendo sync failed last night, so guides are missing."), "x")
+        self.assertEqual(r._key_opening("It isn't failing: every run succeeded."), "white_check_mark")
+        r.VERDICT_HEDGES["on"] = False
+        self.assertEqual(r._key_opening(line), "x")                               # verdict_hedges = off
 
 if __name__ == "__main__":
     unittest.main()

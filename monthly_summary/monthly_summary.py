@@ -11,7 +11,7 @@ WHAT THE EMAIL SAYS, top to bottom (the default order; see section_order)
     hero        the month, and its three numbers -- always first
     tiles       people active, check-ins, activities, new members, volume: the numbers,
                 straight after the hero
-    brief       a headline and two or three sentences written by Azure OpenAI from the
+    brief       a headline and two or three sentences written by OpenAI from the
                 month's figures, the activities it names picked out in a dark shade of
                 their bar's colour in the check-ins chart -- or a plain template when the
                 model is unavailable or says something the figures do not support (see
@@ -118,8 +118,8 @@ coloured band, which is how the email looks with no images at all.
 Input schema:
     workato_dev_api       Workato API token                              (required)
     slack_bot_token       xoxb- token with users:read and users:read.email (for recipients)
-    azure_api_key         Azure OpenAI key, for the "in brief" paragraph  (optional)
-    azure_url             override the deployment URL                     (optional)
+    azure_api_key         OpenAI key (old input name), for the "in brief" paragraph  (optional)
+    azure_url             override the endpoint URL; an old Azure URL is ignored     (optional)
     channel_name          shown in the email, without the #  (default plank-you-very-much)
     channel_url           link behind the "Join" button                   (optional)
     month                 blank = this month so far | previous | YYYY-MM  (optional)
@@ -198,8 +198,17 @@ RECORDS_URL = "https://data-tables.workato.com/api/v1/tables/{}/records".format(
 SLACK_USER_URL = "https://slack.com/api/users.info"
 SLACK_MEMBERS_URL = "https://slack.com/api/conversations.members"
 MEMBER_PAGES = 50           # 200 a page: a channel of ten thousand, far past any here
-AZURE_URL = ("https://cour-servicenow-1.openai.azure.com/openai/deployments/"
-             "gpt-4o/chat/completions?api-version=2024-10-21")
+# The "in brief" paragraph calls OpenAI's Responses API. The step inputs keep their old
+# Azure names (azure_api_key, azure_url): azure_api_key now carries the OpenAI key.
+OPENAI_URL = "https://api.openai.com/v1/responses"
+AZURE_URL = OPENAI_URL          # alias: anything that still names AZURE_URL keeps working
+OPENAI_MODEL = "gpt-5.4-mini"
+# The brief is prose, so it gets no reasoning and keeps its temperature. The exact calls
+# (temperature 0.3 or less) get a little reasoning and no temperature. Reasoning tokens
+# count against max_output_tokens, so those calls are given room on top of their answer.
+OPENAI_EXACT_EFFORT = "low"
+OPENAI_PROSE_EFFORT = "none"
+OPENAI_REASONING_ROOM = 500
 HTTP_TIMEOUT = 30
 DEFAULT_TZ_OFFSET = -7 * 3600          # as spotter.py: the channel's local date
 DEFAULT_CHANNEL_NAME = "plank-you-very-much"
@@ -2052,7 +2061,7 @@ def challengers_of(posts, accepts, holders, rows, start, end, finished, show_nam
             "top": ranked[:CHALLENGERS_SHOWN], "sweep": sweep, "challenges": challenges}
 
 
-# --------------------------------------------------------------- "in brief" (Azure)
+# --------------------------------------------------------------- "in brief" (OpenAI)
 
 BRIEF_SYSTEM = (
     "You write the opening paragraph of a monthly company-wide email about an internal "
@@ -2200,29 +2209,77 @@ def template_brief(ctx):
 
 
 class Azure(object):
+    """The "in brief" call, on OpenAI's Responses API. Still named Azure (and the step inputs
+    still say azure_api_key and azure_url) so the recipe and the callers keep their names."""
+
     def __init__(self, api_key, url=None):
-        self.url = url or AZURE_URL
-        self.api_key = str(api_key or "").strip()
+        key = str(api_key or "").strip()
+        if key.lower().startswith("bearer "):
+            key = key[7:].strip()          # accept the key pasted with its "Bearer " prefix
+        self.api_key = key
+        # An old Azure url left in the recipe would point at the dead endpoint: ignore it.
+        self.url = url if url and "azure" not in str(url).lower() else OPENAI_URL
+        self.headers = {"Authorization": "Bearer " + key, "Content-Type": "application/json"}
         self.error = ""
+        # Set once the model has refused the first request shape: every later call then goes
+        # straight to the plain shape instead of failing first.
+        self.plain = False
+
+    def _payload(self, system, user, temperature, max_tokens):
+        exact = temperature <= 0.3
+        if "json" not in user.lower():
+            user += "\n\nReturn JSON only."      # JSON mode refuses a prompt that never says it
+        payload = {"model": OPENAI_MODEL, "instructions": system, "input": user, "store": False,
+                   "text": {"format": {"type": "json_object"}}}
+        if exact or self.plain:
+            payload["reasoning"] = {"effort": OPENAI_EXACT_EFFORT}
+            payload["max_output_tokens"] = max_tokens + OPENAI_REASONING_ROOM
+        else:
+            payload["reasoning"] = {"effort": OPENAI_PROSE_EFFORT}
+            payload["temperature"] = temperature
+            payload["max_output_tokens"] = max(16, max_tokens)
+        return payload
+
+    @staticmethod
+    def _text(body):
+        """The answer's text: every output_text part of every message item, joined."""
+        if isinstance(body.get("output_text"), str) and body["output_text"]:
+            return body["output_text"]
+        parts = []
+        for item in body.get("output") or []:
+            if isinstance(item, dict) and item.get("type") == "message":
+                for part in item.get("content") or []:
+                    if isinstance(part, dict) and part.get("type") == "output_text":
+                        parts.append(part.get("text") or "")
+        return "".join(parts)
 
     def chat(self, system, user, temperature=0.7, max_tokens=400):
         if not self.api_key:
             self.error = "azure_api_key is blank"
             return None
-        payload = {"messages": [{"role": "system", "content": system},
-                                {"role": "user", "content": user}],
-                   "temperature": temperature, "max_tokens": max_tokens,
-                   "response_format": {"type": "json_object"}}
-        body, error, _ = http_json(
-            self.url, {"api-key": self.api_key, "Content-Type": "application/json"}, payload)
+        payload = self._payload(system, user, temperature, max_tokens)
+        body, error, status = http_json(self.url, self.headers, payload)
+        if error and status == 400 and not self.plain:
+            # Most likely a parameter this model does not take. Once, and for good: reasoning
+            # on, no temperature.
+            self.plain = True
+            payload = self._payload(system, user, temperature, max_tokens)
+            body, error, status = http_json(self.url, self.headers, payload)
         if error:
-            self.error = "azure " + error
+            self.error = "openai " + error
             return None
-        try:
-            return body["choices"][0]["message"]["content"]
-        except (KeyError, IndexError, TypeError):
-            self.error = "azure: unexpected response shape"
+        if not isinstance(body, dict):
+            self.error = "openai: unexpected response shape"
             return None
+        if body.get("error"):
+            self.error = "openai: " + str(body["error"])[:200]
+            return None
+        text = self._text(body)
+        if not text:
+            why = (body.get("incomplete_details") or {}).get("reason") or body.get("status")
+            self.error = "openai: no text in the response ({})".format(why)
+            return None
+        return text
 
 
 def check_brief(text, facts_text, limit=600):
@@ -4305,7 +4362,7 @@ def cli():
     payload["show_photos"] = not payload.pop("no_photos")
     payload["workato_dev_api"] = os.environ.get("WORKATO_API_TOKEN", "")
     payload["slack_bot_token"] = os.environ.get("SLACK_BOT_TOKEN", "")
-    payload["azure_api_key"] = os.environ.get("AZURE_API_KEY", "")
+    payload["azure_api_key"] = os.environ.get("OPENAI_API_KEY") or os.environ.get("AZURE_API_KEY", "")
     result = main(payload)
     page = result.pop("html", "")
     if out and page:

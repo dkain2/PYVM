@@ -491,6 +491,115 @@ class SaveEmailInTheStep(unittest.TestCase):
         self.assertFalse(any("email" in w for w in result["warnings"]))
 
 
+def reply_body(text):
+    """What POST /v1/responses returns: a reasoning item, then the message."""
+    return {"status": "completed", "output": [
+        {"type": "reasoning", "summary": []},
+        {"type": "message", "role": "assistant",
+         "content": [{"type": "output_text", "text": text}]}]}
+
+
+class OpenAIResponsesCalls(unittest.TestCase):
+    """The model call: right url, bearer key, Responses payload, text read back out."""
+
+    def run_chat(self, answers, key="sk-test", url=None, **chat_kw):
+        sent = []
+        answers = list(answers)
+
+        def post(u, headers, payload, timeout=0):
+            sent.append((u, headers, payload))
+            return answers.pop(0)
+
+        saved = spotter._post_json
+        spotter._post_json = post
+        try:
+            llm = spotter.Azure(key, url)
+            reply = llm.chat("system text", "user text", **chat_kw)
+        finally:
+            spotter._post_json = saved
+        return llm, reply, sent
+
+    def test_posts_to_the_responses_endpoint_with_a_bearer_key(self):
+        llm, reply, sent = self.run_chat([(reply_body("Hi."), None)])
+        self.assertEqual(reply, "Hi.")
+        self.assertEqual(sent[0][0], "https://api.openai.com/v1/responses")
+        self.assertEqual(sent[0][1]["Authorization"], "Bearer sk-test")
+        self.assertNotIn("api-key", sent[0][1])
+
+    def test_a_key_pasted_with_bearer_is_not_doubled(self):
+        llm, _, sent = self.run_chat([(reply_body("Hi."), None)], key="Bearer sk-test")
+        self.assertEqual(sent[0][1]["Authorization"], "Bearer sk-test")
+        self.assertEqual(llm.api_key, "sk-test")
+
+    def test_the_old_azure_url_is_ignored(self):
+        old = "https://cour-servicenow-1.openai.azure.com/openai/deployments/gpt-4o/chat/completions"
+        _, _, sent = self.run_chat([(reply_body("Hi."), None)], url=old)
+        self.assertEqual(sent[0][0], spotter.OPENAI_URL)
+
+    def test_a_non_azure_url_is_used(self):
+        _, _, sent = self.run_chat([(reply_body("Hi."), None)], url="https://proxy.example/v1/responses")
+        self.assertEqual(sent[0][0], "https://proxy.example/v1/responses")
+
+    def test_extraction_gets_json_mode_low_effort_and_room_to_think(self):
+        _, reply, sent = self.run_chat([(reply_body('{"a": 1}'), None)], json_mode=True,
+                                       temperature=0, max_tokens=700)
+        payload = sent[0][2]
+        self.assertEqual(payload["model"], spotter.OPENAI_MODEL)
+        self.assertEqual(payload["instructions"], "system text")
+        self.assertIn("Return JSON only", payload["input"])      # the user text never said JSON
+        self.assertEqual(payload["text"], {"format": {"type": "json_object"}})
+        self.assertEqual(payload["reasoning"], {"effort": "low"})
+        self.assertGreater(payload["max_output_tokens"], 700)
+        self.assertNotIn("temperature", payload)
+        self.assertFalse(payload["store"])
+        self.assertEqual(reply, '{"a": 1}')
+
+    def test_prose_gets_temperature_and_no_reasoning(self):
+        _, _, sent = self.run_chat([(reply_body("Nice."), None)], temperature=1.0, max_tokens=60)
+        payload = sent[0][2]
+        self.assertEqual(payload["reasoning"], {"effort": "none"})
+        self.assertEqual(payload["temperature"], 1.0)
+        self.assertEqual(payload["max_output_tokens"], 60)
+        self.assertNotIn("text", payload)
+        for gone in ("presence_penalty", "frequency_penalty", "messages", "max_tokens"):
+            self.assertNotIn(gone, payload)
+
+    def test_a_rejected_parameter_retries_once_in_the_plain_shape_and_remembers(self):
+        refused = (None, "HTTP 400 POST api.openai.com: Unsupported parameter: 'temperature'")
+        llm, reply, sent = self.run_chat([refused, (reply_body("Nice."), None),
+                                          (reply_body("Again."), None)], temperature=1.0)
+        self.assertEqual(reply, "Nice.")
+        self.assertEqual(llm.calls, 1)                              # one chat, one call
+        self.assertNotIn("temperature", sent[1][2])
+        self.assertEqual(sent[1][2]["reasoning"], {"effort": "low"})
+        self.assertEqual(llm.errors, [])
+
+    def test_other_failures_are_not_retried(self):
+        llm, reply, sent = self.run_chat([(None, "HTTP 401 POST api.openai.com: bad key")])
+        self.assertIsNone(reply)
+        self.assertEqual(len(sent), 1)
+        self.assertEqual(len(llm.errors), 1)
+        self.assertTrue(llm.errors[0].startswith("openai HTTP 401"))
+
+    def test_out_of_tokens_before_any_text_is_an_error_not_an_empty_reply(self):
+        body = {"status": "incomplete", "incomplete_details": {"reason": "max_output_tokens"},
+                "output": [{"type": "reasoning", "summary": []}]}
+        llm, reply, _ = self.run_chat([(body, None)])
+        self.assertIsNone(reply)
+        self.assertIn("max_output_tokens", llm.errors[0])
+
+    def test_text_spread_over_several_parts_is_joined(self):
+        body = {"output": [{"type": "message", "content": [
+            {"type": "output_text", "text": "One. "}, {"type": "output_text", "text": "Two."}]}]}
+        _, reply, _ = self.run_chat([(body, None)])
+        self.assertEqual(reply, "One. Two.")
+
+    def test_the_key_gate_for_milestone_lines(self):
+        self.assertTrue(spotter.Azure("sk-test").api_key)
+        self.assertFalse(spotter.Azure("").api_key)
+        self.assertEqual(spotter.milestone_line(spotter.Azure(""), {}, 0), "")
+
+
 if __name__ == "__main__":
     random.seed(0)
     unittest.main(verbosity=2)

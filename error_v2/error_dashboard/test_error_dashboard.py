@@ -6,7 +6,7 @@ Tests for error_dashboard.py. Run them before and after any change:
     python3 -m unittest test_error_dashboard.TestFetch    # one group
 
 Nothing here touches the network: http_json is replaced by a fake that answers like the data tables API (positional
-rows, 200 a page, continuation tokens, the Date filter), the Workato recipes API and Azure, and records every call.
+rows, 200 a page, continuation tokens, the Date filter), the Workato recipes API and OpenAI, and records every call.
 Standard library only. The test workspace (world()) is 12 weeks of a few recipes with known shapes: steady, spike,
 rising, new, gone quiet, easing, a batch loader, and deferred rows.
 
@@ -20,7 +20,7 @@ THE GROUPS
     TestTrendStatus  new, spike, rising, easing, chronic, steady, quiet
     TestForecast     flat, linear and spiky series; never negative; the latest period kept; the daily split
     TestScoreAndInsights   the health score and the insights
-    TestAI           Azure gets redacted facts, its summary is shown, a bad answer falls back
+    TestAI           OpenAI gets redacted facts, its summary is shown, a bad answer falls back
     TestRender       every section renders, escaping, the size guard and html_full, hover, detail levels
     TestOutputs      subject, text, slack, summary_json, top lists, skip_if_empty
     TestNeverFails   bad inputs give ok = false with an html, never an exception
@@ -32,6 +32,7 @@ import json
 import os
 import re
 import sys
+import time
 import unittest
 from datetime import date, timedelta
 
@@ -111,7 +112,7 @@ def matches(row, where):
 
 
 class FakeAPI:
-    """http_json stand-in: the data tables query API, the Workato recipes API and Azure."""
+    """http_json stand-in: the data tables query API, the Workato recipes API and OpenAI."""
 
     def __init__(self, rows, refuse_filter=False, max_limit=200, recipes=None, azure=None, table_error=None,
                  page_error_at=None, no_token=False):
@@ -126,8 +127,8 @@ class FakeAPI:
             return self.query(payload)
         if "openai" in url:
             if self.azure is None:
-                return None, "azure 500: down"
-            return {"choices": [{"message": {"content": self.azure}}]}, None
+                return None, "api.openai.com 500: down"
+            return {"output": [{"type": "message", "content": [{"type": "output_text", "text": self.azure}]}]}, None
         match = re.search(r"/recipes/(\d+)", url)
         if match and method == "GET":
             rid = match.group(1)
@@ -635,29 +636,30 @@ class TestAI(Base):
         self.assertIn("background:{};border:1px solid #BBF7D0".format(dash.GOOD_SOFT), out["html"][actions - 400:actions])
         self.assertIn(">1</span>", out["html"][actions:actions + 600])               # the steps are numbered
         call = next(c for c in fake.calls if "openai" in c["url"])
-        sent = call["payload"]["messages"][1]["content"]
+        self.assertEqual(call["url"], dash.OPENAI_URL)
+        sent = call["payload"]["input"]
         self.assertNotIn("jane.doe@coursera.org", sent)
         self.assertNotIn("123456789", sent)
-        self.assertEqual(call["headers"]["api-key"], "key")
+        self.assertEqual(call["headers"]["Authorization"], "Bearer key")
 
     def test_bad_answer_falls_back(self):
         out = self.run_api(FakeAPI(self.world, azure="not json at all"), azure_api_key="key")
         self.assertTrue(out["ok"])
         self.assertFalse(out["ai_used"])
-        self.assertTrue(any("azure" in w for w in out["warnings"]))
+        self.assertTrue(any("openai" in w for w in out["warnings"]))
         self.assertNotIn("Executive summary", out["html"])
 
     def test_azure_down_and_ai_off(self):
         out = self.run_api(FakeAPI(self.world, azure=None), azure_api_key="key")
         self.assertTrue(out["ok"])
-        self.assertTrue(any("azure: azure 500" in w for w in out["warnings"]))
+        self.assertTrue(any("openai: api.openai.com 500" in w for w in out["warnings"]))
         fake = FakeAPI(self.world, azure=self.ANSWER)
         self.run_api(fake, azure_api_key="key", ai="no")
         self.assertFalse(any("openai" in c["url"] for c in fake.calls))
 
 
     def test_azure_failures_are_captured_and_the_dashboard_still_goes_out(self):
-        cases = (("down", FakeAPI(self.world, azure=None), "azure 500"),
+        cases = (("down", FakeAPI(self.world, azure=None), "api.openai.com 500"),
                  ("not json", FakeAPI(self.world, azure="sorry, no"), "not the JSON asked for"),
                  ("no summary", FakeAPI(self.world, azure=json.dumps({"headline": "x"})), "not the JSON asked for"))
         for label, fake, expected in cases:
@@ -692,6 +694,136 @@ class TestAI(Base):
         out = self.run_api(FakeAPI(self.world, azure=None))                    # no key: AI was never asked for
         self.assertEqual(out["ai_error"], "")
         self.assertNotIn("could not be built this time", out["html"])
+
+
+class TestOpenAIResponses(unittest.TestCase):
+    OK = {"output": [{"type": "message", "content": [{"type": "output_text", "text": "{\"summary\": \"x\"}"}]}]}
+
+    def setUp(self):
+        self.original = dash.http_json
+        self.calls = []
+        self.replies = []
+        dash.http_json = self.fake
+
+    def tearDown(self):
+        dash.http_json = self.original
+
+    def fake(self, method, url, headers, payload=None, timeout=12):
+        self.calls.append({"method": method, "url": url, "headers": headers, "payload": payload, "timeout": timeout})
+        return self.replies.pop(0)
+
+    def call(self, key="sk-1", url=dash.OPENAI_URL, temperature=0.2, max_tokens=900, budget=30, user="facts"):
+        return dash.openai_responses(url, key, "system words", user, temperature, max_tokens, time.time() + budget)
+
+    def test_request_shape_and_bearer_key(self):
+        self.replies = [(self.OK, None)]
+        text, err = self.call(key="Bearer sk-1 ")
+        self.assertIsNone(err)
+        self.assertEqual(text, "{\"summary\": \"x\"}")
+        c = self.calls[0]
+        self.assertEqual((c["method"], c["url"]), ("POST", "https://api.openai.com/v1/responses"))
+        self.assertEqual(c["headers"], {"Authorization": "Bearer sk-1", "Content-Type": "application/json"})
+        p = c["payload"]
+        self.assertEqual(p["model"], "gpt-5.4-mini")
+        self.assertEqual(p["instructions"], "system words")
+        self.assertEqual(p["store"], False)
+        self.assertEqual(p["text"], {"format": {"type": "json_object"}})
+        self.assertIn("json", p["input"].lower())                       # the word json is added when missing
+        self.assertTrue(p["input"].startswith("facts"))
+        self.assertNotIn("messages", p)
+
+    def test_json_word_not_added_twice(self):
+        self.replies = [(self.OK, None)]
+        self.call(user='{"json": 1}')
+        self.assertEqual(self.calls[0]["payload"]["input"], '{"json": 1}')
+
+    def test_exact_temperature_gets_low_effort_room_and_no_temperature(self):
+        self.replies = [(self.OK, None)]
+        self.call(temperature=0.2, max_tokens=900)
+        p = self.calls[0]["payload"]
+        self.assertEqual(p["reasoning"], {"effort": "low"})
+        self.assertNotIn("temperature", p)
+        self.assertEqual(p["max_output_tokens"], 1400)
+
+    def test_loose_temperature_gets_no_reasoning_and_keeps_temperature(self):
+        self.replies = [(self.OK, None)]
+        self.call(temperature=0.8, max_tokens=900)
+        p = self.calls[0]["payload"]
+        self.assertEqual(p["reasoning"], {"effort": "none"})
+        self.assertEqual(p["temperature"], 0.8)
+        self.assertEqual(p["max_output_tokens"], 900)
+        self.replies = [(self.OK, None)]
+        self.call(temperature=0.8, max_tokens=4)
+        self.assertEqual(self.calls[1]["payload"]["max_output_tokens"], 16)
+
+    def test_text_parsing(self):
+        two = {"output": [{"type": "reasoning", "summary": []},
+                          {"type": "message", "content": [{"type": "output_text", "text": "a"},
+                                                          {"type": "refusal", "refusal": "no"},
+                                                          {"type": "output_text", "text": "b"}]}]}
+        self.assertEqual(dash.openai_text(two), "ab")
+        self.assertEqual(dash.openai_text({"output_text": "whole", "output": []}), "whole")
+        self.assertEqual(dash.openai_text({}), "")
+
+    def test_incomplete_without_text_is_an_error(self):
+        self.replies = [({"status": "incomplete", "incomplete_details": {"reason": "max_output_tokens"},
+                          "output": [{"type": "reasoning", "summary": []}]}, None)]
+        text, err = self.call()
+        self.assertIsNone(text)
+        self.assertTrue(err.startswith("openai: no text"), err)
+        self.assertIn("max_output_tokens", err)
+
+    def test_api_error_body_and_odd_body(self):
+        self.replies = [({"error": {"message": "bad"}}, None)]
+        self.assertTrue(self.call()[1].startswith("openai: "))
+        self.replies = [(["x"], None)]
+        self.assertEqual(self.call()[1], "openai: unexpected response shape")
+
+    def test_a_400_is_retried_once_in_the_plain_shape(self):
+        self.replies = [(None, "api.openai.com 400: unsupported parameter"), (self.OK, None)]
+        text, err = self.call(temperature=0.8)
+        self.assertIsNone(err)
+        self.assertEqual(len(self.calls), 2)
+        first, second = (c["payload"] for c in self.calls)
+        self.assertIn("temperature", first)
+        self.assertEqual(second["reasoning"], {"effort": "low"})
+        self.assertNotIn("temperature", second)
+        self.assertEqual(second["max_output_tokens"], 1400)
+
+    def test_a_second_400_is_an_error_after_one_retry(self):
+        self.replies = [(None, "api.openai.com 400: a"), (None, "api.openai.com 400: b")]
+        text, err = self.call()
+        self.assertEqual(len(self.calls), 2)
+        self.assertEqual(err, "openai: api.openai.com 400: b")
+
+    def test_other_errors_are_not_retried(self):
+        for error in ("api.openai.com 500: down", "api.openai.com 401: bad key", "api.openai.com: TimeoutError: slow"):
+            self.calls = []
+            self.replies = [(None, error)]
+            text, err = self.call()
+            self.assertEqual(len(self.calls), 1, error)
+            self.assertEqual(err, "openai: " + error)
+
+    def test_no_retry_without_three_seconds_left(self):
+        self.replies = [(None, "api.openai.com 400: x")]
+        text, err = self.call(budget=2)
+        self.assertEqual(len(self.calls), 1)
+        self.assertIn("400", err)
+
+    def test_old_azure_or_empty_url_is_ignored(self):
+        for url in ("https://cour-servicenow-1.openai.azure.com/openai/deployments/gpt-4o/chat/completions?api-version=2024-10-21",
+                    "", None, "https://X.OPENAI.AZURE.COM/y"):
+            self.calls = []
+            self.replies = [(self.OK, None)]
+            self.call(url=url)
+            self.assertEqual(self.calls[0]["url"], dash.OPENAI_URL, url)
+        self.replies = [(self.OK, None)]
+        self.call(url="https://proxy.example.com/v1/responses")
+        self.assertEqual(self.calls[-1]["url"], "https://proxy.example.com/v1/responses")
+
+    def test_defaults(self):
+        self.assertEqual(dash.settings({})[0]["azure_url"], dash.OPENAI_URL)
+        self.assertEqual(dash.AZURE_URL, dash.OPENAI_URL)
 
 
 # -------------------------------------------------------------------------------------------------- render

@@ -6,7 +6,7 @@ This step takes those same parameters, plus two keys:
 
     workato_api_token   reads the error log data table ("Error Notification - TBL") and the
                         failing job and recipe through the Workato API
-    azure_api_key       writes the plain-language and technical explanation (Azure OpenAI)
+    azure_api_key       writes the plain-language and technical explanation (OpenAI)
 
 and returns `html` (the email body) and `subject`. Everything else is optional and has a
 default. Any setting can also be given in `config_json`; a filled-in input wins over it.
@@ -15,7 +15,7 @@ THREE LOOKS (input `look`). new (also called detailed) is the default, described
 quieter one-column email (below); old is the email of the old recipe. All three read the same lookups, so the logged row,
 the retry and alert_json (the Slack step's input) do not depend on the look.
 
-AI ON / OFF (input `ai`, near the top of the inputs). Blank or on: Azure OpenAI writes the explanation and decides whether a
+AI ON / OFF (input `ai`, near the top of the inputs). Blank or on: OpenAI writes the explanation and decides whether a
 re-run would help (it needs azure_api_key). off: no AI at all. Azure is never called, the email and the Slack alert are still
 written in full from the built-in playbook, and the error's own words decide the retry (RETRY KEYWORDS, below).
 
@@ -61,7 +61,7 @@ drops some.
               error a success), retry success; if there is room: times seen before, success rate, and failed at
               (only when `flow` is not shown)
     story     "In plain words" (for the business) and "Under the hood" (for engineers),
-              likely causes and next steps. From Azure OpenAI, or the built-in playbook.
+              likely causes and next steps. From OpenAI, or the built-in playbook.
     signals   things worth knowing: repeated IDs in the failed rows, recurrence, the same
               error in other recipes, recipe edited recently, recent runs with errors, past fixes
     history   this recipe's failures in the error log table: same type vs other errors,
@@ -172,8 +172,16 @@ except ImportError:  # Python < 3.9
 
 VERSION = "2.2.0"
 
-AZURE_URL = ("https://cour-servicenow-1.openai.azure.com/openai/deployments/"
-             "gpt-4o/chat/completions?api-version=2024-10-21")
+# The model call goes to OpenAI's Responses API. The inputs keep their old Azure names (azure_api_key now carries the
+# OpenAI key, azure_url the endpoint) so no recipe has to change.
+OPENAI_URL = "https://api.openai.com/v1/responses"
+OPENAI_MODEL = "gpt-5.4-mini"
+OPENAI_EXACT_EFFORT = "low"          # temperature <= 0.3: the answer is JSON that must be exact, so a little reasoning
+OPENAI_PROSE_EFFORT = "none"         # a warmer temperature: no reasoning, so temperature works
+OPENAI_REASONING_ROOM = 500          # reasoning tokens count against max_output_tokens: room on top of the answer
+OPENAI_EXACT_MAX_TEMPERATURE = 0.3
+OPENAI_RETRY_MIN_SECONDS = 3         # no plain-shape retry with less time than this left
+AZURE_URL = OPENAI_URL               # old name, kept
 WORKATO_API = "https://www.workato.com/api"
 DATA_TABLES_API = "https://data-tables.workato.com/api/v1/tables"
 ERROR_TABLE_ID = "c1444a9a-03a7-4c82-8618-7796b7384b37"      # Error Notification - TBL
@@ -2661,40 +2669,104 @@ def ai_story(ctx, deadline, warnings, reprocess_only=False):
     try:
         return ai_story_call(ctx, deadline, fail, reprocess_only)
     except Exception as exc:  # noqa: BLE001 - Azure must never be the reason an alert is not sent
-        return fail("azure: {}: {}".format(type(exc).__name__, clip(str(exc), 200)))
+        return fail("openai: {}: {}".format(type(exc).__name__, clip(str(exc), 200)))
+
+
+def openai_payload(cfg, system, user, max_tokens, plain=False):
+    """The Responses API request. exact (temperature <= 0.3, the normal case) = low reasoning, no temperature, room for the
+    reasoning tokens; otherwise no reasoning and the temperature. plain = the exact shape whatever the temperature."""
+    temperature = float(cfg["ai_temperature"])
+    exact = plain or temperature <= OPENAI_EXACT_MAX_TEMPERATURE
+    if "json" not in user.lower():
+        user += "\n\nReturn JSON only."              # JSON mode refuses a prompt that never says the word
+    payload = {"model": OPENAI_MODEL, "instructions": system, "input": user, "store": False}
+    if exact:
+        payload["reasoning"] = {"effort": OPENAI_EXACT_EFFORT}
+        payload["max_output_tokens"] = max_tokens + OPENAI_REASONING_ROOM
+    else:
+        payload["reasoning"] = {"effort": OPENAI_PROSE_EFFORT}
+        payload["temperature"] = temperature
+        payload["max_output_tokens"] = max(16, max_tokens)
+    payload["text"] = {"format": {"type": "json_object"}}
+    return payload
+
+
+def openai_text(body):
+    """The answer's text: every output_text part of every message item, joined."""
+    if isinstance(body.get("output_text"), str) and body["output_text"]:
+        return body["output_text"]
+    parts = []
+    for item in body.get("output") or []:
+        if isinstance(item, dict) and item.get("type") == "message":
+            for part in item.get("content") or []:
+                if isinstance(part, dict) and part.get("type") == "output_text":
+                    parts.append(part.get("text") or "")
+    return "".join(parts)
+
+
+def is_http_400(err):
+    """http_json words a 400 as '<host> 400: ...'."""
+    return bool(re.match(r"(?:HTTP|\S+) 400\b", err or ""))
+
+
+def openai_responses(cfg, system, user, max_tokens, deadline, http=None):
+    """(text, error) from one OpenAI Responses call. error is '' or 'openai: ...'. A 400 (most likely a parameter the model
+    does not take) is retried once in the plain shape (low reasoning, no temperature) and remembered in cfg for the rest
+    of the run; the retry is skipped when the time budget is nearly gone."""
+    http = http or http_json
+    key = text_of(cfg.get("azure_api_key")).strip()
+    if key.lower().startswith("bearer "):
+        key = key[7:].strip()                        # accept the key pasted with its "Bearer " prefix
+    url = text_of(cfg.get("azure_url")).strip()
+    if not url or "azure" in url.lower():            # a recipe may still hold the dead Azure url
+        url = OPENAI_URL
+    headers = {"Authorization": "Bearer " + key, "Content-Type": "application/json"}
+
+    def post(plain):
+        left = remaining(deadline)
+        return http("POST", url, headers, openai_payload(cfg, system, user, max_tokens, plain), max(3, min(30, left)))
+    body, err = post(bool(cfg.get("openai_plain")))
+    if err and is_http_400(err) and not cfg.get("openai_plain") and remaining(deadline) >= OPENAI_RETRY_MIN_SECONDS:
+        cfg["openai_plain"] = True                   # once, and for the rest of the run
+        body, err = post(True)
+    if err:
+        return None, "openai: " + err
+    if not isinstance(body, dict):
+        return None, "openai: unexpected response shape"
+    if body.get("error"):
+        return None, "openai: " + clip(text_of(body["error"]), 200)
+    text = openai_text(body)
+    if not text:
+        if "output" not in body and "output_text" not in body:
+            return None, "openai: unexpected response shape"
+        why = (body.get("incomplete_details") or {}).get("reason") or body.get("status")
+        return None, "openai: no text in the response ({})".format(why)
+    return text, ""
 
 
 def ai_story_call(ctx, deadline, fail, reprocess_only=False):
     cfg = ctx.cfg
     left = remaining(deadline)
     if left < 4:
-        return fail("azure skipped: time budget used up")
+        return fail("openai skipped: time budget used up")
     system = AI_REPROCESS_SYSTEM if reprocess_only else AI_SYSTEM
     if cfg["ai_instructions"]:
         system += "\nTeam notes (follow them): " + clip(cfg["ai_instructions"], 1500)
     facts = ai_facts(ctx)
     if reprocess_only:
         facts.pop("playbook_hints", None)           # the causes / steps hints only help the full write-up
-    payload = {"messages": [{"role": "system", "content": system},
-                            {"role": "user", "content": json.dumps(facts, default=str, ensure_ascii=False)}],
-               "temperature": cfg["ai_temperature"],
-               "max_tokens": AI_REPROCESS_MAX_TOKENS if reprocess_only else cfg["ai_max_tokens"],
-               "response_format": {"type": "json_object"}}
-    headers = {"api-key": cfg["azure_api_key"], "Content-Type": "application/json"}
-    body, err = http_json("POST", cfg["azure_url"], headers, payload, max(3, min(30, left)))
+    text, err = openai_responses(cfg, system, json.dumps(facts, default=str, ensure_ascii=False),
+                                 AI_REPROCESS_MAX_TOKENS if reprocess_only else cfg["ai_max_tokens"], deadline)
     if err:
-        return fail("azure: " + err)
-    try:
-        content = body["choices"][0]["message"]["content"]
-    except (KeyError, IndexError, TypeError):
-        return fail("azure: unexpected response shape")
+        return fail(err)
+    content = text
     data = parse_ai_json(content)
     if not data:
-        return fail("azure: the answer was not JSON")
+        return fail("openai: the answer was not JSON")
     if reprocess_only:
         answer = text_of(data.get("reprocessable")).strip().lower()
         if answer not in ("yes", "true", "y", "no", "false", "n"):
-            return fail("azure: the re-run answer was neither yes nor no")
+            return fail("openai: the re-run answer was neither yes nor no")
         confidence = text_of(data.get("confidence")).strip().lower()
         return {"source": "ai_reprocess", "confidence": confidence if confidence in ("low", "medium", "high") else "",
                 "reprocess": {"reprocessable": answer in ("yes", "true", "y"),

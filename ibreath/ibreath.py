@@ -13,7 +13,7 @@ THE KEYWORD
     react to it: none of its trigger words is a prefix of it.
 
 THE SETUP CARD
-    A short line from Azure OpenAI on why slow breathing calms you (a fixed line when
+    A short line from OpenAI on why slow breathing calms you (a fixed line when
     the model is unavailable or says something it should not), then two dropdowns --
     the pattern (PATTERNS) and how long (MINUTES) -- and Start. Nothing is timed until
     Start is pressed.
@@ -140,8 +140,17 @@ SLACK_FILE_INFO_URL = "https://slack.com/api/files.info"
 SLACK_UPLOAD_URL = "https://slack.com/api/files.getUploadURLExternal"
 SLACK_COMPLETE_URL = "https://slack.com/api/files.completeUploadExternal"
 SLACK_FILE_DELETE_URL = "https://slack.com/api/files.delete"
-AZURE_URL = ("https://cour-servicenow-1.openai.azure.com/openai/deployments/"
-             "gpt-4o/chat/completions?api-version=2024-10-21")
+# The model calls go to OpenAI's Responses API. The step inputs keep their old Azure
+# names (azure_api_key, azure_url): azure_api_key now carries the OpenAI key.
+OPENAI_URL = "https://api.openai.com/v1/responses"
+AZURE_URL = OPENAI_URL          # old name, kept so existing references still resolve
+OPENAI_MODEL = "gpt-5.4-mini"
+# The greeting is one short prose line: temperature 0.3 or lower gets reasoning 'low' with
+# room for it in max_output_tokens; anything warmer gets reasoning 'none' and keeps its
+# temperature.
+OPENAI_EXACT_EFFORT = "low"
+OPENAI_PROSE_EFFORT = "none"
+OPENAI_REASONING_ROOM = 500
 
 # Short: one slow call must not carry a step past Workato's 90 seconds.
 HTTP_TIMEOUT = 10
@@ -277,7 +286,7 @@ _sleep = time.sleep
 _now = time.time
 
 # --------------------------------------------------------------------------
-# The opening line (Azure)
+# The opening line (OpenAI)
 # --------------------------------------------------------------------------
 
 GREETING_SYSTEM = (
@@ -301,28 +310,84 @@ GREETINGS = (
 GREETING_LIMIT = 320
 
 
-class Azure(object):
+class OpenAIResponses(object):
+    """The model call: one short line on OpenAI's Responses API.
+
+    Called Azure in main() (and in the tests) because the step inputs still carry that name.
+    """
+
     def __init__(self, api_key, url=None):
-        self.url = url or AZURE_URL
-        self.api_key = str(api_key or "").strip()
+        key = str(api_key or "").strip()
+        if key.lower().startswith("bearer "):
+            key = key[7:].strip()          # accept the key pasted with its "Bearer " prefix
+        self.api_key = key
+        # An old Azure url left in the recipe would point at the dead endpoint: ignore it.
+        self.url = url if url and "azure" not in str(url).lower() else OPENAI_URL
+        self.headers = {"Authorization": "Bearer " + key, "Content-Type": "application/json"}
         self.errors = []
+        # Set once the model has refused the first request shape (temperature, effort 'none'):
+        # every later call then goes straight to the plain shape instead of failing first.
+        self.plain = False
+
+    def _payload(self, system, user, temperature, max_tokens):
+        exact = temperature <= 0.3 or self.plain
+        payload = {
+            "model": OPENAI_MODEL,
+            "instructions": system,
+            "input": user,
+            "store": False,
+        }
+        if exact:
+            payload["reasoning"] = {"effort": OPENAI_EXACT_EFFORT}
+            payload["max_output_tokens"] = max_tokens + OPENAI_REASONING_ROOM
+        else:
+            payload["reasoning"] = {"effort": OPENAI_PROSE_EFFORT}
+            payload["temperature"] = temperature
+            payload["max_output_tokens"] = max(16, max_tokens)
+        return payload
+
+    @staticmethod
+    def _text(body):
+        """The answer's text: every output_text part of every message item, joined."""
+        if isinstance(body.get("output_text"), str) and body["output_text"]:
+            return body["output_text"]
+        parts = []
+        for item in body.get("output") or []:
+            if isinstance(item, dict) and item.get("type") == "message":
+                for part in item.get("content") or []:
+                    if isinstance(part, dict) and part.get("type") == "output_text":
+                        parts.append(part.get("text") or "")
+        return "".join(parts)
 
     def chat(self, system, user, temperature=0.9, max_tokens=120):
         if not self.api_key:
             return None
-        body, error = _send_json(self.url, {"api-key": self.api_key,
-                                            "Content-Type": "application/json"}, {
-            "messages": [{"role": "system", "content": system},
-                         {"role": "user", "content": user}],
-            "temperature": temperature, "max_tokens": max_tokens}, timeout=AZURE_TIMEOUT)
+        payload = self._payload(system, user, temperature, max_tokens)
+        body, error = _send_json(self.url, self.headers, payload, timeout=AZURE_TIMEOUT)
+        if error and error.startswith("HTTP 400") and not self.plain:
+            # Most likely a parameter this model does not take. Once, and for good: reasoning
+            # on, no temperature.
+            self.plain = True
+            payload = self._payload(system, user, temperature, max_tokens)
+            body, error = _send_json(self.url, self.headers, payload, timeout=AZURE_TIMEOUT)
         if error:
-            self.errors.append("azure " + error)
+            self.errors.append("openai " + error)
             return None
-        try:
-            return body["choices"][0]["message"]["content"]
-        except (KeyError, IndexError, TypeError):
-            self.errors.append("azure: unexpected response shape")
+        if not isinstance(body, dict):
+            self.errors.append("openai: unexpected response shape")
             return None
+        if body.get("error"):
+            self.errors.append("openai: " + str(body["error"])[:200])
+            return None
+        text = self._text(body)
+        if not text:
+            why = (body.get("incomplete_details") or {}).get("reason") or body.get("status")
+            self.errors.append("openai: no text in the response ({})".format(why))
+            return None
+        return text
+
+
+Azure = OpenAIResponses
 
 
 def check_greeting(text):
@@ -1953,7 +2018,7 @@ if __name__ == "__main__":
     print(json.dumps(main({
         "workato_api_token": os.environ.get("WORKATO_API_TOKEN", ""),
         "slack_bot_token": os.environ.get("SLACK_BOT_TOKEN", ""),
-        "azure_api_key": os.environ.get("AZURE_API_KEY", ""),
+        "azure_api_key": os.environ.get("OPENAI_API_KEY") or os.environ.get("AZURE_API_KEY", ""),
         "text": sys.argv[1] if len(sys.argv) > 1 else "iboxbreath",
         "user_id": sys.argv[2] if len(sys.argv) > 2 else "U038ZCDAY6P",
         "channel": os.environ.get("SLACK_CHANNEL", ""),

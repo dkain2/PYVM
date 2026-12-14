@@ -2276,8 +2276,70 @@ def recipe_editor(cfg, recipe_id, deadline):
     return "", "", "no version of the recipe was written by a @{} address".format(COMPANY_EMAIL_DOMAIN)
 
 
-AZURE_URL = ("https://cour-servicenow-1.openai.azure.com/openai/deployments/"
-             "gpt-4o/chat/completions?api-version=2024-10-21")          # the same deployment the notifier uses
+# The model call goes to OpenAI's Responses API; the inputs keep their old names (azure_api_key now carries the OpenAI key).
+OPENAI_URL = "https://api.openai.com/v1/responses"
+OPENAI_MODEL = "gpt-5.4-mini"
+OPENAI_EXACT_EFFORT = "low"          # exact = temperature <= 0.3: a little reasoning, no temperature
+OPENAI_PROSE_EFFORT = "none"
+OPENAI_REASONING_ROOM = 500          # reasoning tokens count against max_output_tokens
+AZURE_URL = OPENAI_URL
+
+
+def openai_request(system, user, temperature, max_tokens, plain=False):
+    """The Responses API body. Exact calls (temperature <= 0.3) reason a little and send no temperature."""
+    if "json" not in user.lower():
+        user += "\n\nReturn JSON only."                   # JSON mode refuses a prompt that never says it
+    payload = {"model": OPENAI_MODEL, "instructions": system, "input": user, "store": False,
+               "text": {"format": {"type": "json_object"}}}
+    if plain or temperature <= 0.3:
+        payload["reasoning"] = {"effort": OPENAI_EXACT_EFFORT}
+        payload["max_output_tokens"] = max_tokens + OPENAI_REASONING_ROOM
+    else:
+        payload["reasoning"] = {"effort": OPENAI_PROSE_EFFORT}
+        payload["temperature"] = temperature
+        payload["max_output_tokens"] = max(16, max_tokens)
+    return payload
+
+
+def openai_output_text(body):
+    """The answer's text: every output_text part of every message item, joined."""
+    if isinstance(body.get("output_text"), str) and body["output_text"]:
+        return body["output_text"]
+    parts = []
+    for item in body.get("output") or []:
+        if isinstance(item, dict) and item.get("type") == "message":
+            for part in item.get("content") or []:
+                if isinstance(part, dict) and part.get("type") == "output_text":
+                    parts.append(part.get("text") or "")
+    return "".join(parts)
+
+
+def openai_text(url, api_key, system, user, temperature, max_tokens, deadline):
+    """(text, error): one OpenAI Responses call; once more in the plain shape on an HTTP 400 if 3 s of the budget remain."""
+    url = url if url and "azure" not in str(url).lower() else OPENAI_URL     # a recipe may still hold the dead Azure url
+    key = str(api_key or "").strip()
+    if key.lower().startswith("bearer "):
+        key = key[7:].strip()
+    headers = {"Authorization": "Bearer " + key, "Content-Type": "application/json"}
+    payload = openai_request(system, user, temperature, max_tokens)
+    body, err = http_json("POST", url, headers, payload, max(3, min(20, remaining(deadline) - 3)))
+    # http_json words a refusal "<host> 400: ..."; a fake or a proxy may say "HTTP 400"
+    if err and (err.startswith("HTTP 400") or re.match(r"^\S+ 400:", err)) and remaining(deadline) >= 3:
+        payload = openai_request(system, user, temperature, max_tokens, plain=True)
+        body, err = http_json("POST", url, headers, payload, max(3, min(20, remaining(deadline) - 3)))
+    if err:
+        return None, "openai " + err
+    if not isinstance(body, dict):
+        return None, "openai: unexpected response shape"
+    if body.get("error"):
+        return None, "openai: " + clip(str(body["error"]), 200)
+    text = openai_output_text(body)
+    if not text:
+        why = (body.get("incomplete_details") or {}).get("reason") or body.get("status")
+        return None, "openai: no text in the response ({})".format(why)
+    return text, None
+
+
 JIRA_AI_SYSTEM = (
     "You write a Jira ticket for a failed Workato integration job, for Coursera's IT Integrations team. You get the ticket as the "
     "alert's built-in text wrote it. Use ONLY those facts: never invent counts, names, ids or dates. Plain, specific, calm words; "
@@ -2305,7 +2367,7 @@ def jira_sections(text):
 
 
 def ai_jira_draft(cfg, draft, job, deadline, warnings):
-    """(draft, how): Azure rewrites the ticket's words when they came from the built-in playbook (user, 2026-12-07: "when someone clicks
+    """(draft, how): OpenAI rewrites the ticket's words when they came from the built-in playbook (user, 2026-12-07: "when someone clicks
     Create Jira ticket, use Azure even if it was off"). The error text and the details stay as they were; only what happened, impact,
     likely cause, next steps, the summary and the business value are replaced. Any failure keeps the playbook ticket."""
     if text_of(draft.get("a")).lower() == "ai":
@@ -2323,15 +2385,12 @@ def ai_jira_draft(cfg, draft, job, deadline, warnings):
     facts = {"recipe": job.get("recipe_name") or job.get("recipe_id"), "summary": draft.get("s"), "priority": draft.get("p"),
              "description": clip(emails.sub("[email]", text_of(draft.get("d"))), 6000),
              "impact": emails.sub("[email]", text_of(draft.get("i"))), "business_value": emails.sub("[email]", text_of(draft.get("b")))}
-    payload = {"messages": [{"role": "system", "content": JIRA_AI_SYSTEM},
-                            {"role": "user", "content": json.dumps(facts, ensure_ascii=False)}],
-               "temperature": 0.2, "max_tokens": 700, "response_format": {"type": "json_object"}}
     try:
-        body, err = http_json("POST", cfg["azure_url"], {"api-key": cfg["azure_api_key"], "Content-Type": "application/json"},
-                              payload, max(3, min(20, left - 3)))
+        text, err = openai_text(cfg["azure_url"], cfg["azure_api_key"], JIRA_AI_SYSTEM, json.dumps(facts, ensure_ascii=False),
+                                0.2, 700, deadline)
         if err:
             raise ValueError(err)
-        data = json.loads(re.sub(r"^```(?:json)?\s*|\s*```$", "", text_of(body["choices"][0]["message"]["content"]).strip()))
+        data = json.loads(re.sub(r"^```(?:json)?\s*|\s*```$", "", text_of(text).strip()))
         if not isinstance(data, dict) or not text_of(data.get("summary")).strip():
             raise ValueError("the answer had no summary")
     except Exception as exc:  # noqa: BLE001 - the ticket goes out with the playbook's words

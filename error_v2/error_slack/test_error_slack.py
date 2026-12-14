@@ -3491,17 +3491,17 @@ class TestDiagnose(PostCase):
 
 
 class AzureWorld(World):
-    """World plus a fake Azure: `answer` is the JSON Azure returns, or an error text."""
+    """World plus a fake OpenAI Responses endpoint: `answer` is the JSON the model returns, or an error text."""
     answer = {"summary": "Payments failed to sync to Salesforce", "what_happened": "Some payments did not reach Salesforce.",
               "impact": "Finance reports miss these payments.", "business_value": "Keeps finance numbers right.",
               "likely_causes": ["A required field is empty"], "next_steps": ["Fill the field", "Reprocess the failed rows"]}
 
     def __call__(self, method, url, headers, payload=None, timeout=12):
-        if "openai.azure.com" in url:
+        if "api.openai.com" in url:
             self.calls.append((method, url, payload))
             if isinstance(self.answer, str):
                 return None, self.answer
-            return {"choices": [{"message": {"content": json.dumps(self.answer)}}]}, None
+            return {"output": [{"type": "message", "content": [{"type": "output_text", "text": json.dumps(self.answer)}]}]}, None
         return World.__call__(self, method, url, headers, payload, timeout)
 
 
@@ -3510,7 +3510,7 @@ class TestJiraAi(PostCase):
     alert, jira_button, click_jira = None, None, None
 
     def azure_calls(self, world):
-        return [c for c in world.calls if "openai.azure.com" in c[1]]
+        return [c for c in world.calls if "api.openai.com/v1/responses" in c[1]]
 
     def test_a_playbook_ticket_is_written_by_azure_on_click(self):
         blocks, _ = self.alert()
@@ -3553,6 +3553,128 @@ class TestJiraAi(PostCase):
         blocks, _ = self.alert(facts)
         out, world = self.click_jira(blocks, world=AzureWorld(stored=stored_row()), azure_api_key="k")
         self.assertEqual((out["jira_ai"], len(self.azure_calls(world))), ("already written by AI", 0))
+
+
+class TestOpenAiText(PostCase):
+    """The model call: OpenAI Responses API, bearer key, effort/temperature rule, text parsing, one retry on HTTP 400."""
+
+    @staticmethod
+    def reply(text):
+        return {"output": [{"type": "message", "content": [{"type": "output_text", "text": text}]}]}, None
+
+    def run_call(self, answers, key="sk-test", url="", temperature=0.2, max_tokens=700, user="user text", left=30):
+        sent, answers = [], list(answers)
+
+        def fake(method, u, headers, payload=None, timeout=12):
+            sent.append((method, u, headers, payload))
+            return answers.pop(0)
+        original = ec.http_json
+        ec.http_json = fake
+        try:
+            result = ec.openai_text(url, key, "system text", user, temperature, max_tokens, ec.time.time() + left)
+        finally:
+            ec.http_json = original
+        return result, sent
+
+    def test_posts_to_the_responses_endpoint_with_a_bearer_key(self):
+        (text, err), sent = self.run_call([self.reply("hi")])
+        self.assertEqual((text, err), ("hi", None))
+        self.assertEqual((sent[0][0], sent[0][1]), ("POST", "https://api.openai.com/v1/responses"))
+        self.assertEqual(sent[0][2]["Authorization"], "Bearer sk-test")
+        self.assertEqual(sent[0][2]["Content-Type"], "application/json")
+        self.assertNotIn("api-key", sent[0][2])
+
+    def test_a_key_pasted_with_bearer_is_not_doubled(self):
+        _, sent = self.run_call([self.reply("hi")], key="  Bearer sk-test ")
+        self.assertEqual(sent[0][2]["Authorization"], "Bearer sk-test")
+
+    def test_the_old_azure_url_is_ignored_and_other_urls_are_used(self):
+        old = "https://cour-servicenow-1.openai.azure.com/openai/deployments/gpt-4o/chat/completions?api-version=2024-10-21"
+        _, sent = self.run_call([self.reply("hi")], url=old)
+        self.assertEqual(sent[0][1], ec.OPENAI_URL)
+        _, sent = self.run_call([self.reply("hi")], url="https://proxy.example/v1/responses")
+        self.assertEqual(sent[0][1], "https://proxy.example/v1/responses")
+        self.assertEqual(ec.AZURE_URL, ec.OPENAI_URL)
+
+    def test_an_exact_call_reasons_low_has_room_and_no_temperature(self):
+        _, sent = self.run_call([self.reply("{}")], user="the facts")
+        payload = sent[0][3]
+        self.assertEqual(payload["model"], ec.OPENAI_MODEL)
+        self.assertEqual(payload["instructions"], "system text")
+        self.assertEqual(payload["input"], "the facts\n\nReturn JSON only.")          # the user text never said json
+        self.assertEqual(payload["text"], {"format": {"type": "json_object"}})
+        self.assertEqual(payload["reasoning"], {"effort": "low"})
+        self.assertEqual(payload["max_output_tokens"], 1200)
+        self.assertNotIn("temperature", payload)
+        self.assertIs(payload["store"], False)
+        self.assertNotIn("messages", payload)
+
+    def test_a_json_prompt_is_left_alone(self):
+        _, sent = self.run_call([self.reply("{}")], user='{"json": 1}')
+        self.assertEqual(sent[0][3]["input"], '{"json": 1}')
+
+    def test_a_warmer_call_keeps_temperature_and_reasons_none(self):
+        _, sent = self.run_call([self.reply("{}")], temperature=0.7, max_tokens=60)
+        payload = sent[0][3]
+        self.assertEqual(payload["reasoning"], {"effort": "none"})
+        self.assertEqual(payload["temperature"], 0.7)
+        self.assertEqual(payload["max_output_tokens"], 60)
+        _, sent = self.run_call([self.reply("{}")], temperature=0.7, max_tokens=5)
+        self.assertEqual(sent[0][3]["max_output_tokens"], 16)
+
+    def test_text_parts_are_joined_and_output_text_is_accepted(self):
+        body = {"output": [{"type": "reasoning", "summary": []},
+                           {"type": "message", "content": [{"type": "output_text", "text": "a"}, {"type": "refusal", "refusal": "x"},
+                                                           {"type": "output_text", "text": "b"}]}]}
+        self.assertEqual(self.run_call([(body, None)])[0], ("ab", None))
+        self.assertEqual(self.run_call([({"output_text": "plain"}, None)])[0], ("plain", None))
+
+    def test_no_text_is_an_error(self):
+        body = {"status": "incomplete", "incomplete_details": {"reason": "max_output_tokens"}, "output": [{"type": "reasoning"}]}
+        (text, err), sent = self.run_call([(body, None)])
+        self.assertIsNone(text)
+        self.assertIn("no text in the response (max_output_tokens)", err)
+        self.assertEqual(len(sent), 1)
+        self.assertTrue(self.run_call([({"error": {"message": "boom"}}, None)])[0][1].startswith("openai: "))
+
+    def test_a_400_is_retried_once_in_the_plain_shape(self):
+        (text, err), sent = self.run_call([(None, "HTTP 400: bad parameter"), self.reply("ok")], temperature=0.7, max_tokens=60)
+        self.assertEqual((text, err), ("ok", None))
+        self.assertEqual(len(sent), 2)
+        self.assertEqual(sent[0][3]["reasoning"], {"effort": "none"})
+        retry = sent[1][3]
+        self.assertEqual(retry["reasoning"], {"effort": "low"})
+        self.assertNotIn("temperature", retry)
+        self.assertEqual(retry["max_output_tokens"], 560)
+
+    def test_the_real_http_json_wording_of_a_400_is_retried_too(self):
+        _, sent = self.run_call([(None, "api.openai.com 400: unsupported"), self.reply("ok")])
+        self.assertEqual(len(sent), 2)
+
+    def test_a_second_400_is_an_openai_error_and_is_not_retried_again(self):
+        (text, err), sent = self.run_call([(None, "HTTP 400: a"), (None, "HTTP 400: b")])
+        self.assertIsNone(text)
+        self.assertEqual(err, "openai HTTP 400: b")
+        self.assertEqual(len(sent), 2)
+
+    def test_other_errors_are_not_retried(self):
+        for failure in ("HTTP 500: down", "HTTP 429: slow", "api.openai.com 401: bad key", "api.openai.com: TimeoutError: slow"):
+            (text, err), sent = self.run_call([(None, failure)])
+            self.assertEqual((text, err, len(sent)), (None, "openai " + failure, 1))
+
+    def test_no_retry_when_the_time_budget_is_nearly_spent(self):
+        (text, err), sent = self.run_call([(None, "HTTP 400: bad")], left=2)
+        self.assertEqual(len(sent), 1)
+        self.assertEqual(err, "openai HTTP 400: bad")
+
+    def test_a_click_with_the_old_azure_url_still_calls_openai(self):
+        blocks, _ = self.alert()
+        old = "https://cour-servicenow-1.openai.azure.com/openai/deployments/gpt-4o/chat/completions"
+        out, world = self.click_jira(blocks, world=AzureWorld(stored=stored_row()), azure_api_key="k", azure_url=old)
+        self.assertEqual(out["jira_ai"], "written by AI")
+        call = [c for c in world.calls if "api.openai.com/v1/responses" in c[1]][0]
+        self.assertIn("input", call[2])
+        self.assertNotIn("messages", call[2])
 
 
 class TestJira(PostCase):
@@ -4761,6 +4883,8 @@ def text_of_value(element):
 
 
 TestJiraAi.alert, TestJiraAi.jira_button, TestJiraAi.click_jira = TestJira.alert, TestJira.jira_button, TestJira.click_jira
+TestOpenAiText.alert, TestOpenAiText.click_jira = TestJira.alert, TestJira.click_jira
+TestOpenAiText.jira_button = TestJira.jira_button
 
 if __name__ == "__main__":
     unittest.main()

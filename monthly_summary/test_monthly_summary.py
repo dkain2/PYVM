@@ -506,6 +506,139 @@ class TestGames(unittest.TestCase):
         self.assertIn("iMatch", games)
 
 
+class TestOpenAIResponses(unittest.TestCase):
+    """The "in brief" call on OpenAI's Responses API. http_json is replaced by a recorder, so
+    no network is used: each test says what the server answers and checks what was sent."""
+
+    OK = ({"output": [{"type": "message", "content": [
+        {"type": "output_text", "text": '{"headline": "h", "body": "b"}'}]}]}, None, 200)
+
+    def setUp(self):
+        self.real_http = ms.http_json
+        self.sent = []
+        self.answers = []
+
+        def fake(url, headers, payload=None, method="POST"):
+            self.sent.append({"url": url, "headers": headers, "payload": payload})
+            return self.answers.pop(0)
+        ms.http_json = fake
+
+    def tearDown(self):
+        ms.http_json = self.real_http
+
+    def test_urls(self):
+        self.assertEqual(ms.OPENAI_URL, "https://api.openai.com/v1/responses")
+        self.assertEqual(ms.AZURE_URL, ms.OPENAI_URL)
+        self.assertEqual(ms.Azure("k").url, ms.OPENAI_URL)
+        self.assertEqual(ms.Azure("k", "https://cour.openai.azure.com/openai/deployments/x").url,
+                         ms.OPENAI_URL)
+        self.assertEqual(ms.Azure("k", "https://example.test/v1/responses").url,
+                         "https://example.test/v1/responses")
+
+    def test_key_and_bearer_prefix(self):
+        llm = ms.Azure("  Bearer sk-test-1  ")
+        self.assertEqual(llm.api_key, "sk-test-1")
+        self.assertEqual(llm.headers["Authorization"], "Bearer sk-test-1")
+        self.assertNotIn("api-key", llm.headers)
+
+    def test_prose_call_shape(self):
+        self.answers = [self.OK]
+        reply = ms.Azure("sk").chat("SYSTEM", "facts about the month")
+        self.assertEqual(reply, '{"headline": "h", "body": "b"}')
+        sent = self.sent[0]
+        self.assertEqual(sent["url"], ms.OPENAI_URL)
+        payload = sent["payload"]
+        self.assertEqual(payload["model"], "gpt-5.4-mini")
+        self.assertEqual(payload["instructions"], "SYSTEM")
+        self.assertEqual(payload["input"], "facts about the month\n\nReturn JSON only.")
+        self.assertFalse(payload["store"])
+        self.assertEqual(payload["reasoning"], {"effort": "none"})
+        self.assertEqual(payload["temperature"], 0.7)
+        self.assertEqual(payload["max_output_tokens"], 400)
+        self.assertEqual(payload["text"], {"format": {"type": "json_object"}})
+        for old in ("messages", "max_tokens", "response_format", "presence_penalty",
+                    "frequency_penalty"):
+            self.assertNotIn(old, payload)
+
+    def test_exact_call_shape(self):
+        self.answers = [self.OK]
+        ms.Azure("sk").chat("SYSTEM", "the json facts", temperature=0, max_tokens=300)
+        payload = self.sent[0]["payload"]
+        self.assertEqual(payload["input"], "the json facts")        # 'json' already said
+        self.assertEqual(payload["reasoning"], {"effort": "low"})
+        self.assertNotIn("temperature", payload)
+        self.assertEqual(payload["max_output_tokens"], 800)          # 300 + 500 room
+
+    def test_json_word_in_input_is_not_repeated(self):
+        self.answers = [self.OK]
+        ms.Azure("sk").chat("SYSTEM", "Return JSON with headline and body")
+        self.assertEqual(self.sent[0]["payload"]["input"], "Return JSON with headline and body")
+
+    def test_text_joins_every_output_text_part(self):
+        body = {"output": [
+            {"type": "reasoning", "summary": []},
+            {"type": "message", "content": [{"type": "output_text", "text": "one "},
+                                            {"type": "output_text", "text": "two"}]},
+            {"type": "message", "content": [{"type": "refusal", "refusal": "no"}]},
+        ]}
+        self.answers = [(body, None, 200)]
+        self.assertEqual(ms.Azure("sk").chat("S", "u"), "one two")
+
+    def test_top_level_output_text_is_accepted(self):
+        self.answers = [({"output_text": "plain"}, None, 200)]
+        self.assertEqual(ms.Azure("sk").chat("S", "u"), "plain")
+
+    def test_empty_text_is_an_error(self):
+        body = {"status": "incomplete", "incomplete_details": {"reason": "max_output_tokens"},
+                "output": [{"type": "reasoning", "summary": []}]}
+        self.answers = [(body, None, 200)]
+        llm = ms.Azure("sk")
+        self.assertIsNone(llm.chat("S", "u"))
+        self.assertIn("max_output_tokens", llm.error)
+
+    def test_unexpected_shape(self):
+        self.answers = [([], None, 200)]
+        llm = ms.Azure("sk")
+        self.assertIsNone(llm.chat("S", "u"))
+        self.assertEqual(llm.error, "openai: unexpected response shape")
+
+    def test_http_error_is_reported_without_retry(self):
+        self.answers = [(None, "api.openai.com 500: boom", 500)]
+        llm = ms.Azure("sk")
+        self.assertIsNone(llm.chat("S", "u"))
+        self.assertEqual(llm.error, "openai api.openai.com 500: boom")
+        self.assertEqual(len(self.sent), 1)
+        self.assertFalse(llm.plain)
+
+    def test_400_retries_once_with_the_plain_shape(self):
+        self.answers = [(None, "api.openai.com 400: unsupported parameter", 400), self.OK]
+        llm = ms.Azure("sk")
+        self.assertEqual(llm.chat("S", "u", temperature=0.7, max_tokens=400),
+                         '{"headline": "h", "body": "b"}')
+        self.assertEqual(len(self.sent), 2)
+        self.assertTrue(llm.plain)
+        second = self.sent[1]["payload"]
+        self.assertEqual(second["reasoning"], {"effort": "low"})
+        self.assertNotIn("temperature", second)
+        self.assertEqual(second["max_output_tokens"], 900)
+
+    def test_after_the_retry_the_plain_shape_is_used_directly(self):
+        self.answers = [(None, "api.openai.com 400: x", 400), self.OK, self.OK]
+        llm = ms.Azure("sk")
+        llm.chat("S", "u")
+        llm.chat("S", "u")
+        self.assertEqual(len(self.sent), 3)                    # no second 400 first
+        third = self.sent[2]["payload"]
+        self.assertEqual(third["reasoning"], {"effort": "low"})
+        self.assertNotIn("temperature", third)
+
+    def test_blank_key_makes_no_call(self):
+        llm = ms.Azure("   ")
+        self.assertIsNone(llm.chat("S", "u"))
+        self.assertEqual(llm.error, "azure_api_key is blank")
+        self.assertEqual(self.sent, [])
+
+
 def regen_golden():
     os.makedirs(TESTDATA, exist_ok=True)
     fixture = Fixture()

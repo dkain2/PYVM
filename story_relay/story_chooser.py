@@ -1,6 +1,7 @@
 """
 Story Store -- keep the Story Relay genie's pick in the data table, exactly as it came, and nothing more.
 
+The model calls go to OpenAI's Responses API (the input name azure_api_key is kept; it holds the OpenAI key).
 The Sunday recipe runs this straight after the genie. It has Azure CLEAN the story (one call: a
 shorter, professional, neutral version), then writes ONE story_week row for the week with status
 `new`. It cuts no chapters. story_relay.py (mode prepare, or the daily post if prepare never ran)
@@ -90,8 +91,16 @@ TABLE_ID = "0b863cb1-4712-416b-a9d5-7bf7f2f9b059"
 TABLE_QUERY_URL = "https://data-tables.workato.com/api/v1/tables/{}/query".format(TABLE_ID)
 TABLE_RECORDS_URL = "https://data-tables.workato.com/api/v1/tables/{}/records".format(TABLE_ID)
 TABLE_RECORD_URL = TABLE_RECORDS_URL + "/{}"
-AZURE_URL = ("https://cour-servicenow-1.openai.azure.com/openai/deployments/"
-             "gpt-4o/chat/completions?api-version=2024-10-21")
+# The model calls go to OpenAI's Responses API. The step inputs keep their old Azure
+# names (azure_api_key, azure_url): azure_api_key now carries the OpenAI key.
+OPENAI_URL = "https://api.openai.com/v1/responses"
+AZURE_URL = OPENAI_URL                      # old name, kept so nothing that reads it breaks
+OPENAI_MODEL = "gpt-5.4-mini"
+# Exact calls (temperature 0.3 or less) get a little reasoning; the others get none and keep
+# their temperature. Reasoning tokens count against max_output_tokens, so exact calls get room.
+OPENAI_EXACT_EFFORT = "low"
+OPENAI_PROSE_EFFORT = "none"
+OPENAI_REASONING_ROOM = 500
 HTTP_TIMEOUT = 30
 QUERY_MAX_PAGES = 50
 
@@ -664,29 +673,76 @@ class Table(object):
         return True
 
 
-class Azure(object):
-    """Never raises; a failure is noted and the caller falls back."""
+class OpenAIResponses(object):
+    """Never raises; a failure is noted and the caller falls back. Called Azure below, because
+    the step inputs still carry that name. Every call asks for JSON, on OpenAI's Responses API."""
 
     def __init__(self, api_key, url=None):
-        self.url = url or AZURE_URL
-        self.headers = {"api-key": api_key, "Content-Type": "application/json"}
+        key = str(api_key or "").strip()
+        if key.lower().startswith("bearer "):
+            key = key[7:].strip()          # accept the key pasted with its "Bearer " prefix
+        self.api_key = key
+        # An old Azure url left in the recipe would point at the dead endpoint: ignore it.
+        self.url = url if url and "azure" not in str(url).lower() else OPENAI_URL
+        self.headers = {"Authorization": "Bearer " + key, "Content-Type": "application/json"}
         self.calls, self.errors = 0, []
+        # Set once the model has refused the first request shape: later calls go straight to it.
+        self.plain = False
+
+    def _payload(self, system, user, temperature, max_tokens):
+        if "json" not in user.lower():
+            user += "\n\nReturn JSON only."          # JSON mode refuses a prompt that never says it
+        payload = {"model": OPENAI_MODEL, "instructions": system, "input": user, "store": False}
+        if temperature <= 0.3 or self.plain:
+            payload["reasoning"] = {"effort": OPENAI_EXACT_EFFORT}
+            payload["max_output_tokens"] = max_tokens + OPENAI_REASONING_ROOM
+        else:
+            payload["reasoning"] = {"effort": OPENAI_PROSE_EFFORT}
+            payload["temperature"] = temperature
+            payload["max_output_tokens"] = max(16, max_tokens)
+        payload["text"] = {"format": {"type": "json_object"}}
+        return payload
+
+    @staticmethod
+    def _text(body):
+        """The answer's text: every output_text part of every message item, joined."""
+        if isinstance(body.get("output_text"), str) and body["output_text"]:
+            return body["output_text"]
+        parts = []
+        for item in body.get("output") or []:
+            if isinstance(item, dict) and item.get("type") == "message":
+                for part in item.get("content") or []:
+                    if isinstance(part, dict) and part.get("type") == "output_text":
+                        parts.append(part.get("text") or "")
+        return "".join(parts)
 
     def chat(self, system, user, max_tokens=2600, temperature=0.3):
-        payload = {"messages": [{"role": "system", "content": system},
-                                {"role": "user", "content": user}],
-                   "temperature": temperature, "max_tokens": max_tokens,
-                   "response_format": {"type": "json_object"}}
+        payload = self._payload(system, user, temperature, max_tokens)
         body, error = _send_json(self.url, self.headers, payload)
+        if error and error.startswith("HTTP 400") and not self.plain:
+            # Most likely a parameter this model does not take. Once, and for good.
+            self.plain = True
+            payload = self._payload(system, user, temperature, max_tokens)
+            body, error = _send_json(self.url, self.headers, payload)
         self.calls += 1
         if error:
-            self.errors.append("azure " + error)
+            self.errors.append("openai " + error)
             return None
-        try:
-            return body["choices"][0]["message"]["content"]
-        except (KeyError, IndexError, TypeError):
-            self.errors.append("azure: unexpected response shape")
+        if not isinstance(body, dict):
+            self.errors.append("openai: unexpected response shape")
             return None
+        if body.get("error"):
+            self.errors.append("openai: " + str(body["error"])[:200])
+            return None
+        text = self._text(body)
+        if not text:
+            why = (body.get("incomplete_details") or {}).get("reason") or body.get("status")
+            self.errors.append("openai: no text in the response ({})".format(why))
+            return None
+        return text
+
+
+Azure = OpenAIResponses
 
 
 CLEAN_SYSTEM = (

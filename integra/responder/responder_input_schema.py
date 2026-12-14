@@ -205,6 +205,54 @@
   },
   {
     "control_type": "text",
+    "label": "flow_pdf",
+    "type": "string",
+    "name": "flow_pdf",
+    "optional": true,
+    "extends_schema": false,
+    "details": {
+      "real_name": "flow_pdf"
+    },
+    "hint": "Optional. on (the default; blank = on) or off. on: asked for a flow diagram, the answer is followed by a PDF of it in the thread (needs the Slack app's files:write scope). Needed on the reply call."
+  },
+  {
+    "control_type": "text",
+    "label": "udemy_offer",
+    "type": "string",
+    "name": "udemy_offer",
+    "optional": true,
+    "extends_schema": false,
+    "details": {
+      "real_name": "udemy_offer"
+    },
+    "hint": "Optional. off (the default; blank = off) or on. Udemy's Workato is checked by itself when Coursera's has nothing either way. on: also put the line asking whether the question was about Udemy under Coursera's first answer. Needed on the reply call."
+  },
+  {
+    "control_type": "text",
+    "label": "direct_notes",
+    "type": "string",
+    "name": "direct_notes",
+    "optional": true,
+    "extends_schema": false,
+    "details": {
+      "real_name": "direct_notes"
+    },
+    "hint": "Optional. short (the default; blank = short) or full. short: a direct question carries only the notes the genie needs (who is asking, what the app read, the markers, safety). full: every note, as before. Needed on the ask call."
+  },
+  {
+    "control_type": "text",
+    "label": "usage_answers",
+    "type": "string",
+    "name": "usage_answers",
+    "optional": true,
+    "extends_schema": false,
+    "details": {
+      "real_name": "usage_answers"
+    },
+    "hint": "Optional. on (the default; blank = on) or off. on: which recipe used the most tasks, failed or ran the most is answered by the app from the recipe list's lifetime counts, with no genie. off: it goes to the genie. Needed on the ask call."
+  },
+  {
+    "control_type": "text",
     "label": "quick_answers",
     "type": "string",
     "name": "quick_answers",
@@ -225,7 +273,67 @@
     "details": {
       "real_name": "emoji_amount"
     },
-    "hint": "Optional. light (the default; blank = light) or full. light: a few emojis, only where they mean something. The styled look keeps the title's emoji and the Running/Stopped dot and the systems' logos, and marks a point only for a warning, a failure or the next step. The genie is told to use at most 3 (plus one severity mark per finding in a bug review), never on every bullet or heading. full: the old behaviour, an emoji on every heading and point. Needed on both the ask and reply calls."
+    "hint": "Optional. key (the default; blank = key), light or full. key: emojis at the important points: the answer line's verdict (failed, stopped, at risk, working) or topic, and up to 6 points or headings (warning, failure, next step, a system's logo, or the point's topic), each emoji once. light: a few, only for a warning, a failure or the next step, none on a short answer. full: the old behaviour, an emoji on every heading and point. Needed on both the ask and reply calls."
+  },
+  {
+    "control_type": "text",
+    "label": "table_rows",
+    "type": "string",
+    "name": "table_rows",
+    "optional": true,
+    "extends_schema": false,
+    "details": {
+      "real_name": "table_rows"
+    },
+    "hint": "Optional. relevant (the default; blank = relevant), all or off. relevant: only the rows the question is about. A data table with no such row goes to the genie as its columns, size and row names only. Under the answer, the app adds only the matching rows; the whole table only when asked for it whole ('show me the whole table', 'list all rows', or 'which objects are in the table?'). all: the old way, first rows to the genie and the whole table under the answer. off: no rows added under the answer. Ask and reply calls."
+  },
+  {
+    "control_type": "text",
+    "label": "short_sentences",
+    "type": "string",
+    "name": "short_sentences",
+    "optional": true,
+    "extends_schema": false,
+    "details": {
+      "real_name": "short_sentences"
+    },
+    "hint": "Optional. on (the default; blank = on) or off. on: the genie is asked for short sentences, one idea each, about 15 words at most. Ask call."
+  },
+  {
+    "control_type": "text",
+    "label": "inline_code",
+    "type": "string",
+    "name": "inline_code",
+    "optional": true,
+    "extends_schema": false,
+    "details": {
+      "real_name": "inline_code"
+    },
+    "hint": "Optional. bold (the default; blank = bold) or code. bold: a short name in a sentence shows in bold; code-looking text, code blocks and table cells keep the code style. code: the old way. Reply call."
+  },
+  {
+    "control_type": "text",
+    "label": "dividers",
+    "type": "string",
+    "name": "dividers",
+    "optional": true,
+    "extends_schema": false,
+    "details": {
+      "real_name": "dividers"
+    },
+    "hint": "Optional. on (the default; blank = on) or off. on: a divider line before every heading and every labelled point in the styled look. off: one divider before the points, as before. Reply call."
+  },
+  {
+    "control_type": "text",
+    "label": "job_detail",
+    "type": "string",
+    "name": "job_detail",
+    "optional": true,
+    "extends_schema": false,
+    "details": {
+      "real_name": "job_detail"
+    },
+    "hint": "Optional. sections (the default; blank = sections), long or old. sections: an error someone asks to elaborate comes in six short parts: In plain words, Business impact, What happened step by step (a tick, cross or white dot on each step, at most twelve), Root cause with up to three evidence points, How to fix it (who does what, at most four), After the fix (safe to reprocess?) with a one-line confidence. long: the same six parts with no length limits (before 2026-12-13). old: short labelled points. Ask call only."
   },
   {
     "control_type": "text",
@@ -730,5 +838,17 @@
       "real_name": "thinking_rotate"
     },
     "hint": "Optional. on (the default) or off: whether the waiting line's emoji changes. Map the same value on the animator recipe."
+  },
+  {
+    "control_type": "text",
+    "label": "recipe_search",
+    "type": "string",
+    "name": "recipe_search",
+    "optional": true,
+    "extends_schema": false,
+    "details": {
+      "real_name": "recipe_search"
+    },
+    "hint": "Optional, direct mode, ask call. project (the default; blank = project) or old. project: the projects and every recipe are read side by side, the best three projects (by name and by matching recipes) are read with their subfolders and tables, and their recipes are raised in the ranking. old: one ranking of the whole workspace, as before 2026-12-11."
   }
 ]

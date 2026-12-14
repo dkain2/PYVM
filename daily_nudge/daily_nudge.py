@@ -1,7 +1,7 @@
 """
 Daily nudge / daily motivator for Slack.
 
-This Workato Python step picks one activity, asks Azure OpenAI for a short
+This Workato Python step picks one activity, asks OpenAI (Responses API) for a short
 motivating Slack message, and optionally posts it directly to Slack.
 
 Minimum useful inputs:
@@ -43,10 +43,13 @@ from datetime import datetime, timezone
 from urllib import error as urllib_error
 from urllib import request as urllib_request
 
-AZURE_URL = (
-    "https://cour-servicenow-1.openai.azure.com/openai/deployments/"
-    "gpt-4o/chat/completions?api-version=2024-10-21"
-)
+OPENAI_URL = "https://api.openai.com/v1/responses"
+AZURE_URL = OPENAI_URL  # old name, kept as an alias so nothing that refers to it breaks
+OPENAI_MODEL = "gpt-5.4-mini"
+# Exact (temperature <= 0.3) gets light reasoning; prose gets none and keeps its temperature.
+OPENAI_EXACT_EFFORT = "low"
+OPENAI_PROSE_EFFORT = "none"
+OPENAI_REASONING_ROOM = 500   # reasoning tokens count against max_output_tokens
 SLACK_POST_URL = "https://slack.com/api/chat.postMessage"
 HTTP_TIMEOUT = 30
 
@@ -562,40 +565,92 @@ def fallback_nudge(details, weekday):
     return title, body
 
 
-class Azure(object):
+class OpenAIResponses(object):
+    """One nudge call per run, on OpenAI's Responses API (JSON output).
+
+    Called Azure in generate_nudge() and in the tests because the step inputs still carry
+    that name; `Azure = OpenAIResponses` below keeps the old name working.
+    """
+
     def __init__(self, api_key, url=None):
-        self.api_key = api_key
-        self.url = url or AZURE_URL
+        key = str(api_key or "").strip()
+        if key.lower().startswith("bearer "):
+            key = key[7:].strip()          # accept the key pasted with its "Bearer " prefix
+        self.api_key = key
+        # An old Azure url left in the recipe would point at the dead endpoint: ignore it.
+        self.url = url if url and "azure" not in str(url).lower() else OPENAI_URL
+        self.headers = {"Authorization": "Bearer " + key, "Content-Type": "application/json"}
         self.errors = []
         self.calls = 0
+        # Set once the model refuses the first request shape (reasoning effort, temperature):
+        # every later call then goes straight to the plain shape instead of failing first.
+        self.plain = False
+
+    def _payload(self, system, user, temperature, max_tokens):
+        exact = temperature <= 0.3
+        if "json" not in user.lower():
+            user += "\n\nReturn JSON only."      # JSON output needs the word in the prompt
+        payload = {
+            "model": OPENAI_MODEL,
+            "instructions": system,
+            "input": user,
+            "store": False,
+            "text": {"format": {"type": "json_object"}},
+        }
+        if exact or self.plain:
+            payload["reasoning"] = {"effort": OPENAI_EXACT_EFFORT}
+            payload["max_output_tokens"] = max_tokens + OPENAI_REASONING_ROOM
+        else:
+            payload["reasoning"] = {"effort": OPENAI_PROSE_EFFORT}
+            payload["temperature"] = temperature
+            payload["max_output_tokens"] = max(16, max_tokens)
+        return payload
+
+    @staticmethod
+    def _text(body):
+        """The answer's text: every output_text part of every message item, joined."""
+        if isinstance(body.get("output_text"), str) and body["output_text"]:
+            return body["output_text"]
+        parts = []
+        for item in body.get("output") or []:
+            if isinstance(item, dict) and item.get("type") == "message":
+                for part in item.get("content") or []:
+                    if isinstance(part, dict) and part.get("type") == "output_text":
+                        parts.append(part.get("text") or "")
+        return "".join(parts)
 
     def chat(self, system, user, temperature=0.95, max_tokens=220):
         if not self.api_key:
             self.errors.append("azure_api_key is blank")
             return None
 
-        payload = {
-            "messages": [
-                {"role": "system", "content": system},
-                {"role": "user", "content": user},
-            ],
-            "temperature": temperature,
-            "max_tokens": max_tokens,
-            "presence_penalty": 0.6,
-            "frequency_penalty": 0.3,
-            "response_format": {"type": "json_object"},
-        }
-        headers = {"api-key": self.api_key, "Content-Type": "application/json"}
-        body, error = _send_json(self.url, headers, payload)
+        payload = self._payload(system, user, temperature, max_tokens)
+        body, error = _send_json(self.url, self.headers, payload)
+        if error and error.startswith("HTTP 400") and not self.plain:
+            # Most likely a parameter this model does not take. Once, and for good: reasoning
+            # on, no temperature.
+            self.plain = True
+            payload = self._payload(system, user, temperature, max_tokens)
+            body, error = _send_json(self.url, self.headers, payload)
         self.calls += 1
         if error:
-            self.errors.append("azure " + error)
+            self.errors.append("openai " + error)
             return None
-        try:
-            return body["choices"][0]["message"]["content"]
-        except (KeyError, IndexError, TypeError):
-            self.errors.append("azure: unexpected response shape")
+        if not isinstance(body, dict):
+            self.errors.append("openai: unexpected response shape")
             return None
+        if body.get("error"):
+            self.errors.append("openai: " + str(body["error"])[:200])
+            return None
+        text = self._text(body)
+        if not text:
+            why = (body.get("incomplete_details") or {}).get("reason") or body.get("status")
+            self.errors.append("openai: no text in the response ({})".format(why))
+            return None
+        return text
+
+
+Azure = OpenAIResponses
 
 
 def generate_nudge(llm, activity, details, weekday, channel_name=""):
@@ -797,7 +852,7 @@ def cli():
     args = parser.parse_args()
 
     payload = vars(args)
-    payload["azure_api_key"] = os.environ.get("AZURE_API_KEY", "")
+    payload["azure_api_key"] = os.environ.get("OPENAI_API_KEY") or os.environ.get("AZURE_API_KEY", "")
     payload["slack_bot_token"] = os.environ.get("SLACK_BOT_TOKEN", "")
     print(json.dumps(main(payload), indent=2))
 

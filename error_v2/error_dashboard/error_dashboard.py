@@ -10,7 +10,7 @@ period at a time with a few periods fetched in parallel. It needs one key:
 
 and can use one more:
 
-    azure_api_key       an AI-written executive summary above the built-in insights (Azure OpenAI)
+    azure_api_key       an AI-written executive summary above the built-in insights (OpenAI)
 
 Everything else is optional and has a default. Any setting can also be given in `config_json`; a filled-in
 input wins over it.
@@ -44,7 +44,7 @@ sets the exact order, `show_sections` / `hide_sections` add and take away.
 
 NOTHING HERE WRITES. The step only reads the table and the recipes. A lookup that fails or runs out of time
 only adds a line to `warnings` (and sets data_complete = false); an exception still returns a small html
-saying what went wrong, with ok = false. A failing Azure call is not one of those: it is captured in `ai_error` and
+saying what went wrong, with ok = false. A failing OpenAI call is not one of those: it is captured in `ai_error` and
 `warnings`, and the dashboard is built and sent with the built-in insights only (the insights section says so).
 
 Run it locally (no Workato needed):
@@ -77,8 +77,15 @@ except ImportError:  # Python < 3.9
 
 VERSION = "1.0.0"
 
-AZURE_URL = ("https://cour-servicenow-1.openai.azure.com/openai/deployments/"
-             "gpt-4o/chat/completions?api-version=2024-10-21")
+# The AI call goes to OpenAI's Responses API. The inputs keep their old Azure names:
+# azure_api_key now carries the OpenAI key, azure_url the endpoint.
+OPENAI_URL = "https://api.openai.com/v1/responses"
+OPENAI_MODEL = "gpt-5.4-mini"
+OPENAI_EXACT_EFFORT = "low"        # temperature <= 0.3: a little reasoning, no temperature
+OPENAI_PROSE_EFFORT = "none"       # a looser summary: no reasoning, temperature kept
+OPENAI_REASONING_ROOM = 500        # reasoning tokens count against max_output_tokens
+OPENAI_EXACT_MAX_TEMPERATURE = 0.3
+AZURE_URL = OPENAI_URL             # old name, kept
 WORKATO_API = "https://www.workato.com/api"
 APP_HOST = "https://app.workato.com"
 DATA_TABLES_API = "https://data-tables.workato.com/api/v1/tables"
@@ -721,7 +728,7 @@ URL_RE = re.compile(r"https?://[^\s<>\"']+")
 
 
 def redact(text):
-    """For anything sent to Azure: no emails, URLs, Salesforce ids or long numbers."""
+    """For anything sent to OpenAI: no emails, URLs, Salesforce ids or long numbers."""
     text = EMAIL_RE.sub("<email>", text_of(text))
     text = URL_RE.sub(lambda m: "<url:{}>".format(urllib_parse.urlsplit(m.group()).netloc), text)
     text = re.sub(r"\b(?=[A-Za-z0-9]*\d)(?=[A-Za-z0-9]*[A-Za-z])[A-Za-z0-9]{15}(?:[A-Za-z0-9]{3})?\b", "<id>", text)
@@ -2047,7 +2054,7 @@ def parse_ai_json(content):
 
 
 def ai_summary(ctx, m, deadline, warnings):
-    """Azure's executive summary, or None. A failed call (no answer, an HTTP error, a timeout, an answer that is not the
+    """The AI executive summary, or None. A failed call (no answer, an HTTP error, a timeout, an answer that is not the
     JSON asked for, or anything raised while building the request) never stops the dashboard: it is written to
     ctx.ai_error and to `warnings`, and the dashboard goes out with the built-in insights only."""
     def fail(text):
@@ -2056,8 +2063,65 @@ def ai_summary(ctx, m, deadline, warnings):
         return None
     try:
         return ai_summary_call(ctx, m, deadline, fail)
-    except Exception as exc:  # noqa: BLE001 - Azure must never be the reason the dashboard is not sent
-        return fail("azure: {}: {}".format(type(exc).__name__, clip(str(exc), 200)))
+    except Exception as exc:  # noqa: BLE001 - the AI call must never be the reason the dashboard is not sent
+        return fail("openai: {}: {}".format(type(exc).__name__, clip(str(exc), 200)))
+
+
+def openai_payload(system, user, temperature, max_tokens, plain=False):
+    """The Responses API request body. Exact (temperature <= 0.3, or plain) = low effort, no temperature, room for the
+    reasoning tokens; otherwise no reasoning and the temperature kept."""
+    if "json" not in user.lower():
+        user += "\n\nReturn JSON only."          # JSON mode refuses a prompt that never says the word
+    payload = {"model": OPENAI_MODEL, "instructions": system, "input": user, "store": False,
+               "text": {"format": {"type": "json_object"}}}
+    if plain or temperature <= OPENAI_EXACT_MAX_TEMPERATURE:
+        payload["reasoning"] = {"effort": OPENAI_EXACT_EFFORT}
+        payload["max_output_tokens"] = max_tokens + OPENAI_REASONING_ROOM
+    else:
+        payload["reasoning"] = {"effort": OPENAI_PROSE_EFFORT}
+        payload["temperature"] = temperature
+        payload["max_output_tokens"] = max(16, max_tokens)
+    return payload
+
+
+def openai_text(body):
+    """The answer's text: every output_text part of every message item, joined."""
+    if isinstance(body.get("output_text"), str) and body["output_text"]:
+        return body["output_text"]
+    parts = []
+    for item in body.get("output") or []:
+        if isinstance(item, dict) and item.get("type") == "message":
+            for part in item.get("content") or []:
+                if isinstance(part, dict) and part.get("type") == "output_text":
+                    parts.append(part.get("text") or "")
+    return "".join(parts)
+
+
+def openai_responses(url, api_key, system, user, temperature, max_tokens, deadline):
+    """(text, error) from OpenAI's Responses API. error is None on success, else a line starting "openai: ".
+    One retry in the plain shape on a 400 (a parameter the model refuses), if 3 seconds of the budget remain."""
+    key = str(api_key or "").strip()
+    if key.lower().startswith("bearer "):
+        key = key[7:].strip()
+    if not url or "azure" in str(url).lower():
+        url = OPENAI_URL                          # a recipe may still hold the dead Azure url
+    headers = {"Authorization": "Bearer " + key, "Content-Type": "application/json"}
+    payload = openai_payload(system, user, temperature, max_tokens)
+    body, err = http_json("POST", url, headers, payload, max(3, min(40, remaining(deadline))))
+    if err and re.match(r"(HTTP|\S+) 400\b", err) and remaining(deadline) >= 3:
+        payload = openai_payload(system, user, temperature, max_tokens, plain=True)
+        body, err = http_json("POST", url, headers, payload, max(3, min(40, remaining(deadline))))
+    if err:
+        return None, "openai: " + err
+    if not isinstance(body, dict):
+        return None, "openai: unexpected response shape"
+    if body.get("error"):
+        return None, "openai: " + clip(str(body["error"]), 200)
+    text = openai_text(body)
+    if not text.strip():
+        why = (body.get("incomplete_details") or {}).get("reason") or body.get("status")
+        return None, "openai: no text in the response ({})".format(why)
+    return text, None
 
 
 def ai_summary_call(ctx, m, deadline, fail):
@@ -2068,20 +2132,14 @@ def ai_summary_call(ctx, m, deadline, fail):
     system = AI_SYSTEM
     if cfg["ai_instructions"]:
         system += "\nTeam notes (follow them): " + clip(cfg["ai_instructions"], 1500)
-    payload = {"messages": [{"role": "system", "content": system},
-                            {"role": "user", "content": json.dumps(ai_facts(ctx, m), default=str, ensure_ascii=False)}],
-               "temperature": cfg["ai_temperature"], "max_tokens": cfg["ai_max_tokens"],
-               "response_format": {"type": "json_object"}}
-    headers = {"api-key": cfg["azure_api_key"], "Content-Type": "application/json"}
-    body, err = http_json("POST", cfg["azure_url"], headers, payload, max(3, min(40, left)))
+    user = json.dumps(ai_facts(ctx, m), default=str, ensure_ascii=False)
+    text, err = openai_responses(cfg["azure_url"], cfg["azure_api_key"], system, user, cfg["ai_temperature"],
+                                 cfg["ai_max_tokens"], deadline)
     if err:
-        return fail("azure: " + err)
-    try:
-        data = parse_ai_json(body["choices"][0]["message"]["content"])
-    except (KeyError, IndexError, TypeError):
-        data = None
+        return fail(err)
+    data = parse_ai_json(text)
     if not data or not text_of(data.get("summary")).strip():
-        return fail("azure: the answer was not the JSON asked for")
+        return fail("openai: the answer was not the JSON asked for")
 
     def items(value, limit):
         if isinstance(value, str):
