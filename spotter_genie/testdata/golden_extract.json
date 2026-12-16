@@ -1,0 +1,43 @@
+{
+ "text": "Ipushups 9 sets: 20,20,20,25,10,10,10,10,10\nImeditated for 18 minutes",
+ "model_reply": "{\"IPUSHUP\": {\"entries\": [{\"day\": \"today\", \"total\": 155, \"max_per_set\": 25}]}, \"IMEDITATE\": {\"entries\": [{\"day\": \"today\", \"total\": 18, \"max_per_set\": 18}]}}",
+ "extract_prompts": [
+  {
+   "system": "You extract activity counts from Slack messages in a workplace wellness channel. You return JSON only, no prose.\n\nA message may log one day or several. Return one entry per day mentioned, each with:\n  day          when it was done, exactly as the message says it: 'today', 'yesterday', a weekday name like 'monday', or an ISO date. Use 'today' when no day is stated.\n  total        the total for that day\n  max_per_set  the largest single set or attempt within that day\n\nRules:\n- One entry per day. Do not merge two days into one, and do not split one day into two.\n- If no count is given for an activity, return an empty entries list.\n- Convert words to digits: 'ten' -> 10.\n- Resolve arithmetic to the total: '5 sets of 10' -> total 50, max_per_set 10. '15 + 15 + 10' -> total 40, max_per_set 15.\n- A set breakdown gives BOTH numbers. '3 sets 12 reps' and '3 sets of 12' and '3x12' all mean total 36 with max_per_set 12 -- never max_per_set 36. max_per_set is the largest SINGLE set, not the day's total.\n- A RANGE is one uncertain amount, never two to be added. '40-50 reps', '40 to 50', 'somewhere between 40 and 50' all mean a single session of roughly that size: take the LOWER bound, so 40. Adding them to 90 is always wrong.\n- Convert obvious units: '1 hour' -> 60 when the unit is minutes. If a conversion is not obvious, ignore that number rather than guessing.\n- If only one figure is given for a day, max_per_set equals total.\n- If the activity word is used in a non-exercise sense ('pushed up a shelf', 'swam in paperwork', 'read the room'), return no entries.\n- A count written in words IS a count. Convert it: 'ninety seconds' -> 90, 'half an hour' -> 30 minutes, 'an hour' -> 60 minutes, 'a couple of minutes' -> 2, 'twenty' -> 20. Never return empty just because the number was spelled out rather than typed as a digit.\n- Never invent a count that is not there at all. A bare trigger with only emoji or punctuation -- 'iplanked :muscle:', 'ipushup!' -- has NO count and no quantity word either. Return an empty entries list for those, and never fall back to a typical value for the activity.\n- Do not resolve dates yourself. Report the day as written; the caller turns it into a real date.",
+   "user": "Message:\nIpushups 9 sets: 20,20,20,25,10,10,10,10,10\nImeditated for 18 minutes\n\nActivities to extract:\n  \"IPUSHUP\": Pushup measured in reps (synonyms: pushup, push up, push-up, press up, press-up, pushups)\n  \"IMEDITATE\": Meditation measured in minutes (synonyms: meditate, meditation, meditated, mindfulness)\n\nReturn JSON shaped exactly like:\n{\"IPUSHUP\": {\"entries\": [{\"day\": \"today\", \"total\": 0, \"max_per_set\": 0}]}}",
+   "kw": {
+    "json_mode": true,
+    "temperature": 0,
+    "max_tokens": 700
+   }
+  }
+ ],
+ "extract_result": {
+  "IPUSHUP": [
+   {
+    "day": "today",
+    "total": 155,
+    "max_per_set": 25
+   }
+  ],
+  "IMEDITATE": [
+   {
+    "day": "today",
+    "total": 18,
+    "max_per_set": 18
+   }
+  ]
+ },
+ "confirm_prompts": [
+  {
+   "system": "You verify a single number extracted from a Slack message. Reply with JSON only: {\"total\": <number>}. Return the total for the named activity, in the named unit. If the message does not support the number, return your own reading. Never guess.",
+   "user": "Message:\nIpushups 9 sets: 20,20,20,25,10,10,10,10,10\nImeditated for 18 minutes\n\nActivity: Pushup measured in reps\nA first pass read the total as 155. Read it yourself and report the total.",
+   "kw": {
+    "json_mode": true,
+    "temperature": 0,
+    "max_tokens": 80
+   }
+  }
+ ],
+ "confirm_result": 155
+}

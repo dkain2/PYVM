@@ -523,7 +523,23 @@
     "name": "recipe_line",
     "type": "string",
     "optional": true,
-    "hint": "Blank = after_records: the 'Recipe: ...' line and its one-line summary come after the failed records table. top = right under the error box (the old place)."
+    "hint": "Blank = details: the recipe name is the last row of the Technical details (the subject already has it); if the details are not in the email it goes after the failed records table. after_records = the 'Recipe: ...' line after the failed records table. top = right under the error box (the old place)."
+  },
+  {
+    "control_type": "text",
+    "label": "KPI tiles (on / off)",
+    "name": "kpi_tiles",
+    "type": "string",
+    "optional": true,
+    "hint": "Blank = off: no Records processed / Failed / Runs with errors / Success rate boxes (the error card and the pills already say it). on = the old boxes. Only used when Look = new."
+  },
+  {
+    "control_type": "text",
+    "label": "One-line summary (on / off)",
+    "name": "summary_line",
+    "type": "string",
+    "optional": true,
+    "hint": "Blank = off: no summary sentence such as '59 of 10,499 Customer Pulse records failed to reach SFDC Enterprise' under the error. on = the old line. Only used when Look = new."
   },
   {
     "control_type": "text",
@@ -639,6 +655,46 @@
       ]
     ],
     "hint": "Blank = error: the main error is the title of the email, a size larger, with its error codes above it and the recipe name under it in grey; the pills (priority, retry, kind of error, repeats, records, time) come later in the 'At a glance' section, after the error and the failed records. pills (or new) = the 2.0 header: logos, the row of pills, then the recipe name as the title. classic = plain-text priority line, pills under the headline, one logo. Only used when Look = new."
+  },
+  {
+    "control_type": "text",
+    "label": "At a glance position (top / below)",
+    "name": "glance",
+    "type": "string",
+    "optional": true,
+    "hint": "Blank = top: the pills (priority, retry, kind of error, repeats, records, time) small, on one line above the error box; pills that do not fit give way from the end. below = the old place and size: an 'At a glance' section after the error and the failed records. Only used with header layout error."
+  },
+  {
+    "control_type": "text",
+    "label": "Spacing (tight / normal)",
+    "name": "spacing",
+    "type": "string",
+    "optional": true,
+    "hint": "Blank = tight: less space between the sections and a little less above and below each heading. normal = the old spacing. Only used when Look = new."
+  },
+  {
+    "control_type": "text",
+    "label": "Failed records attached to the error (on / off)",
+    "name": "records_attached",
+    "type": "string",
+    "optional": true,
+    "hint": "Blank = on: the failed records table sits right under the error box, with no 'Failed records' heading and no record count. off = the old heading and count. Only used when Look = new with header layout error."
+  },
+  {
+    "control_type": "text",
+    "label": "History details (on / off)",
+    "name": "history_facts",
+    "type": "string",
+    "optional": true,
+    "hint": "Blank = off: the failure history says only how often the recipe failed and how many were the same kind of error. on = also first and last seen, repeats in 7 days, same-message count and reprocess results."
+  },
+  {
+    "control_type": "text",
+    "label": "Flow box size (small / large)",
+    "name": "flow_size",
+    "type": "string",
+    "optional": true,
+    "hint": "Blank = small: the Source, Workato and Target boxes are low. large = the old, taller boxes."
   },
   {
     "control_type": "select",

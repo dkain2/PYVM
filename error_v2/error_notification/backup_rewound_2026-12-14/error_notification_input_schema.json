@@ -1,0 +1,1819 @@
+[
+  {
+    "control_type": "text",
+    "label": "To email address",
+    "name": "to_email_address",
+    "type": "string",
+    "optional": false,
+    "hint": "Email Address"
+  },
+  {
+    "control_type": "text",
+    "label": "Subject",
+    "name": "subject",
+    "type": "string",
+    "optional": false,
+    "hint": "Email's Subject"
+  },
+  {
+    "control_type": "text",
+    "label": "mail message",
+    "name": "mail_msg",
+    "type": "string",
+    "optional": true
+  },
+  {
+    "control_type": "text",
+    "label": "Job URL",
+    "name": "job_url",
+    "type": "string",
+    "optional": false,
+    "hint": "Workato Jobs URL"
+  },
+  {
+    "control_type": "text",
+    "label": "Recipe name",
+    "name": "recipe_name",
+    "type": "string",
+    "optional": false,
+    "hint": "Name of the workato recipe"
+  },
+  {
+    "control_type": "text",
+    "label": "Error message",
+    "name": "error_details",
+    "type": "string",
+    "optional": false,
+    "hint": "Error Details",
+    "of": "object"
+  },
+  {
+    "control_type": "text",
+    "label": "priority",
+    "name": "priority",
+    "type": "string",
+    "optional": true,
+    "hint": "Critical, High or Medium"
+  },
+  {
+    "control_type": "text",
+    "label": "sourceSystem",
+    "name": "sourceSystem",
+    "type": "string",
+    "optional": true
+  },
+  {
+    "control_type": "text",
+    "label": "targetSystem",
+    "name": "targetSystem",
+    "type": "string",
+    "optional": true
+  },
+  {
+    "control_type": "text",
+    "label": "Source Object Name",
+    "name": "sourceObject",
+    "type": "string",
+    "optional": true,
+    "hint": "The name of the object being synced from source system"
+  },
+  {
+    "control_type": "text",
+    "label": "Target Object Name",
+    "name": "targetObject",
+    "type": "string",
+    "optional": true,
+    "hint": "The name of the object that is being created in the target system"
+  },
+  {
+    "control_type": "text",
+    "label": "ErroredApp",
+    "name": "ErroredApp",
+    "type": "string",
+    "optional": true
+  },
+  {
+    "control_type": "text",
+    "label": "ErroredAction",
+    "name": "ErroredAction",
+    "type": "string",
+    "optional": true
+  },
+  {
+    "control_type": "text",
+    "label": "Error Step Number",
+    "name": "stepNumber",
+    "type": "string",
+    "optional": true
+  },
+  {
+    "control_type": "text",
+    "label": "Retry count",
+    "name": "retry_count",
+    "type": "string",
+    "optional": true
+  },
+  {
+    "control_type": "text",
+    "label": "File name",
+    "name": "file_name",
+    "type": "string",
+    "optional": true
+  },
+  {
+    "control_type": "text",
+    "label": "File content",
+    "name": "file_content",
+    "type": "string",
+    "optional": true
+  },
+  {
+    "control_type": "text",
+    "label": "column1Name",
+    "name": "column1Name",
+    "type": "string",
+    "optional": true,
+    "hint": "Please populate this field to pass the table in the notification"
+  },
+  {
+    "control_type": "integer",
+    "label": "Column 1 Width",
+    "parse_output": "integer_conversion",
+    "name": "column1Width",
+    "type": "integer",
+    "optional": true,
+    "hint": "%",
+    "render_input": "integer_conversion"
+  },
+  {
+    "control_type": "text",
+    "label": "column2Name",
+    "name": "column2Name",
+    "type": "string",
+    "optional": true
+  },
+  {
+    "control_type": "integer",
+    "label": "Column 2 Width",
+    "parse_output": "integer_conversion",
+    "name": "column2Width",
+    "type": "integer",
+    "optional": true,
+    "hint": "%",
+    "render_input": "integer_conversion"
+  },
+  {
+    "control_type": "text",
+    "label": "column3Name",
+    "name": "column3Name",
+    "type": "string",
+    "optional": true
+  },
+  {
+    "control_type": "integer",
+    "label": "Column 3 Width",
+    "parse_output": "integer_conversion",
+    "name": "column3Width",
+    "type": "integer",
+    "optional": true,
+    "hint": "%",
+    "render_input": "integer_conversion"
+  },
+  {
+    "control_type": "text",
+    "label": "column4Name",
+    "name": "column4Name",
+    "type": "string",
+    "optional": true
+  },
+  {
+    "control_type": "integer",
+    "label": "Column 4 Width",
+    "parse_output": "integer_conversion",
+    "name": "column4Width",
+    "type": "integer",
+    "optional": true,
+    "hint": "%",
+    "render_input": "integer_conversion"
+  },
+  {
+    "control_type": "text",
+    "label": "column5Name",
+    "name": "column5Name",
+    "type": "string",
+    "optional": true
+  },
+  {
+    "control_type": "integer",
+    "label": "Column 5 Width",
+    "parse_output": "integer_conversion",
+    "name": "column5Width",
+    "type": "integer",
+    "optional": true,
+    "hint": "%",
+    "render_input": "integer_conversion"
+  },
+  {
+    "control_type": "integer",
+    "label": "frequency",
+    "parse_output": "integer_conversion",
+    "name": "frequency",
+    "type": "integer",
+    "optional": true,
+    "render_input": "integer_conversion"
+  },
+  {
+    "control_type": "integer",
+    "label": "error_limit",
+    "parse_output": "integer_conversion",
+    "name": "error_limit",
+    "type": "integer",
+    "optional": true,
+    "render_input": "integer_conversion"
+  },
+  {
+    "name": "dataArray",
+    "type": "array",
+    "of": "object",
+    "label": "dataArray",
+    "optional": true,
+    "properties": [
+      {
+        "control_type": "text",
+        "label": "value1",
+        "name": "value1",
+        "type": "string",
+        "optional": true
+      },
+      {
+        "control_type": "text",
+        "label": "value2",
+        "name": "value2",
+        "type": "string",
+        "optional": true
+      },
+      {
+        "control_type": "text",
+        "label": "value3",
+        "name": "value3",
+        "type": "string",
+        "optional": true
+      },
+      {
+        "control_type": "text",
+        "label": "value4",
+        "name": "value4",
+        "type": "string",
+        "optional": true
+      },
+      {
+        "control_type": "text",
+        "label": "value5",
+        "name": "value5",
+        "type": "string",
+        "optional": true
+      },
+      {
+        "control_type": "text",
+        "label": "url1",
+        "name": "url1",
+        "type": "string",
+        "optional": true
+      },
+      {
+        "control_type": "text",
+        "label": "url2",
+        "name": "url2",
+        "type": "string",
+        "optional": true
+      },
+      {
+        "control_type": "text",
+        "label": "url3",
+        "name": "url3",
+        "type": "string",
+        "optional": true
+      },
+      {
+        "control_type": "text",
+        "label": "url4",
+        "name": "url4",
+        "type": "string",
+        "optional": true
+      },
+      {
+        "control_type": "text",
+        "label": "url5",
+        "name": "url5",
+        "type": "string",
+        "optional": true
+      },
+      {
+        "control_type": "text",
+        "label": "Column1 Bold",
+        "name": "column1_bold",
+        "type": "string",
+        "optional": true,
+        "hint": "Yes"
+      },
+      {
+        "control_type": "text",
+        "label": "Column2 Bold",
+        "name": "column2_bold",
+        "type": "string",
+        "optional": true,
+        "hint": "Yes"
+      },
+      {
+        "control_type": "text",
+        "label": "Column3 Bold",
+        "name": "column3_bold",
+        "type": "string",
+        "optional": true,
+        "hint": "Yes"
+      },
+      {
+        "control_type": "text",
+        "label": "Column4 Bold",
+        "name": "column4_bold",
+        "type": "string",
+        "optional": true,
+        "hint": "Yes"
+      },
+      {
+        "control_type": "text",
+        "label": "Column5 Bold",
+        "name": "column5_bold",
+        "type": "string",
+        "optional": true,
+        "hint": "Yes"
+      },
+      {
+        "control_type": "text",
+        "label": "Column1 color",
+        "name": "column1_color",
+        "type": "string",
+        "optional": true,
+        "hint": "html hex color code #ff6347"
+      },
+      {
+        "control_type": "text",
+        "label": "Column2 color",
+        "name": "column2_color",
+        "type": "string",
+        "optional": true,
+        "hint": "html hex color code #ff6347"
+      },
+      {
+        "control_type": "text",
+        "label": "Column3 color",
+        "name": "column3_color",
+        "type": "string",
+        "optional": true,
+        "hint": "html hex color code #ff6347"
+      },
+      {
+        "control_type": "text",
+        "label": "Column4 color",
+        "name": "column4_color",
+        "type": "string",
+        "optional": true,
+        "hint": "html hex color code #ff6347"
+      },
+      {
+        "control_type": "text",
+        "label": "Column5 color",
+        "name": "column5_color",
+        "type": "string",
+        "optional": true,
+        "hint": "html hex color code #ff6347"
+      }
+    ]
+  },
+  {
+    "control_type": "checkbox",
+    "label": "Sch run",
+    "render_input": "boolean_conversion",
+    "parse_output": "boolean_conversion",
+    "name": "sch_run",
+    "type": "boolean",
+    "optional": true,
+    "toggle_hint": "Select from option list",
+    "toggle_field": {
+      "label": "Sch run",
+      "control_type": "text",
+      "toggle_hint": "Use custom value",
+      "name": "sch_run",
+      "type": "boolean",
+      "optional": true
+    }
+  },
+  {
+    "control_type": "checkbox",
+    "label": "Reprocess",
+    "render_input": "boolean_conversion",
+    "parse_output": "boolean_conversion",
+    "name": "reprocess",
+    "type": "boolean",
+    "optional": true,
+    "toggle_hint": "Select from option list",
+    "toggle_field": {
+      "label": "Reprocess",
+      "control_type": "text",
+      "toggle_hint": "Use custom value",
+      "name": "reprocess",
+      "type": "boolean",
+      "optional": true
+    }
+  },
+  {
+    "control_type": "text",
+    "label": "Calling Master Job id",
+    "name": "calling_master_job_id",
+    "type": "string",
+    "optional": true
+  },
+  {
+    "control_type": "checkbox",
+    "label": "Is repeated",
+    "render_input": "boolean_conversion",
+    "parse_output": "boolean_conversion",
+    "name": "is_Repeated",
+    "type": "boolean",
+    "optional": true,
+    "toggle_hint": "Select from option list",
+    "toggle_field": {
+      "label": "Is repeated",
+      "control_type": "text",
+      "toggle_hint": "Use custom value",
+      "name": "is_Repeated",
+      "type": "boolean",
+      "optional": true
+    }
+  },
+  {
+    "control_type": "text",
+    "label": "Calling recipe ID",
+    "name": "calling_recipe_id",
+    "type": "string",
+    "optional": true,
+    "hint": "Callable trigger › Context › Calling recipe ID. Blank = read from Job URL."
+  },
+  {
+    "control_type": "text",
+    "label": "Calling job ID",
+    "name": "calling_job_id",
+    "type": "string",
+    "optional": true,
+    "hint": "Callable trigger › Context › Calling job ID. Blank = read from Job URL."
+  },
+  {
+    "control_type": "text",
+    "label": "Error file path",
+    "name": "error_file_path",
+    "type": "string",
+    "optional": true,
+    "hint": "Create file › Path (file storage). Saved to the error log."
+  },
+  {
+    "control_type": "integer",
+    "label": "Error file link expires in (s)",
+    "name": "error_file_expires_in",
+    "type": "integer",
+    "optional": true,
+    "parse_output": "integer_conversion",
+    "render_input": "integer_conversion",
+    "hint": "Generate shareable file link › Expires in. Used for 'Sharable Link Expires on'."
+  },
+  {
+    "control_type": "password",
+    "label": "Workato API token",
+    "name": "workato_api_token",
+    "type": "string",
+    "optional": true,
+    "hint": "Reads the error log table, the failing job and recipe, and repeats jobs. Blank = no history, no job context, no auto-retry."
+  },
+  {
+    "control_type": "password",
+    "label": "Azure OpenAI API key",
+    "name": "azure_api_key",
+    "type": "string",
+    "optional": true,
+    "hint": "Writes the explanation and decides if the job is reprocessable (replaces Genie). Blank = built-in playbook and rules."
+  },
+  {
+    "control_type": "text",
+    "label": "AI write-up (on / off)",
+    "name": "ai",
+    "type": "string",
+    "optional": true,
+    "hint": "Blank = off. on = AI writes the 'What happened' part: plain words, under the hood, likely cause, next steps. off = no AI text anywhere in the email or in Slack. Does not change the re-run check (see AI re-run check)."
+  },
+  {
+    "control_type": "text",
+    "label": "AI re-run check (on / off)",
+    "name": "ai_reprocess",
+    "type": "string",
+    "optional": true,
+    "hint": "Blank = on. on = AI looks at the error and says if running the job again would fix it, and why. off = no AI: a built-in keyword list decides instead (timeouts, rate limits ... yes; bad data, access ... no)."
+  },
+  {
+    "control_type": "text",
+    "label": "Recipe line position",
+    "name": "recipe_line",
+    "type": "string",
+    "optional": true,
+    "hint": "Blank = after_records: the 'Recipe: ...' line and its one-line summary come after the failed records table. top = right under the error box (the old place)."
+  },
+  {
+    "control_type": "text",
+    "label": "Send alert by (both / email / slack)",
+    "name": "notify_via",
+    "type": "string",
+    "optional": true,
+    "hint": "Blank = both: email and Slack. email = email only, no Slack post. slack = Slack only, no email (needs a Slack channel ID; without one the email is still sent)."
+  },
+  {
+    "control_type": "select",
+    "label": "Run mode",
+    "name": "run_mode",
+    "type": "string",
+    "optional": true,
+    "pick_list": [
+      [
+        "Alert: one error (default)",
+        "alert"
+      ],
+      [
+        "Summary: the daily error summary",
+        "summary"
+      ],
+      [
+        "Repeat: rerun flagged jobs",
+        "repeat"
+      ]
+    ],
+    "hint": "Blank = alert: one error, as every recipe calls it today. summary = what 'Email Notification Summary- SCH' did: reads the logged, never-emailed errors, groups them by recipe, and for each group over its error limit or older than its frequency builds ONE summary email per recipient (output Emails) and marks the rows Notified. repeat = what 'Failure Jobs Repeater - SCH' did: reruns the jobs flagged for reprocessing (Reprocess_Flag true, Reprocess Count below 3, logged in the last 3 days) and marks them Reprocessed. summary and repeat log no error row and never call Azure.",
+    "toggle_hint": "Select from list",
+    "toggle_field": {
+      "control_type": "text",
+      "label": "Run mode",
+      "name": "run_mode",
+      "type": "string",
+      "optional": true,
+      "toggle_hint": "Use custom value"
+    }
+  },
+  {
+    "control_type": "select",
+    "label": "Look",
+    "name": "look",
+    "type": "string",
+    "optional": true,
+    "pick_list": [
+      [
+        "New (default)",
+        "new"
+      ],
+      [
+        "Calm (one quiet column)",
+        "calm"
+      ],
+      [
+        "Old look (current email)",
+        "old"
+      ]
+    ],
+    "hint": "Blank = new: the main error first as the title, the recipe name in grey under it, then error details, failed records, the pills (At a glance), what happened, history and buttons; set its header with Header layout and its colours with Palette. calm = one quiet column with the failure headline, counts and the job button first. old = current_email.html + moustache table."
+  },
+  {
+    "control_type": "text",
+    "label": "Integration name",
+    "name": "integration_name",
+    "type": "string",
+    "optional": true,
+    "hint": "Optional short name people know the integration by, e.g. Customer Pulse sync. Calm look: used in the headline when there are no record counts. Also per recipe in config_json recipes (see Owner)."
+  },
+  {
+    "control_type": "text",
+    "label": "Owner",
+    "name": "owner",
+    "type": "string",
+    "optional": true,
+    "hint": "Optional team or person who responds to this alert. Shown next to the counts in the calm look; left out when blank (the email never guesses an owner). Per recipe: config_json {\"recipes\": {\"72781561\": {\"name\": \"Customer Pulse sync\", \"owner\": \"IT Integration Solutions\", \"respond_within\": \"1 business day\", \"impact\": \"...\"}}}, keyed by recipe id or recipe name. These inputs win over it."
+  },
+  {
+    "control_type": "text",
+    "label": "Respond within",
+    "name": "respond_within",
+    "type": "string",
+    "optional": true,
+    "hint": "Optional response expectation shown after the owner, e.g. 1 business day."
+  },
+  {
+    "control_type": "text",
+    "label": "Business impact",
+    "name": "business_impact",
+    "type": "string",
+    "optional": true,
+    "hint": "Optional one sentence on what the failure blocks for the business, e.g. Renewal dashboards miss these contracts until fixed. Calm look: shown as Impact next to the counts; left out when blank."
+  },
+  {
+    "control_type": "select",
+    "label": "Header layout",
+    "name": "hero_layout",
+    "type": "string",
+    "optional": true,
+    "pick_list": [
+      [
+        "Error first (default)",
+        "error"
+      ],
+      [
+        "Pills first (2.0 header)",
+        "pills"
+      ],
+      [
+        "Classic (previous header)",
+        "classic"
+      ]
+    ],
+    "hint": "Blank = error: the main error is the title of the email, a size larger, with its error codes above it and the recipe name under it in grey; the pills (priority, retry, kind of error, repeats, records, time) come later in the 'At a glance' section, after the error and the failed records. pills (or new) = the 2.0 header: logos, the row of pills, then the recipe name as the title. classic = plain-text priority line, pills under the headline, one logo. Only used when Look = new."
+  },
+  {
+    "control_type": "text",
+    "label": "Palette",
+    "name": "palette",
+    "type": "string",
+    "optional": true,
+    "hint": "Blank = mild: colour by meaning, toned down (the error and what failed in a soft red, a partial failure or a repeat in amber, a queued retry in green, links in blue); the priority sets the error card's colour. blue = Coursera blue, light blue and grey only (the look until 2026-12-14). severity = the 2.0 colours at full strength. Only used when Look = new."
+  },
+  {
+    "control_type": "select",
+    "label": "Show error alert banner",
+    "name": "error_banner",
+    "type": "string",
+    "optional": true,
+    "pick_list": [
+      [
+        "Yes",
+        "yes"
+      ],
+      [
+        "No",
+        "no"
+      ]
+    ],
+    "hint": "Blank = yes. A red strip with a cross and 'Error alert' at the very top of the email, so it reads as an error at a glance. No = leave it out. Not used by the calm look.",
+    "toggle_hint": "Select from list",
+    "toggle_field": {
+      "control_type": "text",
+      "label": "Show error alert banner",
+      "name": "error_banner",
+      "type": "string",
+      "optional": true,
+      "toggle_hint": "Use custom value"
+    }
+  },
+  {
+    "control_type": "select",
+    "label": "Hover effects",
+    "name": "hover_effects",
+    "type": "string",
+    "optional": true,
+    "pick_list": [
+      [
+        "Yes",
+        "yes"
+      ],
+      [
+        "No",
+        "no"
+      ]
+    ],
+    "hint": "Blank = yes. Built into the email (no w3.css needed): cards lift with a soft shadow, table rows tint with a blue bar, pills, buttons, chart bars and job squares react under the mouse. They show wherever the mail client allows hover styles; on phones there is no hover, so nothing changes there. No = leave the effects out. Not used by the calm look (it has no hover effects).",
+    "toggle_hint": "Select from list",
+    "toggle_field": {
+      "control_type": "text",
+      "label": "Hover effects",
+      "name": "hover_effects",
+      "type": "string",
+      "optional": true,
+      "toggle_hint": "Use custom value"
+    }
+  },
+  {
+    "control_type": "text",
+    "label": "Row hover colour",
+    "name": "hover_row_color",
+    "type": "string",
+    "optional": true,
+    "hint": "Blank = pale blue #EEF4FF. The colour a table row (failed records, recent failures) and the other list rows turn under the mouse. To match the health check mail use the pale green #DDFFDD."
+  },
+  {
+    "control_type": "select",
+    "label": "Detail level",
+    "name": "detail",
+    "type": "string",
+    "optional": true,
+    "pick_list": [
+      [
+        "Standard (default)",
+        "standard"
+      ],
+      [
+        "Brief",
+        "brief"
+      ],
+      [
+        "Full",
+        "full"
+      ]
+    ],
+    "hint": "Blank = standard. How much the email shows. brief: hero,error,records,actions; standard: hero,error,records,story,signals,history,actions; full: hero,error,records,flow,kpis,story,signals,history,job,details,actions. Map it from priority in the recipe, e.g. Critical = full, Medium = brief. Then add or remove sections with the inputs below. Used by the new look; the calm look always has the same parts (hide them with Hide sections)."
+  },
+  {
+    "control_type": "text",
+    "label": "Environment",
+    "name": "env",
+    "type": "string",
+    "optional": true,
+    "hint": "Account property env: prod, dev, test… Sets the frame colour and subject."
+  },
+  {
+    "control_type": "text",
+    "label": "Sections (order)",
+    "name": "sections",
+    "type": "string",
+    "optional": true,
+    "hint": "Optional. Replaces the whole list (ignores Detail level): comma-separated, in the order you want. Names: hero = header: priority, recipe name, one-line headline, pills, greeting; error = the error message (facts such as Total Records are laid out as a small table); records = the failed records table, with error-code counts; status = at a glance: one quiet line under the logo (priority, impact, auto retry, kind of error, how often); only with header layout error; flow = Source > Workato step > Target on one thin line, with the failing hop marked; kpis = thin number tiles under it: records processed, failed, success rate, retries, runs with errors, retry success; story = what happened: in plain words, under the hood, likely cause, next steps; signals = things worth knowing: reprocessable?, retry result, recipe changed recently, same error elsewhere; history = failure history of this recipe: trend, one short line and the 30-day chart (summary, recent similar failures and most common errors only when show_sections names history.summary, history.recent or history.common); job = Workato job and recipe: status, duration, slowest step, recipe state, last jobs; details = technical details: failure, Workato ids (links), systems, handling; actions = buttons: view job, open recipe, error file, runbook, error log. Also accepted: pills = status, glance = status, buttons = actions, links = actions, technical = details, tech = details, message = error, pipeline = flow, header = hero, trend = history, workato = job, tiles = kpis, table = records, rows = records, insights = signals, summary = story, explanation = story. Used by the new look only."
+  },
+  {
+    "control_type": "text",
+    "label": "Add sections",
+    "name": "show_sections",
+    "type": "string",
+    "optional": true,
+    "hint": "Comma-separated sections to ADD. 'What happened' (story), 'Signals worth knowing' (signals) and 'Workato job & recipe' (job) are hidden unless you add them here, e.g. job,signals. The failure history shows its chart and one short line; add history.summary (the long summary), history.recent (recent similar failures with their job links) or history.common (most common errors) to bring those parts back. all = show every section of the Detail level. story also needs AI write-up = on. Names: hero = header: priority, recipe name, one-line headline, pills, greeting; error = the error message (facts such as Total Records are laid out as a small table); records = the failed records table, with error-code counts; status = at a glance: one quiet line under the logo (priority, impact, auto retry, kind of error, how often); only with header layout error; flow = Source > Workato step > Target on one thin line, with the failing hop marked; kpis = thin number tiles under it: records processed, failed, success rate, retries, runs with errors, retry success; story = what happened: in plain words, under the hood, likely cause, next steps; signals = things worth knowing: reprocessable?, retry result, recipe changed recently, same error elsewhere; history = failure history of this recipe: trend, one short line and the 30-day chart (summary, recent similar failures and most common errors only when show_sections names history.summary, history.recent or history.common); job = Workato job and recipe: status, duration, slowest step, recipe state, last jobs; details = technical details: failure, Workato ids (links), systems, handling; actions = buttons: view job, open recipe, error file, runbook, error log. Also accepted: pills = status, glance = status, buttons = actions, links = actions, technical = details, tech = details, message = error, pipeline = flow, header = hero, trend = history, workato = job, tiles = kpis, table = records, rows = records, insights = signals, summary = story, explanation = story. Used by the new look only."
+  },
+  {
+    "control_type": "text",
+    "label": "Hide sections",
+    "name": "hide_sections",
+    "type": "string",
+    "optional": true,
+    "hint": "Comma-separated sections to REMOVE, e.g. history,signals. Names: hero = header: priority, recipe name, one-line headline, pills, greeting; error = the error message (facts such as Total Records are laid out as a small table); records = the failed records table, with error-code counts; status = at a glance: one quiet line under the logo (priority, impact, auto retry, kind of error, how often); only with header layout error; flow = Source > Workato step > Target on one thin line, with the failing hop marked; kpis = thin number tiles under it: records processed, failed, success rate, retries, runs with errors, retry success; story = what happened: in plain words, under the hood, likely cause, next steps; signals = things worth knowing: reprocessable?, retry result, recipe changed recently, same error elsewhere; history = failure history of this recipe: trend, one short line and the 30-day chart (summary, recent similar failures and most common errors only when show_sections names history.summary, history.recent or history.common); job = Workato job and recipe: status, duration, slowest step, recipe state, last jobs; details = technical details: failure, Workato ids (links), systems, handling; actions = buttons: view job, open recipe, error file, runbook, error log. Parts you can hide on their own: story.causes, story.steps, history.chart, history.summary, history.recent, history.common, job.recent, details.failure, details.workato, details.systems, details.handling. Example: story.steps,history.chart. Also accepted: pills = status, glance = status, buttons = actions, links = actions, technical = details, tech = details, message = error, pipeline = flow, header = hero, trend = history, workato = job, tiles = kpis, table = records, rows = records, insights = signals, summary = story, explanation = story. Calm look: hide error, actions, history, story, records or details (the header always shows)."
+  },
+  {
+    "control_type": "text",
+    "label": "Subject format",
+    "name": "subject_format",
+    "type": "string",
+    "optional": true,
+    "hint": "Default {emoji} {env} | {subject} (same as today). Also: {recipe} {priority} {category} {recurring} {occurrence} {failed} {total} {signature}. Calm look: blank or the default gives [{ENV}][{state}] {headline}, e.g. [PROD][Action required] 57 Customer Pulse records failed to sync to SFDC Enterprise; a format you set wins and may also use {headline} {state} {owner}."
+  },
+  {
+    "control_type": "select",
+    "label": "Show intro",
+    "name": "show_intro",
+    "type": "string",
+    "optional": true,
+    "pick_list": [
+      [
+        "Yes",
+        "yes"
+      ],
+      [
+        "No",
+        "no"
+      ]
+    ],
+    "hint": "Blank = no: the email opens straight on the error. Yes = add the greeting and the 'We caught an error in the <recipe> recipe…' line first. A mail message passed in mail_msg always shows, as one plain line.",
+    "toggle_hint": "Select from list",
+    "toggle_field": {
+      "control_type": "text",
+      "label": "Show intro",
+      "name": "show_intro",
+      "type": "string",
+      "optional": true,
+      "toggle_hint": "Use custom value"
+    }
+  },
+  {
+    "control_type": "text",
+    "label": "Greeting",
+    "name": "greeting",
+    "type": "string",
+    "optional": true,
+    "hint": "Default: Hi Team,. Only used when Show intro = yes."
+  },
+  {
+    "control_type": "text",
+    "label": "Time zone",
+    "name": "timezone",
+    "type": "string",
+    "optional": true,
+    "hint": "Default America/Los_Angeles (PST/PDT)."
+  },
+  {
+    "control_type": "text",
+    "label": "Brand colour",
+    "name": "brand_color",
+    "type": "string",
+    "optional": true,
+    "hint": "Hex, default #0056D2"
+  },
+  {
+    "control_type": "integer",
+    "label": "Max width (px)",
+    "name": "max_width",
+    "type": "integer",
+    "optional": true,
+    "parse_output": "integer_conversion",
+    "render_input": "integer_conversion",
+    "hint": "Blank = auto: 800, and wider when the failed-records table has 4 or 5 columns (920 / 1,040), so the columns keep room. A number (480 to 1,200) fixes it. The card is fluid, so a phone still shows it at full width. Calm look: 640, and 120 more per records-table column after the third."
+  },
+  {
+    "control_type": "text",
+    "label": "Logo URL",
+    "name": "logo_url",
+    "type": "string",
+    "optional": true,
+    "hint": "Account property coursera-logo-url"
+  },
+  {
+    "control_type": "text",
+    "label": "Team logo URL",
+    "name": "team_logo_url",
+    "type": "string",
+    "optional": true,
+    "hint": "Account property iis-team-logo-url"
+  },
+  {
+    "control_type": "text",
+    "label": "Team name",
+    "name": "team_name",
+    "type": "string",
+    "optional": true,
+    "hint": "Account property team-name"
+  },
+  {
+    "control_type": "text",
+    "label": "Alert email",
+    "name": "alert_email",
+    "type": "string",
+    "optional": true,
+    "hint": "Account property alert_email. Also the fallback recipient."
+  },
+  {
+    "control_type": "text",
+    "label": "ServiceNow URL",
+    "name": "servicenow_url",
+    "type": "string",
+    "optional": true,
+    "hint": "Account property service-now-url"
+  },
+  {
+    "control_type": "text",
+    "label": "Slack channel URL",
+    "name": "slack_url",
+    "type": "string",
+    "optional": true,
+    "hint": "Account property slack-channel-url"
+  },
+  {
+    "control_type": "text",
+    "label": "Team charter URL",
+    "name": "charter_url",
+    "type": "string",
+    "optional": true,
+    "hint": "Default: the MUL Team Charter page"
+  },
+  {
+    "control_type": "text",
+    "label": "Runbook URL",
+    "name": "runbook_url",
+    "type": "string",
+    "optional": true,
+    "hint": "Optional 'Runbook' button. Per-category links go in config_json runbooks."
+  },
+  {
+    "control_type": "text",
+    "label": "Error file URL",
+    "name": "error_file_url",
+    "type": "string",
+    "optional": true,
+    "hint": "Generate shareable file link › Link"
+  },
+  {
+    "control_type": "text",
+    "label": "Error time (display)",
+    "name": "error_time",
+    "type": "string",
+    "optional": true,
+    "hint": "Blank = now, e.g. Thursday, 19 November 2026 9:11 AM PST"
+  },
+  {
+    "control_type": "text",
+    "label": "Recipe ID override",
+    "name": "recipe_id",
+    "type": "string",
+    "optional": true,
+    "hint": "Blank = calling recipe ID or Job URL"
+  },
+  {
+    "control_type": "select",
+    "label": "Show history",
+    "name": "history",
+    "type": "string",
+    "optional": true,
+    "pick_list": [
+      [
+        "Yes",
+        "yes"
+      ],
+      [
+        "No",
+        "no"
+      ]
+    ],
+    "hint": "Blank = yes. Uses the error log data table.",
+    "toggle_hint": "Select from list",
+    "toggle_field": {
+      "control_type": "text",
+      "label": "Show history",
+      "name": "history",
+      "type": "string",
+      "optional": true,
+      "toggle_hint": "Use custom value"
+    }
+  },
+  {
+    "control_type": "integer",
+    "label": "History days",
+    "name": "history_days",
+    "type": "integer",
+    "optional": true,
+    "parse_output": "integer_conversion",
+    "render_input": "integer_conversion",
+    "hint": "Default 90"
+  },
+  {
+    "control_type": "integer",
+    "label": "Chart days",
+    "name": "chart_days",
+    "type": "integer",
+    "optional": true,
+    "parse_output": "integer_conversion",
+    "render_input": "integer_conversion",
+    "hint": "Default 30"
+  },
+  {
+    "control_type": "integer",
+    "label": "Similar failures listed",
+    "name": "similar_limit",
+    "type": "integer",
+    "optional": true,
+    "parse_output": "integer_conversion",
+    "render_input": "integer_conversion",
+    "hint": "Default 5"
+  },
+  {
+    "control_type": "integer",
+    "label": "Other recipes window (days)",
+    "name": "cross_recipe_days",
+    "type": "integer",
+    "optional": true,
+    "parse_output": "integer_conversion",
+    "render_input": "integer_conversion",
+    "hint": "Default 7. 0 = don't look at other recipes."
+  },
+  {
+    "control_type": "number",
+    "label": "Similarity threshold",
+    "name": "similarity",
+    "type": "number",
+    "optional": true,
+    "parse_output": "float_conversion",
+    "hint": "0.3–1.0, default 0.6. How alike two messages must be to count as the same error."
+  },
+  {
+    "control_type": "text",
+    "label": "Error log table ID",
+    "name": "data_table_id",
+    "type": "string",
+    "optional": true,
+    "hint": "Default c1444a9a-03a7-4c82-8618-7796b7384b37 (Error Notification - TBL)"
+  },
+  {
+    "control_type": "text-area",
+    "label": "History rows (JSON)",
+    "name": "history_rows_json",
+    "type": "string",
+    "optional": true,
+    "hint": "Optional: rows from a Search rows step, as JSON. Used instead of the API."
+  },
+  {
+    "control_type": "select",
+    "label": "Mask emails in history",
+    "name": "mask_history_pii",
+    "type": "string",
+    "optional": true,
+    "pick_list": [
+      [
+        "Yes",
+        "yes"
+      ],
+      [
+        "No",
+        "no"
+      ]
+    ],
+    "hint": "Blank = yes",
+    "toggle_hint": "Select from list",
+    "toggle_field": {
+      "control_type": "text",
+      "label": "Mask emails in history",
+      "name": "mask_history_pii",
+      "type": "string",
+      "optional": true,
+      "toggle_hint": "Use custom value"
+    }
+  },
+  {
+    "control_type": "select",
+    "label": "Show job & recipe context",
+    "name": "job_context",
+    "type": "string",
+    "optional": true,
+    "pick_list": [
+      [
+        "Yes",
+        "yes"
+      ],
+      [
+        "No",
+        "no"
+      ]
+    ],
+    "hint": "Blank = yes. Needs the Workato API token.",
+    "toggle_hint": "Select from list",
+    "toggle_field": {
+      "control_type": "text",
+      "label": "Show job & recipe context",
+      "name": "job_context",
+      "type": "string",
+      "optional": true,
+      "toggle_hint": "Use custom value"
+    }
+  },
+  {
+    "control_type": "integer",
+    "label": "Recent jobs shown",
+    "name": "recent_jobs",
+    "type": "integer",
+    "optional": true,
+    "parse_output": "integer_conversion",
+    "render_input": "integer_conversion",
+    "hint": "Default 20. 0 = off."
+  },
+  {
+    "control_type": "text",
+    "label": "Workato API base",
+    "name": "workato_api_base",
+    "type": "string",
+    "optional": true,
+    "hint": "Default https://www.workato.com/api"
+  },
+  {
+    "control_type": "select",
+    "label": "Show who changed the recipe",
+    "name": "show_editor",
+    "type": "string",
+    "optional": true,
+    "pick_list": [
+      [
+        "Yes",
+        "yes"
+      ],
+      [
+        "No",
+        "no"
+      ]
+    ],
+    "hint": "Blank = no",
+    "toggle_hint": "Select from list",
+    "toggle_field": {
+      "control_type": "text",
+      "label": "Show who changed the recipe",
+      "name": "show_editor",
+      "type": "string",
+      "optional": true,
+      "toggle_hint": "Use custom value"
+    }
+  },
+  {
+    "control_type": "select",
+    "label": "Show developer",
+    "name": "show_developer",
+    "type": "string",
+    "optional": true,
+    "pick_list": [
+      [
+        "Yes",
+        "yes"
+      ],
+      [
+        "No",
+        "no"
+      ]
+    ],
+    "hint": "Blank = no. Yes = look up who wrote the recipe (the first version by a coursera.org address) and show the name in Technical details. Needs the Workato API token and one or two API calls.",
+    "toggle_hint": "Select from list",
+    "toggle_field": {
+      "control_type": "text",
+      "label": "Show developer",
+      "name": "show_developer",
+      "type": "string",
+      "optional": true,
+      "toggle_hint": "Use custom value"
+    }
+  },
+  {
+    "control_type": "text",
+    "label": "Azure chat completions URL",
+    "name": "azure_url",
+    "type": "string",
+    "optional": true,
+    "hint": "Default: the gpt-4o deployment daily_nudge uses"
+  },
+  {
+    "control_type": "number",
+    "label": "AI temperature",
+    "name": "ai_temperature",
+    "type": "number",
+    "optional": true,
+    "parse_output": "float_conversion",
+    "hint": "Default 0.2"
+  },
+  {
+    "control_type": "integer",
+    "label": "AI max tokens",
+    "name": "ai_max_tokens",
+    "type": "integer",
+    "optional": true,
+    "parse_output": "integer_conversion",
+    "render_input": "integer_conversion",
+    "hint": "Default 900"
+  },
+  {
+    "control_type": "select",
+    "label": "Redact before sending to Azure",
+    "name": "ai_redact",
+    "type": "string",
+    "optional": true,
+    "pick_list": [
+      [
+        "Yes",
+        "yes"
+      ],
+      [
+        "No",
+        "no"
+      ]
+    ],
+    "hint": "Blank = yes: emails, URLs, Salesforce IDs, long numbers",
+    "toggle_hint": "Select from list",
+    "toggle_field": {
+      "control_type": "text",
+      "label": "Redact before sending to Azure",
+      "name": "ai_redact",
+      "type": "string",
+      "optional": true,
+      "toggle_hint": "Use custom value"
+    }
+  },
+  {
+    "control_type": "text-area",
+    "label": "AI team notes",
+    "name": "ai_instructions",
+    "type": "string",
+    "optional": true,
+    "hint": "Extra context for Azure, e.g. how your team reprocesses, owners of each system."
+  },
+  {
+    "control_type": "select",
+    "label": "Auto-escalate priority",
+    "name": "auto_escalate",
+    "type": "string",
+    "optional": true,
+    "pick_list": [
+      [
+        "Yes",
+        "yes"
+      ],
+      [
+        "No",
+        "no"
+      ]
+    ],
+    "hint": "Blank = no. Raises one level when it keeps happening.",
+    "toggle_hint": "Select from list",
+    "toggle_field": {
+      "control_type": "text",
+      "label": "Auto-escalate priority",
+      "name": "auto_escalate",
+      "type": "string",
+      "optional": true,
+      "toggle_hint": "Use custom value"
+    }
+  },
+  {
+    "control_type": "integer",
+    "label": "Escalate after (7 days)",
+    "name": "escalate_after",
+    "type": "integer",
+    "optional": true,
+    "parse_output": "integer_conversion",
+    "render_input": "integer_conversion",
+    "hint": "Default 5 occurrences"
+  },
+  {
+    "control_type": "select",
+    "label": "Log the error to the data table",
+    "name": "log_row",
+    "type": "string",
+    "optional": true,
+    "pick_list": [
+      [
+        "Yes",
+        "yes"
+      ],
+      [
+        "No",
+        "no"
+      ]
+    ],
+    "hint": "Blank = yes. The step upserts the error log row into the data table 'Error Notification - TBL' (key: Master Job ID, as the old recipe did) before the email is built, also for calls with frequency / error_limit. The Workato API token must be allowed to write data table records. No = nothing is written; the row is still returned in table_row.",
+    "toggle_hint": "Select from list",
+    "toggle_field": {
+      "control_type": "text",
+      "label": "Log the error to the data table",
+      "name": "log_row",
+      "type": "string",
+      "optional": true,
+      "toggle_hint": "Use custom value"
+    }
+  },
+  {
+    "control_type": "select",
+    "label": "Retry decision by",
+    "name": "reprocess_policy",
+    "type": "string",
+    "optional": true,
+    "pick_list": [
+      [
+        "Azure only (default)",
+        "ai"
+      ],
+      [
+        "Rules only",
+        "rules"
+      ],
+      [
+        "Azure AND rules must agree",
+        "both"
+      ]
+    ],
+    "hint": "Blank = Azure only (with AI off, the built-in keyword list decides instead). If Azure gives no answer the job is not retried. Rules only = the built-in keyword list of temporary errors plus your Retry keywords, Azure is not asked. Both = Azure and the keyword list must agree."
+  },
+  {
+    "control_type": "select",
+    "label": "Min Azure confidence to retry",
+    "name": "reprocess_min_confidence",
+    "type": "string",
+    "optional": true,
+    "pick_list": [
+      [
+        "Low",
+        "low"
+      ],
+      [
+        "Medium (default)",
+        "medium"
+      ],
+      [
+        "High",
+        "high"
+      ]
+    ],
+    "hint": "Blank = medium"
+  },
+  {
+    "control_type": "text",
+    "label": "Retry keywords (extra)",
+    "name": "retry_keywords",
+    "type": "string",
+    "optional": true,
+    "hint": "Optional. Extra words, comma separated, that make an error worth a re-run, for example: ZZ-BUSY, vendor is warming up. If one of them is in the error text (the message, the job's own error or a failed record's error, any capitals), the error is retried with high confidence, even when the built-in keyword list would not retry it. Used when AI is off (or Retry decision by = Rules); with AI on, Azure decides. The built-in list already covers timeouts, rate limits, concurrency and locks, server and network errors, busy databases and warehouses, and more."
+  },
+  {
+    "control_type": "select",
+    "label": "Auto-retry",
+    "name": "auto_reprocess",
+    "type": "string",
+    "optional": true,
+    "pick_list": [
+      [
+        "Yes",
+        "yes"
+      ],
+      [
+        "No",
+        "no"
+      ]
+    ],
+    "hint": "Blank = YES. For every error Azure says whether a re-run would help (only Azure decides; the caller's Reprocess input is ignored). When it says yes the master job is repeated through the Workato API, at most Max auto-retries times, and never when the run is itself a retry. If Azure says no or gives no answer, or the retry could not be started, the error is emailed. No = nothing is retried and Azure is not asked.",
+    "toggle_hint": "Select from list",
+    "toggle_field": {
+      "control_type": "text",
+      "label": "Auto-retry",
+      "name": "auto_reprocess",
+      "type": "string",
+      "optional": true,
+      "toggle_hint": "Use custom value"
+    }
+  },
+  {
+    "control_type": "integer",
+    "label": "Max auto-retries per job",
+    "name": "max_auto_repeats",
+    "type": "integer",
+    "optional": true,
+    "parse_output": "integer_conversion",
+    "render_input": "integer_conversion",
+    "hint": "Default 1: how many times one job is repeated"
+  },
+  {
+    "control_type": "select",
+    "label": "Email even when reprocessable",
+    "name": "email_when_reprocessable",
+    "type": "string",
+    "optional": true,
+    "pick_list": [
+      [
+        "Yes",
+        "yes"
+      ],
+      [
+        "No",
+        "no"
+      ]
+    ],
+    "hint": "Blank = no: a retried error is only logged. Yes = also email it.",
+    "toggle_hint": "Select from list",
+    "toggle_field": {
+      "control_type": "text",
+      "label": "Email even when reprocessable",
+      "name": "email_when_reprocessable",
+      "type": "string",
+      "optional": true,
+      "toggle_hint": "Use custom value"
+    }
+  },
+  {
+    "control_type": "select",
+    "label": "Email when auto-retry fails",
+    "name": "notify_on_repeat_failure",
+    "type": "string",
+    "optional": true,
+    "pick_list": [
+      [
+        "Yes",
+        "yes"
+      ],
+      [
+        "No",
+        "no"
+      ]
+    ],
+    "hint": "Blank = yes",
+    "toggle_hint": "Select from list",
+    "toggle_field": {
+      "control_type": "text",
+      "label": "Email when auto-retry fails",
+      "name": "notify_on_repeat_failure",
+      "type": "string",
+      "optional": true,
+      "toggle_hint": "Use custom value"
+    }
+  },
+  {
+    "control_type": "checkbox",
+    "label": "Reprocess via Slack",
+    "render_input": "boolean_conversion",
+    "parse_output": "boolean_conversion",
+    "name": "reprocess_via_slack",
+    "type": "boolean",
+    "optional": true,
+    "toggle_hint": "Select from option list",
+    "toggle_field": {
+      "label": "Reprocess via Slack",
+      "control_type": "text",
+      "toggle_hint": "Use custom value",
+      "name": "reprocess_via_slack",
+      "type": "boolean",
+      "optional": true
+    },
+    "hint": "Blank = true: the Slack alert has a Reprocess button. False = no Reprocess button (the other buttons stay)."
+  },
+  {
+    "control_type": "checkbox",
+    "label": "Allow Jira ticket creation",
+    "render_input": "boolean_conversion",
+    "parse_output": "boolean_conversion",
+    "name": "allowed_jira_ticket_creation",
+    "type": "boolean",
+    "optional": true,
+    "toggle_hint": "Select from option list",
+    "toggle_field": {
+      "label": "Allow Jira ticket creation",
+      "control_type": "text",
+      "toggle_hint": "Use custom value",
+      "name": "allowed_jira_ticket_creation",
+      "type": "boolean",
+      "optional": true
+    },
+    "hint": "Blank = false. True = the Slack alert has a 'Create Jira ticket' button: a click creates a Jira task filled in from this alert's analysis (summary, description, business value, impact, priority) and posts the ticket in the alert's thread with who asked."
+  },
+  {
+    "control_type": "checkbox",
+    "label": "Create a Jira ticket for every error",
+    "render_input": "boolean_conversion",
+    "parse_output": "boolean_conversion",
+    "name": "auto_create_jira_ticket",
+    "type": "boolean",
+    "optional": true,
+    "toggle_hint": "Select from option list",
+    "toggle_field": {
+      "label": "Create a Jira ticket for every error",
+      "control_type": "text",
+      "toggle_hint": "Use custom value",
+      "name": "auto_create_jira_ticket",
+      "type": "boolean",
+      "optional": true
+    },
+    "hint": "Blank = false. True = a Jira ticket for every error that is notified, with no button (output Jira create is true and the recipe's Jira step creates it). Never for an error being retried automatically or a call with frequency / error limit."
+  },
+  {
+    "control_type": "checkbox",
+    "label": "Jira ticket via Slack",
+    "render_input": "boolean_conversion",
+    "parse_output": "boolean_conversion",
+    "name": "jira_ticket_via_slack",
+    "type": "boolean",
+    "optional": true,
+    "toggle_hint": "Select from option list",
+    "toggle_field": {
+      "label": "Jira ticket via Slack",
+      "control_type": "text",
+      "toggle_hint": "Use custom value",
+      "name": "jira_ticket_via_slack",
+      "type": "boolean",
+      "optional": true
+    },
+    "hint": "Blank = follows 'Allow Jira ticket creation'. True = the Slack alert has the Create Jira ticket button (the same as Allow). False = no Create Jira ticket button on the Slack alert (only the button goes)."
+  },
+  {
+    "control_type": "text",
+    "label": "Jira labels",
+    "name": "jira_labels",
+    "type": "string",
+    "optional": true,
+    "hint": "The ticket's labels, comma-separated. Blank = workato-error. The kind of error (e.g. duplicate) is always added."
+  },
+  {
+    "control_type": "text",
+    "label": "Summary to",
+    "name": "summary_to",
+    "type": "string",
+    "optional": true,
+    "hint": "Run mode summary. Blank = each error's own address (the Email column, which is the to_email_address its recipe passed). An address here gets the whole summary, every recipe in one email."
+  },
+  {
+    "control_type": "text",
+    "label": "Summary statuses",
+    "name": "summary_statuses",
+    "type": "string",
+    "optional": true,
+    "hint": "Run mode summary. Blank = Created, Failed Again: the error log statuses that are waiting. A Failed Again row counts only when its call set a frequency or an error limit (otherwise it was emailed at once)."
+  },
+  {
+    "control_type": "integer",
+    "label": "Summary default frequency (days)",
+    "name": "summary_default_frequency",
+    "type": "integer",
+    "optional": true,
+    "parse_output": "integer_conversion",
+    "render_input": "integer_conversion",
+    "hint": "Run mode summary. Blank = 7, as the old summary recipe: the frequency of a row that has none. A group is due when its oldest error is older than its frequency."
+  },
+  {
+    "control_type": "integer",
+    "label": "Summary default error limit",
+    "name": "summary_default_error_limit",
+    "type": "integer",
+    "optional": true,
+    "parse_output": "integer_conversion",
+    "render_input": "integer_conversion",
+    "hint": "Run mode summary. Blank = 20, as the old summary recipe: the limit of a row that has none. A group is due when it has more errors than its limit."
+  },
+  {
+    "control_type": "checkbox",
+    "label": "Summary: send every group",
+    "render_input": "boolean_conversion",
+    "parse_output": "boolean_conversion",
+    "name": "summary_send_all",
+    "type": "boolean",
+    "optional": true,
+    "toggle_hint": "Select from option list",
+    "toggle_field": {
+      "label": "Summary: send every group",
+      "control_type": "text",
+      "toggle_hint": "Use custom value",
+      "name": "summary_send_all",
+      "type": "boolean",
+      "optional": true
+    },
+    "hint": "Run mode summary. Blank = false: only the groups that are due. True = every waiting group now (a manual 'send everything')."
+  },
+  {
+    "control_type": "checkbox",
+    "label": "Summary: mark rows Notified",
+    "render_input": "boolean_conversion",
+    "parse_output": "boolean_conversion",
+    "name": "summary_mark_notified",
+    "type": "boolean",
+    "optional": true,
+    "toggle_hint": "Select from option list",
+    "toggle_field": {
+      "label": "Summary: mark rows Notified",
+      "control_type": "text",
+      "toggle_hint": "Use custom value",
+      "name": "summary_mark_notified",
+      "type": "boolean",
+      "optional": true
+    },
+    "hint": "Run mode summary. Blank = true: the rows in the summary get Status Notified, so the next summary does not repeat them. False = leave them."
+  },
+  {
+    "control_type": "integer",
+    "label": "Summary latest rows",
+    "name": "summary_recent_rows",
+    "type": "integer",
+    "optional": true,
+    "parse_output": "integer_conversion",
+    "render_input": "integer_conversion",
+    "hint": "Run mode summary. Blank = 5: the newest errors listed under each recipe (0 to 25)."
+  },
+  {
+    "control_type": "checkbox",
+    "label": "Summary: show what is still collecting",
+    "render_input": "boolean_conversion",
+    "parse_output": "boolean_conversion",
+    "name": "summary_show_pending",
+    "type": "boolean",
+    "optional": true,
+    "toggle_hint": "Select from option list",
+    "toggle_field": {
+      "label": "Summary: show what is still collecting",
+      "control_type": "text",
+      "toggle_hint": "Use custom value",
+      "name": "summary_show_pending",
+      "type": "boolean",
+      "optional": true
+    },
+    "hint": "Run mode summary. Blank = true: a small list of the groups that are not due yet, with when they will be."
+  },
+  {
+    "control_type": "checkbox",
+    "label": "Summary: show source and target",
+    "render_input": "boolean_conversion",
+    "parse_output": "boolean_conversion",
+    "name": "summary_show_systems",
+    "type": "boolean",
+    "optional": true,
+    "toggle_hint": "Select from option list",
+    "toggle_field": {
+      "label": "Summary: show source and target",
+      "control_type": "text",
+      "toggle_hint": "Use custom value",
+      "name": "summary_show_systems",
+      "type": "boolean",
+      "optional": true
+    },
+    "hint": "Run mode summary. Blank = false: no line under the recipe name. True = one short line of systems, e.g. Chili Piper → SFDC Services (no objects)."
+  },
+  {
+    "control_type": "text",
+    "label": "Summary subject format",
+    "name": "summary_subject_format",
+    "type": "string",
+    "optional": true,
+    "hint": "Run mode summary. Blank = '{env} | Error summary · {errors} in {recipes}'. Placeholders: {env} {ENV} {errors} {recipes} {error_count} {recipe_count} {date}."
+  },
+  {
+    "control_type": "integer",
+    "label": "Summary read limit",
+    "name": "summary_read_limit",
+    "type": "integer",
+    "optional": true,
+    "parse_output": "integer_conversion",
+    "render_input": "integer_conversion",
+    "hint": "Run mode summary. Blank = 5000: the most waiting rows read in one run (newest first)."
+  },
+  {
+    "control_type": "text",
+    "label": "Slack channel ID",
+    "name": "slack_channel_id",
+    "type": "string",
+    "optional": true,
+    "hint": "Alert mode: stored on the error log row, so the summary posts this recipe's errors to this channel."
+  },
+  {
+    "control_type": "text",
+    "label": "Summary in Slack",
+    "name": "summary_slack",
+    "type": "string",
+    "optional": true,
+    "hint": "Run mode summary. Blank = yes: one Slack message and CSV per recipe and channel (output Slack summaries)."
+  },
+  {
+    "control_type": "text",
+    "label": "Summary reads error files",
+    "name": "summary_fetch_files",
+    "type": "string",
+    "optional": true,
+    "hint": "Run mode summary. Blank = yes: copy each run's error file into the CSV."
+  },
+  {
+    "control_type": "text",
+    "label": "Extra people who may create Jira tickets",
+    "name": "allowed_jira_user_ids",
+    "type": "string",
+    "optional": true,
+    "hint": "Alert mode: Slack user IDs, comma separated. Stored on the error log row, so the daily summary's Create Jira ticket button allows them."
+  },
+  {
+    "control_type": "integer",
+    "label": "Repeat limit",
+    "name": "repeat_limit",
+    "type": "integer",
+    "optional": true,
+    "parse_output": "integer_conversion",
+    "render_input": "integer_conversion",
+    "hint": "Run mode repeat. Blank = 10: the most jobs rerun in one run, oldest first (the old repeater did 5)."
+  },
+  {
+    "control_type": "integer",
+    "label": "Repeat max count",
+    "name": "repeat_max_count",
+    "type": "integer",
+    "optional": true,
+    "parse_output": "integer_conversion",
+    "render_input": "integer_conversion",
+    "hint": "Run mode repeat. Blank = 3, as the old repeater: a row is rerun while its Reprocess Count is below this. A refused rerun also adds 1, so a job is never tried more than this many times."
+  },
+  {
+    "control_type": "integer",
+    "label": "Repeat max age (days)",
+    "name": "repeat_max_age_days",
+    "type": "integer",
+    "optional": true,
+    "parse_output": "integer_conversion",
+    "render_input": "integer_conversion",
+    "hint": "Run mode repeat. Blank = 3: only rows logged in the last N days are rerun, so an old flag never reruns a job from weeks ago."
+  },
+  {
+    "control_type": "checkbox",
+    "label": "Dry run",
+    "render_input": "boolean_conversion",
+    "parse_output": "boolean_conversion",
+    "name": "dry_run",
+    "type": "boolean",
+    "optional": true,
+    "toggle_hint": "Select from option list",
+    "toggle_field": {
+      "label": "Dry run",
+      "control_type": "text",
+      "toggle_hint": "Use custom value",
+      "name": "dry_run",
+      "type": "boolean",
+      "optional": true
+    },
+    "hint": "Run mode summary or repeat. Blank = false. True = build everything and return it, but mark no row and rerun no job (to check a summary before it goes out)."
+  },
+  {
+    "control_type": "integer",
+    "label": "Max table rows",
+    "name": "max_table_rows",
+    "type": "integer",
+    "optional": true,
+    "parse_output": "integer_conversion",
+    "render_input": "integer_conversion",
+    "hint": "Default 25"
+  },
+  {
+    "control_type": "integer",
+    "label": "Max error characters",
+    "name": "max_error_chars",
+    "type": "integer",
+    "optional": true,
+    "parse_output": "integer_conversion",
+    "render_input": "integer_conversion",
+    "hint": "Default 3000"
+  },
+  {
+    "control_type": "integer",
+    "label": "Max signals",
+    "name": "max_signals",
+    "type": "integer",
+    "optional": true,
+    "parse_output": "integer_conversion",
+    "render_input": "integer_conversion",
+    "hint": "Default 6"
+  },
+  {
+    "control_type": "integer",
+    "label": "Time budget (s)",
+    "name": "time_budget",
+    "type": "integer",
+    "optional": true,
+    "parse_output": "integer_conversion",
+    "render_input": "integer_conversion",
+    "hint": "Default 45: all API calls share it"
+  },
+  {
+    "control_type": "integer",
+    "label": "HTTP timeout (s)",
+    "name": "http_timeout",
+    "type": "integer",
+    "optional": true,
+    "parse_output": "integer_conversion",
+    "render_input": "integer_conversion",
+    "hint": "Default 12 per call"
+  },
+  {
+    "control_type": "integer",
+    "label": "HTML size limit (KB)",
+    "name": "html_limit_kb",
+    "type": "integer",
+    "optional": true,
+    "parse_output": "integer_conversion",
+    "render_input": "integer_conversion",
+    "hint": "Default 100: Gmail clips at ~102 KB"
+  },
+  {
+    "control_type": "select",
+    "label": "Always build the email",
+    "name": "always_render",
+    "type": "string",
+    "optional": true,
+    "pick_list": [
+      [
+        "Yes",
+        "yes"
+      ],
+      [
+        "No",
+        "no"
+      ]
+    ],
+    "hint": "Blank = no. A call that sets frequency / error_limit is only logged, so by default the step skips the lookups and the html (no email goes out). Yes = build the email anyway.",
+    "toggle_hint": "Select from list",
+    "toggle_field": {
+      "control_type": "text",
+      "label": "Always build the email",
+      "name": "always_render",
+      "type": "string",
+      "optional": true,
+      "toggle_hint": "Use custom value"
+    }
+  },
+  {
+    "control_type": "text-area",
+    "label": "Config JSON",
+    "name": "config_json",
+    "type": "string",
+    "optional": true,
+    "hint": "Any setting above, plus titles, severity, env_colors, playbook, runbooks, category_rules, app_names, buttons, table_columns"
+  },
+  {
+    "control_type": "text",
+    "label": "Now (testing)",
+    "name": "now",
+    "type": "string",
+    "optional": true,
+    "hint": "ISO time to render as. Leave blank."
+  }
+]

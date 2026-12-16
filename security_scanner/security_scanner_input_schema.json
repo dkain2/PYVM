@@ -197,7 +197,7 @@
     "name": "page_size",
     "type": "string",
     "optional": true,
-    "hint": "Recipes read per call, with their code. Default 25 (5 to 100)"
+    "hint": "Recipes read per call, with their code. Default 10 (memory: pages in flight = parallel x this) (5 to 100)"
   },
   {
     "control_type": "text",
@@ -221,7 +221,7 @@
     "name": "parallel",
     "type": "string",
     "optional": true,
-    "hint": "Pages (or recipes, with recipe_ids) read at the same time. Default 8 (1 to 10)"
+    "hint": "Pages (or recipes, with recipe_ids) read at the same time. Default 3 (1 to 10)"
   },
   {
     "control_type": "text",

@@ -12,6 +12,8 @@ import re
 import sys
 import time
 import unittest
+import urllib.parse
+from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -608,6 +610,15 @@ class EnvAndTableId(unittest.TestCase):
     def test_blank_env_is_dev_table_the_table_this_step_has_always_used(self):
         self.assertEqual(r.resolve_table_id({}), r.DEV_TABLE_ID)
         self.assertEqual(r.resolve_table_id({}), r.DEFAULT_TABLE_ID)
+
+    def test_env_test_is_test_table(self):
+        self.assertEqual(r.resolve_table_id({"env": " Test "}), r.TEST_TABLE_ID)
+        self.assertEqual(r.TEST_TABLE_ID, "116c07f7-e871-423f-9b79-d0e43ef0072e")
+        self.assertEqual(r.Table("t", table_id=r.TEST_TABLE_ID).columns, r.COLUMNS)
+        self.assertIn(r.TEST_TABLE_ID, r.Table("t", table_id=r.TEST_TABLE_ID).query_url)
+
+    def test_table_id_overrides_test_env(self):
+        self.assertEqual(r.resolve_table_id({"env": "test", "table_id": "x"}), "x")
 
     def test_env_prod_is_prod_table(self):
         self.assertEqual(r.resolve_table_id({"env": "prod"}), r.PROD_TABLE_ID)
@@ -2185,6 +2196,7 @@ class EmojiMarks(unittest.TestCase):
         # a system's logo may be a standard emoji too (github, google_drive); only report names
         # that are in neither: the standard ones are listed here.
         known_standard = {"github", "google_drive"}
+        known_standard |= NEWER_THAN_EXPORT
         self.assertEqual([n for n in missing if n not in known_standard], [])
 
     def test_input_and_ask(self):
@@ -2214,12 +2226,12 @@ class LightEmojis(unittest.TestCase):
     def test_a_detailed_answer_keeps_the_title_and_status_only(self):
         light = r.styled_blocks(StyledLook.ANSWER, emojis="light")
         full = r.styled_blocks(StyledLook.ANSWER, emojis="full")
-        self.assertLessEqual(self.count(light), 4)                        # title, status and the two logos
+        self.assertLessEqual(self.count(light), 4)                        # title, status and the two logos in front of the opening
         self.assertGreater(self.count(full), 6)
         self.assertIn(":red_circle: *Stopped*", json.dumps(light))
         self.assertIn("\u2022  Subscription group", json.dumps(light, ensure_ascii=False))
-        for logo in (":salesforce: Salesforce", ":braze: Braze"):
-            self.assertIn(logo, light[1]["elements"][0]["text"])
+        self.assertNotIn("Salesforce", light[1]["elements"][0]["text"])    # no strip of logos under the title (2026-12-15)
+        self.assertTrue(light[2]["text"]["text"].startswith(":salesforce: :braze: "))
 
     def test_a_short_answer_and_a_question_have_none(self):
         self.assertEqual(self.count(r.styled_blocks("It runs every 15 minutes.", emojis="light")), 0)
@@ -2238,17 +2250,53 @@ class LightEmojis(unittest.TestCase):
         answer = ("It syncs.\n\n- NetSuite: creates the order.\n- Databricks: reads rows.\n- NetSuite lines: added.\n"
                   "- Trigger: hourly.")
         headers = [b["text"]["text"] for b in r.styled_blocks(answer, emojis="light") if b["type"] == "header"]
-        self.assertEqual(headers, [":netsuite: NetSuite", ":databricks: Databricks", "NetSuite lines", "Trigger"])
+        self.assertEqual(headers, [":netsuite3: NetSuite", ":databricks: Databricks", "NetSuite lines", "Trigger"])
 
-    def test_an_answer_without_a_title_still_shows_the_logos(self):
+    def test_an_answer_without_a_title_has_its_logos_in_front_of_the_sentence(self):
         for answer in ("It copies Salesforce quotes into NetSuite every hour.",
-                       "| Salesforce | NetSuite |\n|---|---|\n| Id | externalId |",
                        "Which one do you mean, the Salesforce or the NetSuite one?"):
             blocks = r.styled_blocks(answer)
-            self.assertEqual(blocks[0]["type"], "context", answer)
-            for logo in (":salesforce: Salesforce", ":netsuite: NetSuite"):
-                self.assertIn(logo, blocks[0]["elements"][0]["text"])
+            self.assertEqual(types(blocks), ["section"], answer)           # no strip line above it
+            self.assertTrue(blocks[0]["text"]["text"].startswith(":salesforce: :netsuite3: "), answer)
+        table = r.styled_blocks("| Salesforce | NetSuite |\n|---|---|\n| Id | externalId |")
+        self.assertEqual(types(table), ["table"])
         self.assertNotIn("context", types(r.styled_blocks("It copies Salesforce quotes.", first=False)))
+
+    def test_system_icons_top_is_the_old_strip(self):
+        r.SYSTEM_ICONS["mode"] = "top"
+        try:
+            blocks = r.styled_blocks("It copies Salesforce quotes into NetSuite every hour.")
+            self.assertEqual(blocks[0]["elements"][0]["text"], ":salesforce: Salesforce  \u00b7  :netsuite3: NetSuite")
+            self.assertEqual(blocks[1]["text"], ":alarm_clock: It copies Salesforce quotes into NetSuite every hour.")
+        finally:
+            r.SYSTEM_ICONS["mode"] = "line"
+        self.assertEqual([r.system_icons_mode(v) for v in ("", None, "x", "line", " TOP ")],
+                         ["line", "line", "line", "line", "top"])
+
+    def test_the_leads(self):
+        used = set()
+        text = ("Intro without a system.\n- It reads Salesforce quotes.\n2. NetSuite gets them and Databricks too.\n"
+                ":x: NetSuite again.\n| Salesforce | NetSuite |\n## Databricks heading\n"
+                "`prod.salesforce_pulse` is a table and :databricks: is a mark.\n"
+                "```\nsalesforce in code\n```\n**Target:** Amazon S3 bucket")
+        self.assertEqual(r.system_leads(text, used, facts=True), (
+            "Intro without a system.\n- :salesforce: It reads Salesforce quotes.\n"
+            "2. :netsuite3: :databricks: NetSuite gets them and Databricks too.\n:x: NetSuite again.\n"
+            "| Salesforce | NetSuite |\n## Databricks heading\n"
+            "`prod.salesforce_pulse` is a table and :databricks: is a mark.\n```\nsalesforce in code\n```\n"
+            "**Target:** Amazon S3 bucket"))
+        self.assertEqual(used, {"salesforce", "netsuite3", "databricks"})
+        self.assertEqual(r.system_leads("**Target:** Amazon S3 bucket", set()), ":s3: **Target:** Amazon S3 bucket")
+        self.assertEqual(r.line_systems("Amazon S3 and AWS Lambda, then Jira"), ["s3", "aws", "jira"])
+
+    def test_old_netsuite_and_s3_names_are_replaced(self):
+        self.assertEqual(r.fix_system_emojis(":netsuite: a :netsuite2: b :amazon_s3: c :aws_s3: ```:netsuite:``` :netsuite3:"),
+                         ":netsuite3: a :netsuite3: b :s3: c :s3: ```:netsuite:``` :netsuite3:")
+        self.assertEqual((dict(r.SYSTEM_BY_KEY)["netsuite"][1], dict(r.SYSTEM_BY_KEY)["amazon_s3"][1],
+                          dict(r.SYSTEM_BY_KEY)["aws_lambda"][1]), ("netsuite3", "s3", "aws"))
+        self.assertIn(("NetSuite", "netsuite3"), r.EMOJI_SYSTEMS)
+        self.assertIn(("Amazon S3", "s3"), r.EMOJI_SYSTEMS)
+        self.assertNotIn(":netsuite:", r.EMOJI_NOTE)
 
     def test_the_genie_is_told_to_use_few(self):
         task = EmojiMarks().task(emoji_note=True, emoji_light=True)
@@ -2849,6 +2897,7 @@ class TaskUsage(unittest.TestCase):
         with patch.object(r, "workspace_recipes", lambda t: (self.RECIPES, None)), \
                 patch.object(r, "workspace_projects", lambda t: (self.PROJECTS, None)):
             out, api = DirectMessages().run_main(store, text=text, message_ts=ts, thread_ts=thread, **extra)
+        self.last_api = api
         return out, json.dumps([p for _m, p in api.sent()])
 
     def test_the_app_answers_with_no_genie_then_the_top_of_it(self):
@@ -2869,6 +2918,39 @@ class TaskUsage(unittest.TestCase):
         state = json.loads(store.row("direct:D1:1.0")["forge_state"])
         self.assertEqual(state["recipes"], [7400002])
         self.assertIn("86,000,000", state["published_turn"]["answer"])
+
+    def test_a_chart_of_the_same_numbers_with_no_genie(self):
+        """2026-12-15: after the table, "give me pie chart for this" went to a genie that had never seen it."""
+        answer = self.usage("pie chart of the top 3 recipes by task consumption")
+        fence = answer.split("```slack-chart\n")[1].split("\n```")[0]
+        spec = json.loads(fence)
+        self.assertEqual((spec["type"], spec["categories"][0], spec["series"][0]["values"][0]),
+                         ("pie", "User Sync | PROD", 86000000))
+        self.assertIn("**Pie chart: top 3 recipes by tasks used**", answer)
+        self.assertIn("is the biggest, with **100.0%** of these 3", answer)       # 86,000,000 of 86,005,012
+        self.assertEqual(json.loads(self.usage("bar chart of the top 3 recipes by task consumption").split(
+            "```slack-chart\n")[1].split("\n```")[0])["type"], "bar")
+        for plain in (self.ASK, "top 3 recipes by tasks"):
+            self.assertNotIn("slack-chart", self.usage(plain))
+
+    def test_which_follow_ups_are_a_chart_of_the_usage_answer(self):
+        topic = [self.ASK, "give me pie chart for this"]
+        for said in ("give me pie chart for this", "pie chart", "can you give me a bar chart of these?", "chart"):
+            self.assertTrue(r.usage_asked(said, [self.ASK, said]).startswith(self.ASK), said)
+        self.assertEqual(r.usage_asked("top 10", [self.ASK, "top 10"]), self.ASK + " top 10")
+        self.assertEqual(r.usage_asked("now a bar chart of it", topic + ["now a bar chart of it"]),
+                         self.ASK + " now a bar chart of it")
+        for said in ("pie chart of job outcomes for the quote sync", "how does the quote sync work?"):
+            self.assertEqual(r.usage_asked(said, [self.ASK, said]), "", said)
+        self.assertEqual(r.usage_asked("pie chart", ["how does the quote sync work?", "pie chart"]), "")
+
+    def test_the_chart_follow_up_is_answered_with_native_charts_and_no_genie(self):
+        store = DirectMessages.Store()
+        self.turn(store, self.ASK)
+        out, shown = self.turn(store, "give me pie chart for this", ts="2.0", thread="1.0")
+        self.assertEqual((out["call_genie"], out["posted"]), (False, True), out["error"])
+        self.assertIn("data_visualization", shown)
+        self.assertIn("User Sync", shown)
 
     def test_off_goes_to_the_genie(self):
         out, _shown = self.turn(DirectMessages.Store(), self.ASK, usage_answers="off")
@@ -3352,6 +3434,123 @@ class FlowDiagramPro(unittest.TestCase):
         self.assertTrue(done)
         self.assertNotIn(b"/FlateDecode", slack.sent[0][3])
         self.assertTrue(any("boom" in str(i) for i in result.get("_issues", [])), result)
+
+    # ---- 2026-12-14, the user's Bing Ads PDF: "do you find any suggestion or improvement?"
+    def test_labels_say_what_a_call_is_for(self):
+        refresh = "Refresh the Bing Ads access token by calling the 'Generate New Bing Access Token - Callable' recipe."
+        self.assertEqual(r._purpose(refresh, "Token Refresh"), "Refresh the Bing Ads access token")
+        self.assertEqual(r._purpose(refresh, "Generate New Bing Access Token - Rest Callable"), "")      # its name says it
+        self.assertEqual(r._purpose("Syncs Bing Ads performance data for a specific date range to EDS asynchronously.", "X"),
+                         "Syncs Bing Ads performance data for a specific date range to EDS")
+        self.assertEqual(r._purpose("Call the SFDC Quote Lines function recipe to create/update SO and RMA for new quote", "Quote Lines"),
+                         "Create/update SO and RMA for new quote")
+        lines, soft = r._caller_label([{"label": "Syncs Bing Ads performance data for a specific date range to EDS and then a lot "
+                                                 "more words that will not fit", "guard": "Account__r.Id present"}], "X")
+        self.assertEqual((len(lines), soft), (3, 2))
+        self.assertTrue(lines[1].endswith("..."))
+        for line in lines[:2]:
+            self.assertLessEqual(r.text_width(line, 7.2), r.FLOW_LABEL_W + 0.01, line)
+            self.assertFalse(re.search(r"\w\u2026|\w…$", line), line)                    # never cut inside a word
+        self.assertEqual(lines[2], "if Account Id present")
+
+    def bing(self):
+        """A scheduler that calls a function, which emails an alert (not in an error handler) when it gives up."""
+        sch = {"number": 0, "keyword": "trigger", "provider": "clock", "name": "scheduled_event", "comment": "Daily",
+               "input": {"time_unit": "days", "trigger_every": "1"}, "block": [
+                   self.step(1, "workato_recipe_function", "call_recipe_async", "Sync the reports", input={"flow_id": "7100002"})]}
+        cond = {"operand": "and", "conditions": [{"lhs": "{step 2 index}", "operand": "equals_to", "rhs": "10"}]}
+        fn = {"number": 0, "keyword": "trigger", "provider": "workato_recipe_function", "name": "execute", "block": [
+            self.step(1, "amazon_s3", "upload_file", "Upload the report"),
+            {"number": 2, "keyword": "repeat", "block": [
+                self.step(3, "amazon_s3", "list_bucket", "Look for the file"),
+                {"number": 4, "keyword": "while_condition", "input": {"operand": "and", "conditions": [
+                    {"lhs": "{step 3 files}", "operand": "blank", "rhs": ""}]}}]},
+            {"number": 5, "keyword": "if", "input": cond, "block": [
+                self.step(6, "workato_recipe_function", "call_recipe_async", "Send an email notification if the retry limit is reached",
+                          input={"flow_id": "7100009"})]}]}
+        item = lambda rid, name, code, running: {"body": {"id": rid, "name": name, "running": running}, "code": code}
+        read = {"7100001": item(7100001, "Bing Reports - SCH", sch, False), "7100002": item(7100002, "Bing Report Sync - Function", fn, True)}
+        names = {"7100001": "Bing Reports - SCH", "7100002": "Bing Report Sync - Function", "7100009": "Notify Via Email - Callable v2"}
+        return read, names
+
+    def overview_text(self, read, names, seeds=()):
+        infos = r.flow_infos(read, names)
+        return "\n".join(r.flow_overview_page(infos, names, set(seeds), 1, len(infos) + 1)[2])
+
+    def test_an_alert_helper_is_the_error_path_not_a_step(self):
+        read, names = self.bing()
+        text = self.overview_text(read, names)
+        self.assertNotIn("/F2 9.6 Tf", text.split("(Notify Via Email")[0][-80:])        # not a box with its name as the title
+        self.assertIn("(Error handling)", text)
+        self.assertIn("(Sends an alert)", text)
+        self.assertIn("(if index equals to 10)", text)
+        self.assertIn("(Flow overview  \267  2 recipes  \267  from Scheduler to Amazon S3)", text)
+        self.assertIn("(Runs once a day)", text)                                    # the schedule is on the line from the clock
+
+    def test_the_reader_does_not_read_an_alert_helper(self):
+        read, names = self.bing()
+        fetched = []
+
+        def body(url, token):
+            fetched.append(url)
+            rid = url.split("/recipes/")[1].split("?")[0]
+            if "exclude_code" in url:
+                return {"name": names.get(rid, "")}, None
+            if rid in read:
+                return dict(read[rid]["body"], folder_id=5, project_id=9, code=json.dumps(read[rid]["code"])), None
+            return None, "404"
+        with patch.object(r, "_json_body", body), patch.object(r, "workspace_projects", lambda t: ([], None)), \
+                patch.object(r, "project_recipes", lambda t, f: []):
+            found, named = r.flow_read("tok", ["7100001"], [])
+        self.assertEqual(sorted(found), ["7100001", "7100002"])
+        self.assertFalse([u for u in fetched if u.endswith("/recipes/7100009")], fetched)    # only its name was looked up
+        self.assertEqual(named["7100009"], "Notify Via Email - Callable v2")
+
+    def test_stopped_is_red_and_the_page_says_when_it_was_drawn(self):
+        cv = r.Canvas(600, 400)
+        r.flow_header(cv, "Bing Reports - SCH", "Stopped  \u00b7  writes Amazon S3", 600)
+        r.flow_footer(cv, 1, 3, 600, 400)
+        text = "\n".join(cv.ops)
+        self.assertIn("0.725 0.110 0.110 rg", text)
+        self.assertIn("/F2 8.6 Tf", text)
+        self.assertIn("(Drawn from the recipes in Workato on ", text)
+        read, names = self.bing()
+        self.assertIn("(Stopped)", self.overview_text(read, names))
+
+    def test_a_repeat_runs_while_its_condition_holds(self):
+        read, names = self.bing()
+        loop = r.flow_tree(read["7100002"]["code"], names)["kids"][1]
+        text = json.dumps(r.lay_loop(loop).prims)
+        self.assertIn("repeats while files blank", text)
+        self.assertNotIn("until", text)
+
+    def test_stop_and_return_end_their_path(self):
+        ret = {"kind": "return", "title": "Return", "sub": "", "app": "workato_recipe_function", "extra": ""}
+        step = {"kind": "step", "title": "Go on", "sub": "", "app": "x", "extra": ""}
+        both = r.lay_decision({"num": "", "branches": [{"tag": "if", "text": "a present", "comment": "", "kids": [ret]},
+                                                      {"tag": "else", "text": "", "comment": "", "kids": [dict(ret)]}]})
+        self.assertTrue(both.terminal)
+        self.assertFalse([p for p in both.prims if p["k"] == "dot"])
+        chain = r.lay_decision({"num": "", "branches": [{"tag": "if", "text": "a present", "comment": "", "kids": [ret]},
+                                                       {"tag": "else if", "text": "b present", "comment": "", "kids": [step]}]})
+        drops = [p for p in chain.prims if p["k"] == "line" and p.get("arrow")]
+        self.assertEqual(len(drops), 3)                                 # Yes, Else if, and the Else when neither holds
+        self.assertFalse(chain.terminal)
+        guard = r.lay_decision({"num": "", "branches": [{"tag": "if", "text": "a present", "comment": "", "kids": [ret]}]})
+        body_bottom = max(y for p in guard.prims if p["k"] == "box" for _x, y in p["pts"])
+        self.assertFalse([p for p in guard.prims if p["k"] == "line" and p["pts"][0][1] > body_bottom and p["pts"][0][0] == guard.cx
+                          and len(p["pts"]) == 2])                    # nothing leaves the Return; the "No" goes round
+        seq = r.lay_seq([ret, step])
+        self.assertFalse([p for p in seq.prims if p["k"] == "line"])
+        ends = lambda kids: "".join(r.recipe_page({"name": "R", "under": "Running", "tree": {
+            "kind": "trigger", "title": "Start", "app": "workato_recipe_function", "action": "Execute", "comment": "", "kids": kids}}, 1, 1)[2])
+        self.assertNotIn("(End)", ends([step, ret]))
+        self.assertIn("(End)", ends([step]))
+
+    def test_field_names_read_as_words(self):
+        self.assertEqual(r.plain_words("SBQQ__Quote__c.Billing_Contact__c present"), "Billing Contact present")
+        self.assertEqual(r.plain_words("Account__r.Id present and 0.5"), "Account Id present and 0.5")
+        self.assertEqual(r.plain_words("is_repeat is true"), "is repeat is true")
 
     def test_a_flow_ask_is_not_an_elaborate_ask(self):
         for asked in ("can you give me a detailed lucid chart style flow diagram for this sync in a pdf file?",
@@ -4251,11 +4450,10 @@ class NativeCharts(unittest.TestCase):
 
     def test_invalid_chart_inputs_are_rejected(self):
         for change in (
-            {"type": "scatter"}, {"type": {}}, {"title": "x" * 51}, {"categories": ["A", " A "]},
-            {"categories": ["A"] * 21}, {"categories": ["A", "X" * 21]},
-            {"series": self.OUTCOMES["series"] * 2}, {"series": self.OUTCOMES["series"] * 13},
+            {"type": "scatter"}, {"type": {}},
+            {"categories": ["A"] * 21}, {"series": self.OUTCOMES["series"] * 13},
             {"series": [{"name": "Jobs", "values": [46]}]},
-            {"series": [{"name": "Jobs", "values": ["46", 0]}]},
+            {"series": [{"name": "Jobs", "values": ["many", 0]}]},
             {"series": [{"name": "Jobs", "values": [True, 0]}]},
             {"series": [{"name": "Jobs", "values": [float("nan"), 0]}]},
             {"series": [{"name": "Jobs", "values": [float("inf"), 0]}]},
@@ -4266,6 +4464,42 @@ class NativeCharts(unittest.TestCase):
         ):
             with self.subTest(change=change):
                 self.assertIsNone(r.chart_block(dict(self.OUTCOMES, **change), str))
+
+    def test_what_can_be_put_right_is_put_right(self):
+        """2026-12-15: "pie chart for these" said "here is the chart" and showed none (a recipe name over 20 characters)."""
+        def made(**change):
+            block = r.chart_block(dict(self.OUTCOMES, **change), str)
+            self.assertIsNotNone(block, change)
+            return block["chart"]
+
+        self.assertEqual(r.chart_block(dict(self.OUTCOMES, title="x" * 60), str)["title"], "x" * 49 + "\u2026")
+        self.assertEqual(made(categories=["A", " A "])["axis_config"]["categories"], ["A", "A (2)"])
+        long = made(categories=["Braze User Sync - Daily Sync / SCH", "Stripe\u00a0To Salesforce - Invoices"])
+        self.assertEqual(long["axis_config"]["categories"], ["Braze User Sync - D\u2026", "Stripe To Salesforc\u2026"])
+        self.assertTrue(all(len(c) <= r.CHART_LABEL_LIMIT for c in long["axis_config"]["categories"]))
+        names = [item["name"] for item in made(series=self.OUTCOMES["series"] * 2)["series"]]
+        self.assertEqual(names, ["Jobs", "Jobs (2)"])
+        self.assertEqual(made(series=[{"name": "Jobs", "values": ["1,200", "54.5%"]}])["series"][0]["data"],
+                         [{"label": "Succeeded", "value": 1200}, {"label": "Failed", "value": 54.5}])
+        self.assertEqual(r.chart_block(dict(self.OUTCOMES, type="donut"), str)["chart"]["type"], "pie")
+
+    def test_a_pie_takes_the_first_series_and_groups_the_smallest(self):
+        names = ["Recipe {}".format(n) for n in range(15)]
+        pie = r.chart_block({"type": "pie", "title": "Tasks", "categories": names,
+                             "series": [{"name": "Tasks", "values": list(range(1, 16))},
+                                        {"name": "Jobs", "values": [1] * 15}]}, str)["chart"]
+        self.assertEqual(len(pie["segments"]), r.CHART_SERIES_LIMIT)
+        self.assertEqual(pie["segments"][-1], {"label": "Other", "value": sum(range(1, 5))})
+        self.assertEqual(sum(s["value"] for s in pie["segments"]), sum(range(1, 16)))
+
+    def test_a_chart_left_out_says_why_in_the_warnings(self):
+        why = []
+        answer = self.SUMMARY + "\n```slack-chart\n" + json.dumps(
+            dict(self.OUTCOMES, series=[{"name": "Jobs", "values": ["many", 0]}])) + "\n```\n"
+        _prose, charts = r.extract_charts(answer, str, why)
+        self.assertEqual((charts, why), ([], ["a value is not a number"]))
+        out, _calls = self.run_reply(answer)
+        self.assertIn("chart left out: a value is not a number", out["warnings"])
 
     def test_chart_limits_and_invalid_fences_preserve_prose_and_code(self):
         example = "````markdown\n```slack-chart\nthis is an example\n```\n````"
@@ -5232,7 +5466,8 @@ class DirectMessages(unittest.TestCase):
         out, api = self.answer(store, "It copies NetSuite invoices to S3 every night.")
         self.assertEqual((out["clarification"], out["needs_human"]), (False, False))
         message = next(p for m, p in api.sent() if m == "chat.update")
-        self.assertEqual(types(message["blocks"]), ["context", "markdown"])  # the systems' logos, then the answer
+        self.assertEqual(types(message["blocks"]), ["section"])  # no strip: the logos are in front of the sentence
+        self.assertTrue(message["blocks"][0]["text"]["text"].startswith(":netsuite3: :s3: It copies NetSuite"))
         out, _ = self.run_main(store, text="and the quote one?", message_ts="2.0")
         self.assertEqual((out["conversation_id"], out["is_followup"]), ("", False))
         self.assertIn("earlier_turn: ", out["task_instructions"])
@@ -6265,6 +6500,51 @@ class Udemy(unittest.TestCase):
         self.assertEqual(api.udemy[0][2]["conversation_id"], "u-1")
         self.assertFalse(out["call_genie"])
 
+    def test_a_usage_question_on_udemy_is_answered_from_udemys_recipe_list(self):
+        recipes = [{"id": 5, "name": "Stripe to Salesforce", "project_id": 1, "running": True, "applications": ["stripe"],
+                    "lifetime_task_count": 900, "job_succeeded_count": 90, "job_failed_count": 1},
+                   {"id": 6, "name": "Small One", "project_id": 1, "running": True, "applications": [],
+                    "lifetime_task_count": 3, "job_succeeded_count": 3, "job_failed_count": 0}]
+        tokens = []
+
+        def listed(token):
+            tokens.append(token)
+            return recipes, None
+        store = DirectMessages.Store()
+        self.coursera_answers(store)
+        self.say(store, "yes", thread="1.0")                                 # the thread is on Udemy now
+        with patch.object(r, "workspace_recipes", listed), \
+                patch.object(r, "workspace_projects", lambda t: ([{"id": 1, "name": "Billing", "folder_id": 2}], None)):
+            out, api = self.say(store, "tell me recipes with most workato task consumptions? top 10", thread="1.0",
+                                ts="3.0", udemy_workato_key="udemy-read-token")
+        self.assertEqual(api.udemy, [])                                      # Udemy's genie was not asked
+        self.assertEqual(tokens, ["udemy-read-token"])                       # Udemy's own token, never Coursera's
+        shown = json.dumps([p for _m, p in api.sent() if p.get("blocks")])
+        self.assertIn("From Udemy", shown)
+        self.assertIn("Stripe to Salesforce", shown)
+        self.assertEqual(self.state(store)["system"], "udemy")
+        with patch.object(r, "workspace_recipes", listed), patch.object(r, "workspace_projects", lambda t: ([], None)):
+            out, api = self.say(store, "tell me recipes with most workato task consumptions? top 10", thread="1.0",
+                                ts="4.0", udemy_workato_key="udemy-read-token", usage_answers="off")
+        self.assertEqual(len(api.udemy), 1)                                  # off: Udemy's genie is asked, as before
+
+    def test_a_chart_after_the_usage_table_on_udemy_is_made_by_the_app(self):
+        recipes = [{"id": n, "name": "Recipe number {}".format(n), "project_id": 1, "running": True, "applications": [],
+                    "lifetime_task_count": 1000 - n * 10, "job_succeeded_count": 5, "job_failed_count": 0}
+                   for n in range(1, 13)]
+        store = DirectMessages.Store()
+        self.coursera_answers(store)
+        self.say(store, "yes", thread="1.0")
+        with patch.object(r, "workspace_recipes", lambda token: (recipes, None)), \
+                patch.object(r, "workspace_projects", lambda token: ([{"id": 1, "name": "Billing", "folder_id": 2}], None)):
+            self.say(store, "top 10 recipes by task consumption", thread="1.0", ts="3.0", udemy_workato_key="tok")
+            out, api = self.say(store, "give me pie chart for this", thread="1.0", ts="4.0", udemy_workato_key="tok")
+        self.assertEqual((api.udemy, out["call_genie"]), ([], False))      # Udemy's genie was not asked
+        shown = json.dumps([p for _m, p in api.sent()])
+        self.assertIn("data_visualization", shown)
+        self.assertIn("From Udemy", shown)
+        self.assertIn("Recipe number 1", shown)
+
     def test_the_next_line_of_a_direct_message_stays_on_udemy(self):
         store = DirectMessages.Store()
         self.coursera_answers(store)
@@ -6325,7 +6605,7 @@ class FollowUpLine(unittest.TestCase):
 
     def test_the_genie_is_told_to_end_with_one_offer(self):
         for notes in ("short", "full"):
-            task = self.ask(direct_notes=notes)["task_instructions"]
+            task = self.ask(direct_notes=notes, answer_scope="full")["task_instructions"]     # strict: no offer line
             self.assertIn("follow_note: " + r.FOLLOW_NOTE, task)
             self.assertLess(task.index("follow_note: "), task.index("</genie_context>"))
         self.assertIn(self.OFFER, r.FOLLOW_NOTE)
@@ -6358,7 +6638,8 @@ class FollowUpLine(unittest.TestCase):
         self.assertNotEqual(json.loads(store.row("direct:D1:1.0")["forge_state"]).get("awaiting"), True)
 
     def test_udemy_is_told_too_and_drops_it_first(self):
-        text = r.udemy_instruction("q?", [], True, None, follow=True)
+        with patch.dict(r.SCOPE, strict=False):
+            text = r.udemy_instruction("q?", [], True, None, follow=True)
         self.assertIn("follow_note: " + r.FOLLOW_NOTE, text)
         self.assertNotIn("follow_note", r.udemy_instruction("q?", [], True, None))
         self.assertEqual(r.UDEMY_FIT_DROPS[0], "follow_note: ")
@@ -6549,7 +6830,12 @@ class UdemyCheckedFirst(unittest.TestCase):
                              ("what does the Coursera for Business sync do?", ""),
                              ("sync for Coursera for Business leads", ""),
                              ("where is Account_Contact_Coursera_ID__c set?", ""),
-                             ("compare it in udemy and in coursera", "")):
+                             ("compare it in udemy and in coursera", ""),
+                             ("can you check how many recipes were deleted today or yesterday from udemy?", "udemy"),
+                             ("how many udemy recipes failed today?", "udemy"),
+                             ("how does data move from coursera to salesforce?", ""),
+                             ("data from udemy into snowflake", ""),
+                             ("recipes from Coursera for Business", "")):
             self.assertEqual(r.named_system(text), system, text)
 
 
@@ -6797,7 +7083,7 @@ class BoldNames(unittest.TestCase):
         return json.dumps(blocks)
 
     def test_names_are_bold_and_code_stays_code(self):
-        shown = self.texts()
+        shown = self.texts(inline_code="bold")
         for name in ("*StartHere*", "**Execute saved search**", "(**CurrencyRate**)", "**limit**", "**MM/DD/YYYY**"):
             self.assertIn(name, shown)
         for code in ("`Invalid field 'Id' in WHERE clause`", "`x`s", "`a = b`", "SELECT `x` FROM y"):
@@ -7214,6 +7500,10 @@ class NoSummaryNoPins(unittest.TestCase):
         self.assertEqual(self.reply(), [])
 
 
+# in the workspace, not yet in slack_emojis/emojis.json (exported 2026-11-13): the user named it on 2026-12-15
+NEWER_THAN_EXPORT = {"s3"}
+
+
 class VividLook(unittest.TestCase):
     """2026-12-10: the vivid look (Block Kit cards, carousel, fields grid, emoji headings), the default for direct
     messages. The channel genies keep blank = new."""
@@ -7245,19 +7535,21 @@ class VividLook(unittest.TestCase):
     def test_the_layout(self):
         blocks = self.blocks()
         # each heading is a header block (one with the workspace's emoji would show as text in a markdown block)
-        self.assertEqual(types(blocks), ["context", "header", "context", "markdown", "section", "header", "markdown",
-                                         "header", "markdown", "carousel", "context", "context_actions"])
+        self.assertEqual(types(blocks), ["context", "header", "section", "section", "header", "section", "header",
+                                         "markdown", "carousel", "context", "context_actions"])
         self.assertEqual(blocks[0]["elements"][0]["text"], ":workato:  *Integra*")
         self.assertEqual(blocks[1]["text"]["text"], ":mag: Why the quote sync skipped Q-123")
-        self.assertEqual(blocks[2]["elements"][0]["text"], ":salesforce: Salesforce  \u00b7  :netsuite: NetSuite")
-        grid = blocks[4]["fields"]
+        # 2026-12-15, the user's ask: no strip of logos under the title; each is in front of the first sentence naming it
+        self.assertEqual(blocks[2]["text"]["text"], ":salesforce: The *SFDC Quote Sync* only picks up quotes in `Approved`, and Q-123 was still in Draft.")
+        self.assertEqual(blocks[5]["text"]["text"], "\u2022 reads Salesforce quotes\n\u2022 :netsuite3: creates the NetSuite order")
+        grid = blocks[3]["fields"]
         self.assertEqual([f["text"] for f in grid], [
             "*Recipe*\n<https://app.workato.com/recipes/7000001|SFDC Quote Sync / PROD>",
             "*Schedule*\nevery 15 minutes", "*Target*\nNetSuite sales order"])
-        self.assertEqual([blocks[5]["text"]["text"], blocks[7]["text"]["text"]],
+        self.assertEqual([blocks[4]["text"]["text"], blocks[6]["text"]["text"]],
                          [":workflow_bolt: How it works", ":card_file_box: The query"])   # its own emoji is not doubled
-        self.assertIn("```sql\nSELECT Id, Status\nFROM Quote", blocks[8]["text"])       # code is never touched
-        self.assertIn("Asked by <@U9>  \u00b7  :speech_balloon: Reply in this thread", blocks[10]["elements"][0]["text"])
+        self.assertIn("```sql\nSELECT Id, Status\nFROM Quote", blocks[7]["text"])       # code is never touched
+        self.assertIn("Asked by <@U9>  \u00b7  :speech_balloon: Reply in this thread", blocks[9]["elements"][0]["text"])
 
     def test_the_recipe_cards(self):
         carousel = next(b for b in self.blocks() if b["type"] == "carousel")
@@ -7265,8 +7557,8 @@ class VividLook(unittest.TestCase):
         self.assertEqual(first["title"]["text"], "SFDC Quote Sync | PROD")
         self.assertEqual(first["subtitle"]["text"], ":workato: Finance - SFDC to NetSuite")
         self.assertEqual(first["body"]["text"], ":large_green_circle: Running  ·  last run 3 h ago\n"
-                                                ":salesforce:  :netsuite:  :white_check_mark: 12,045 ok  :x: 3 failed")
-        self.assertEqual(second["body"]["text"], ":red_circle: Stopped\n:netsuite:")
+                                                ":salesforce:  :netsuite3:  :white_check_mark: 12,045 ok  :x: 3 failed")
+        self.assertEqual(second["body"]["text"], ":red_circle: Stopped\n:netsuite3:")
         self.assertEqual([c["actions"][0]["url"] for c in (first, second)],
                          ["https://app.workato.com/recipes/7000001", "https://app.workato.com/recipes/7000002"])
         self.assertEqual(len({c["actions"][0]["action_id"] for c in (first, second)}), 2)
@@ -7321,7 +7613,7 @@ class VividLook(unittest.TestCase):
                     "alarm_clock", "sparkles", "lock", "busts_in_silhouette", "electric_plug", "dart",
                     "small_blue_diamond", "pushpin", "white_check_mark", "x", "warning", "bulb", "gear", "compass",
                     "point_up", "studio_microphone", "google_drive", "github", "loading-2"}
-        self.assertEqual(sorted({e for e in used if e not in workspace and e not in standard}), [])
+        self.assertEqual(sorted({e for e in used if e not in workspace and e not in standard and e not in NEWER_THAN_EXPORT}), [])
 
     # --- through reply() ----------------------------------------------------
 
@@ -7673,7 +7965,8 @@ class PlainFirst(unittest.TestCase):
         return out["task_instructions"]
 
     def test_an_error_question_gets_the_note_and_others_do_not(self):
-        self.assertIn("plain_first_note: " + r.PLAIN_FIRST_NOTE, self.task(self.ERROR))
+        self.assertIn("plain_first_note: " + r.PLAIN_FIRST_NOTE, self.task(self.ERROR, answer_scope="full"))
+        self.assertIn("plain_first_note: " + r.PLAIN_STRICT_NOTE, self.task(self.ERROR))
         self.assertNotIn("plain_first_note", self.task("what does the quote sync from sfdc to netsuite do?"))
         self.assertNotIn("plain_first_note", self.task(self.ERROR, plain_first="off"))
 
@@ -7686,6 +7979,8 @@ class PlainFirst(unittest.TestCase):
         self.assertIn("plain_first_note: ", r.task_instructions({}, self.ERROR, plain_first=True))     # channel genies too
 
     def test_the_short_error_answer_opens_in_plain_words(self):
+        patch.dict(r.SCOPE, strict=False).start()
+        self.addCleanup(patch.stopall)
         job = {"note": r.JOB_NOTE, "evidence": "{}"}
         task = r.task_instructions({}, self.ERROR, direct={"asked_in": "channel", "search": {}, "job": job}, plain_first=True)
         self.assertIn(r.JOB_SHORT_PLAIN, task)
@@ -7982,6 +8277,20 @@ class ElaborateButton(unittest.TestCase):
         self.assertNotIn(r.ELABORATE_ACTION, self.reply("elaborate"))                  # already the full analysis
         self.assertNotIn(r.ELABORATE_ACTION, self.reply("how does it work?", analysis=False))
 
+    def test_a_read_run_answers_only_what_was_asked(self):
+        raw = ("**What failed:** The NetSuite order create failed for order 801bf00000zXbCLAA0.\n\n**Why:** Every line is sent with "
+               "price hardcoded to -1.\n\n**Fix:** Check the order products and populate `NS_Item_ID__c`. Then re-run the order. "
+               "**Confidence: high**")
+        for scope, fix_shown in (("strict", False), ("full", True)):
+            store = DirectMessages.Store([{"record_key": "direct:D1:1.0", "record_type": r.DIRECT_CONVERSATION_TYPE,
+                                           "status": "active", "id": "c", "forge_state": json.dumps({"analysis": True})}])
+            _out, api = DirectMessages().run_main(store, action="reply", keyword=r.DIRECT_KEYWORD, genie_name="Integra",
+                                                  conversation_id="c", reply_thread_ts="1.0", genie_response=raw,
+                                                  text="pease analyse", user_id="U9", answer_scope=scope)
+            shown = json.dumps([p for _m, p in api.sent()])
+            self.assertIn("price hardcoded", shown)
+            self.assertEqual("re-run the order" in shown or "Check the order products" in shown, fix_shown, scope)
+
     def test_the_button_sits_above_the_feedback_buttons(self):
         blocks = [{"type": "section"}, {"type": "context_actions"}]
         placed = r.with_button({"blocks": blocks}, r.elaborate_block("1.0"))["blocks"]
@@ -8237,6 +8546,882 @@ class Reprocess(unittest.TestCase):
 
 
 
+class JobsFromTheThread(unittest.TestCase):
+    """2026-12-14, the user (prod): "Can get the number of invoice being synced by searching job via job id". The run IDs were in the
+    answer above (a table of the last two runs), not in the message, so no run was read, and the genie said it could not open one.
+    Now the runs of the answer above are read, and a "how many" question is answered from them, not as an error."""
+
+    SCH, LF = "j-AcceSch1-Kw8xKf-CD", "j-AcceLf01-8x8Fkf-CD"
+    ABOVE = ("| Run | Scheduler | Invoice Sync - LF |\n|---|---|---|\n| Dec 13, 2:30 PM | Succeeded. Job {} | Succeeded in about 22 "
+             "seconds. Job {} |\n\nEach scheduler job called the LF recipe.").format(SCH, LF)
+    ASKED = "Can get the number of invoice being synced by searching job via job id"
+    RUN = {"handle": LF, "status": "succeeded", "is_error": False, "started_at": "2026-12-13T14:30:02-08:00", "lines": [
+        {"recipe_line_number": 5, "adapter_name": "netsuite_rest", "adapter_operation": "execute_suiteql",
+         "output": {"count": 21, "totalResults": 21, "items": [{"id": n} for n in range(11)]}},
+        {"recipe_line_number": 8, "adapter_name": "salesforce", "adapter_operation": "upsert_composite_sobject",
+         "output": {"successRecords": [], "failedRecords": [{"id": n} for n in range(11)]}}]}
+    RECIPES = [{"id": 7000002, "name": "Invoice Sync - LF"}]
+
+    def store(self, answer=None, jobs=None):
+        state = {"topic": ["when does the invoice sync run?"], "recipes": [7000002],
+                 "published_turn": {"asker_id": "U9", "question": "last two jobs", "answer": self.ABOVE if answer is None else answer}}
+        if jobs is not None:
+            state["jobs"] = jobs
+        return DirectMessages.Store([{"record_key": "direct:D1:1.0", "record_type": r.DIRECT_CONVERSATION_TYPE, "status": "active",
+                                      "id": "c", "forge_state": json.dumps(state)}])
+
+    def turn(self, text, store=None, **extra):
+        real, jobs = DirectMessages.API(), []
+
+        def api(url, headers, payload=None, method="GET", timeout=None):
+            if "/jobs/" in url:
+                jobs.append(url.rsplit("/", 1)[1])
+                return (dict(self.RUN, handle=url.rsplit("/", 1)[1]), None) if "/recipes/7000002/" in url else (None, "HTTP 404")
+            if url.endswith("/recipes/7000002"):
+                return {"name": "Invoice Sync - LF"}, None
+            return real(url, headers, payload, method)
+        store = store or self.store()
+        with patch.object(r, "workspace_recipes", lambda t: (self.RECIPES, None)):
+            out, _ = DirectMessages().run_main(store, api=api, text=text, message_ts="9.0", thread_ts="1.0", **extra)
+        return out, jobs, store
+
+    def test_the_runs_of_the_answer_above_are_read(self):
+        for notes in ("short", "full"):
+            out, jobs, _store = self.turn(self.ASKED, direct_notes=notes)
+            task = out["task_instructions"]
+            self.assertTrue(out["call_genie"], out["error"])
+            self.assertEqual(jobs[:2], [self.SCH, self.LF][:len(jobs[:2])])               # the first two IDs, newest run first
+            self.assertIn("job_evidence: ", task)
+            self.assertIn('"numbers":{"count":21,"totalResults":21}', task)
+            self.assertIn('"sizes":{"items":11}', task)                                  # the exact lengths, 0 included
+            self.assertIn('"sizes":{"successRecords":0,"failedRecords":11}', task)
+            self.assertNotIn("more", task.split("job_evidence: ")[1].split("\n")[0])      # no record contents, no "... N more"
+            self.assertIn("job_note: " + r.JOB_FACTS, task)
+            self.assertNotIn(r.JOB_SHORT, task)                                         # not "What failed / Why / Fix"
+            if notes == "short":
+                self.assertNotIn("An error:", task)
+
+    def test_every_job_of_the_thread_is_remembered_not_only_the_last_answer(self):
+        # 2026-12-14, the user: "it should have context of all the thread, not ask for the job id again"
+        out, jobs, _store = self.turn(self.ASKED, store=self.store("Nothing about runs in this later answer.", jobs=[self.SCH, self.LF, "j-AcceOld9-1x1xxx-CD"]))
+        self.assertEqual(jobs[:2], [self.SCH, self.LF])                                    # from the thread's memory, newest first
+        self.assertIn("job_evidence: ", out["task_instructions"])
+        # an answer longer than what is kept of it: the IDs at its end are not lost
+        long = "intro " * 700 + self.ABOVE
+        self.assertGreater(len(long), r.PUBLISHED_ANSWER_LIMIT)
+        self.assertNotIn(self.LF, long[:r.PUBLISHED_ANSWER_LIMIT])
+        known = r.remember_jobs([], long)
+        self.assertEqual(known, [self.SCH, self.LF])
+        # newest first, no repeats, a limit
+        self.assertEqual(r.remember_jobs([self.LF, "j-AcceOld9-1x1xxx-CD"], "see " + self.SCH + " and " + self.LF),
+                         [self.SCH, self.LF, "j-AcceOld9-1x1xxx-CD"])
+        many = ["j-Acee{:04d}-AAAAAA-CD".format(n) for n in range(30)]
+        self.assertEqual(len(r.remember_jobs(many, "")), r.JOBS_REMEMBERED)
+
+    def test_the_thread_remembers_ids_from_the_messages_and_the_answers(self):
+        store = self.store(jobs=["j-AcceOld9-1x1xxx-CD"])
+        self.turn("what happened in {}?".format(self.SCH), store=store)
+        state = json.loads(store.row("direct:D1:1.0")["forge_state"])
+        self.assertEqual(state["jobs"][0], self.SCH)                                        # the person's own message
+        self.assertIn("j-AcceOld9-1x1xxx-CD", state["jobs"])
+        data = {"action": "reply", "keyword": r.DIRECT_KEYWORD, "genie_name": "Integra", "conversation_id": "c", "thinking_ts": "9.9",
+                "reply_thread_ts": "1.0", "text": "q", "user_id": "U9", "genie_response": "The runs were " + self.LF + " and later " + self.SCH}
+        DirectMessages().run_main(store, **data)
+        state = json.loads(store.row("direct:D1:1.0")["forge_state"])
+        self.assertEqual(state["jobs"][:2], [self.LF, self.SCH])                            # the answer's IDs lead, in its order
+        self.assertEqual(r.thread_job_ids("how many in those runs?", state["jobs"], {}, {}), [(self.LF, ""), (self.SCH, "")])
+
+    def test_a_direct_message_that_points_back_keeps_the_runs_too(self):
+        pending = {"record_key": "direct:D1:pending", "record_type": r.DIRECT_PENDING_TYPE, "status": "active", "id": "c",
+                   "updated_at": r.now_iso(), "forge_state": json.dumps({"topic": ["last two jobs"], "recipes": [7000002],
+                                                                         "jobs": [self.SCH, self.LF]})}
+        real = DirectMessages.API()
+
+        def api(url, headers, payload=None, method="GET", timeout=None):
+            if "/jobs/" in url:
+                return (dict(self.RUN, handle=url.rsplit("/", 1)[1]), None) if "/recipes/7000002/" in url else (None, "HTTP 404")
+            if url.endswith("/recipes/7000002"):
+                return {"name": "Invoice Sync - LF"}, None
+            return real(url, headers, payload, method)
+        store = DirectMessages.Store([pending])
+        with patch.object(r, "workspace_recipes", lambda t: (self.RECIPES, None)):
+            out, _ = DirectMessages().run_main(store, api=api, text="how many invoices did that job sync?", message_ts="9.0")
+        self.assertIn("job_evidence: ", out["task_instructions"])
+        self.assertIn('"sizes":{"items":11}', out["task_instructions"])
+        self.assertEqual(json.loads(store.row("direct:D1:9.0")["forge_state"])["jobs"][:2], [self.SCH, self.LF])
+
+    def test_a_big_run_keeps_the_steps_that_hold_the_numbers(self):
+        # the first six steps of a successful run used to be all the app kept once it was too big: the upsert at step 8 was cut
+        fat = {"handle": self.LF, "status": "succeeded", "is_error": False, "lines": (
+            [{"recipe_line_number": 0, "adapter_name": "workato_recipe_function", "adapter_operation": "execute", "output": {"parameters": {}}}]
+            + [{"recipe_line_number": n, "adapter_name": "misc", "adapter_operation": "if", "output": {"condition": True}} for n in range(1, 5)]
+            + [{"recipe_line_number": 5, "adapter_name": "netsuite_rest", "adapter_operation": "execute_suiteql",
+                "output": {"count": 21, "totalResults": 21, "items": [{"memo": "x" * 900, "n": n} for n in range(40)]}},
+               {"recipe_line_number": 7, "adapter_name": "misc", "adapter_operation": "foreach", "output": {"index": 0, "batch": list(range(21))}},
+               {"recipe_line_number": 8, "adapter_name": "salesforce", "adapter_operation": "upsert_composite_sobject",
+                "output": {"successRecords": [{"id": n} for n in range(9)], "failedRecords": [{"id": 1}] * 2, "note": "y" * 900}}]
+            + [{"recipe_line_number": 9 + n, "adapter_name": "misc", "adapter_operation": "if", "output": {"condition": False}} for n in range(30)])}
+        recipe = {"id": 7000002, "name": "Invoice Sync - LF"}
+        slim = json.loads(r.clean_job(fat, recipe, 8000, slim=True))
+        by = {st["step"]: st for st in slim["steps"]}
+        self.assertEqual(by[5]["numbers"], {"count": 21, "totalResults": 21})
+        self.assertEqual(by[5]["sizes"], {"items": 40})
+        self.assertEqual(by[8]["sizes"], {"successRecords": 9, "failedRecords": 2})
+        self.assertEqual(by[7]["sizes"], {"batch": 21})
+        self.assertNotIn("x" * 20, json.dumps(slim))                                        # no record contents
+        self.assertLess(len(json.dumps(slim)), 3000)
+        self.assertEqual(slim["steps_total"], len(fat["lines"]))
+
+    def test_a_number_is_not_an_error_so_no_elaborate_button(self):
+        _out, _jobs, store = self.turn(self.ASKED)
+        state = json.loads(store.row("direct:D1:1.0")["forge_state"])
+        self.assertNotIn("analysis", state)
+        self.assertTrue(state["job_seen"][0])                                           # but "that job" is remembered
+
+    def test_only_when_the_message_points_at_a_run_and_the_answer_has_ids(self):
+        for text in ("when does the invoice sync run?", "which recipes use the most tasks?", "which recipe has the most jobs?"):
+            out, jobs, _store = self.turn(text)
+            self.assertEqual(jobs, [], text)
+            self.assertNotIn("job_evidence: ", out["task_instructions"], text)
+        out, jobs, _store = self.turn(self.ASKED, store=self.store("Each scheduler job called the LF recipe."))
+        self.assertEqual(jobs, [])
+        out, jobs, _store = self.turn(self.ASKED, thread_jobs="off")
+        self.assertEqual(jobs, [])
+        self.assertNotIn("job_evidence: ", out["task_instructions"])
+
+    def test_an_id_in_the_message_still_wins_and_errors_stay_errors(self):
+        other = "j-AcceOth2-1x1xxx-CD"
+        out, jobs, _store = self.turn("how many invoices did {} sync?".format(other))
+        self.assertEqual(jobs[0], other)
+        why, jobs, _store = self.turn("why did that job fail?")
+        self.assertIn("job_note: job_evidence is the run the person gave the ID of", why["task_instructions"])   # an error: its layout
+        self.assertNotIn(r.JOB_FACTS_HEAD, why["task_instructions"])
+        self.assertEqual(jobs[0], self.SCH)
+        which = r.thread_job_ids("show me that job", [], {"answer": self.ABOVE}, {})
+        self.assertEqual([j for j, _r in which], [self.SCH, self.LF])
+        self.assertEqual(r.thread_job_ids("show me that job", [], {}, {}), [])
+        self.assertEqual(r.thread_job_ids("how many?", [], {"answer": self.ABOVE}, {}), [])
+        self.assertEqual([j for j, _r in r.thread_job_ids("how many invoices in the runs?", [self.LF], {}, {})], [self.LF])
+
+    OFFER = ("The latest run read 21 rows in step 5.\n\nDo you want me to check the previous runs for the same row count?")
+    OLD = ["j-AcceOld1-1x1xxx-CD", "j-AcceOld2-1x1xxx-CD", "j-AcceOld3-1x1xxx-CD"]
+
+    def turn_listing(self, text, answer=None, listed=None, **extra):
+        """turn(), with the recipe's job list answered (the earlier runs: older ones carry other counts)."""
+        real, asked = DirectMessages.API(), []
+        listed = [self.LF] + self.OLD if listed is None else listed
+
+        def api(url, headers, payload=None, method="GET", timeout=None):
+            if "/recipes/7000002/jobs?" in url:
+                asked.append(url)
+                return {"items": [{"handle": h} for h in listed]}, None
+            if "/jobs/" in url:
+                handle = url.rsplit("/", 1)[1]
+                if "/recipes/7000002/" not in url:
+                    return None, "HTTP 404"
+                run = json.loads(json.dumps(self.RUN))
+                run["handle"] = handle
+                if handle in self.OLD:
+                    run["lines"][0]["output"].update(count=17, totalResults=17)
+                return run, None
+            if url.endswith("/recipes/7000002"):
+                return {"name": "Invoice Sync - LF"}, None
+            return real(url, headers, payload, method)
+        store = self.store(self.OFFER + " " + self.LF if answer is None else answer)
+        with patch.object(r, "workspace_recipes", lambda t: (self.RECIPES, None)):
+            out, _ = DirectMessages().run_main(store, api=api, text=text, message_ts="9.0", thread_ts="1.0", **dict({"recent_runs": "on"}, **extra))
+        return out, asked
+
+    def test_a_yes_to_the_offer_reads_the_earlier_runs(self):
+        # 2026-12-14, the user (prod): "yes" to "check the previous runs for the same row count?" got "I can't get the row count
+        # for earlier runs", the app having read only the run of the thread.
+        out, asked = self.turn_listing("yes", answer=self.OFFER + "\nJob " + self.LF + "\n\n" + self.OFFER.split("\n\n")[1])
+        task = out["task_instructions"]
+        self.assertTrue(out["call_genie"], out["error"])
+        self.assertEqual(len(asked), 1)
+        for job in [self.LF] + self.OLD:
+            self.assertIn(job, task.split("job_evidence: ")[1].split("\n")[0], job)
+        self.assertEqual(task.count('"job_id":"{}"'.format(self.LF)), 1)                       # the run of the thread not twice
+        self.assertIn('"numbers":{"count":17,"totalResults":17}', task)
+        self.assertIn("they said yes to: Do you want me to check the previous runs", task)
+        self.assertIn(r.JOB_FACTS_HEAD, task)                                                  # a count: facts, not an error layout
+
+    def test_a_message_asking_for_earlier_runs_reads_them_too(self):
+        out, asked = self.turn_listing("what was the count in the last 3 runs?")
+        self.assertEqual(len(asked), 1)
+        self.assertIn(self.OLD[0], out["task_instructions"])
+
+    def test_no_earlier_runs_when_off_or_not_asked(self):
+        out, asked = self.turn_listing("yes", recent_runs="off")
+        self.assertEqual(asked, [])
+        self.assertTrue(r.recent_ask("what about the previous runs?", {}, {}))                       # blank = on
+        self.assertNotIn(self.OLD[0], out["task_instructions"])
+        out, asked = self.turn_listing("yes", answer="The count was 21 in " + self.LF + ".")               # nothing was offered
+        self.assertEqual(asked, [])
+        out, asked = self.turn_listing("how many invoices did that job sync?")
+        self.assertEqual(asked, [])
+        self.assertTrue(r.recent_ask("yes", {"answer": "Job " + self.LF + " ran.\n\nWant the previous runs?"}, {"recent_runs": "on"}))
+        self.assertEqual(r.recent_ask("yes", {"answer": "Want the previous runs? Job " + self.LF}, {"recent_runs": "on"}), "")        # not the last thing said
+        self.assertEqual(r.recent_ask("yes", {"answer": "Want the previous runs?"}, {"recent_runs": "off"}), "")
+
+    def test_nothing_to_widen_gives_the_run_back(self):
+        out, asked = self.turn_listing("yes", listed=[self.LF], answer=self.OFFER.replace("latest run", "latest run " + self.LF))
+        self.assertEqual(len(asked), 1)
+        self.assertIn(self.LF, out["task_instructions"])
+        self.assertTrue(out["call_genie"])
+
+    def days_ago(self, n):
+        return (datetime.now(timezone.utc) - timedelta(days=n)).isoformat()
+
+    def turn_period(self, text, **extra):
+        """turn(), the recipe having one run a day for 9 days (the nine days ago run is too old for 5-6 days)."""
+        real, asked = DirectMessages.API(), []
+        runs = {"j-AcceDay{}-1x1xxx-CD".format(n): self.days_ago(n + 0.1) for n in range(9)}
+
+        def api(url, headers, payload=None, method="GET", timeout=None):
+            if "/recipes/7000002/jobs?" in url:
+                asked.append(url)
+                return {"items": [{"handle": h, "started_at": t} for h, t in runs.items()]}, None
+            if "/jobs/" in url:
+                handle = url.rsplit("/", 1)[1]
+                if "/recipes/7000002/" not in url:
+                    return None, "HTTP 404"
+                run = json.loads(json.dumps(self.RUN))
+                run["handle"], run["started_at"] = handle, runs.get(handle)
+                n = int(handle[9]) if handle in runs else 0
+                run["lines"][1]["output"] = {"successRecords": [{"id": i} for i in range(10 + n)], "failedRecords": [{"id": i} for i in range(n)]}
+                return run, None
+            if url.endswith("/recipes/7000002"):
+                return {"name": "Invoice Sync - LF"}, None
+            return real(url, headers, payload, method)
+        store = self.last_store = self.store("Nothing about runs.")
+        with patch.object(r, "workspace_recipes", lambda t: (self.RECIPES, None)):
+            out, _ = DirectMessages().run_main(store, api=api, text=text, message_ts="9.0", thread_ts="1.0", **extra)
+        return out, asked
+
+    def test_a_chart_for_some_days_reads_the_runs_of_those_days(self):
+        # 2026-12-14, the user (prod): "chart invoice successes and failures for last 5-6 days" got "the evidence has no invoice
+        # counts": the app had read the newest failed run of a notification recipe from September.
+        out, asked = self.turn_period("chart invoice successes and failures for last 5-6 days")
+        task = out["task_instructions"]
+        self.assertEqual(len(asked), 1)
+        evidence = task.split("job_evidence: ")[1].split("\n")[0]
+        runs = json.loads(evidence)
+        self.assertEqual(len(runs), 6)                                           # 6 days: runs 0 to 5, not the older ones
+        self.assertEqual([x["job_id"] for x in runs], ["j-AcceDay{}-1x1xxx-CD".format(n) for n in range(6)])   # newest first
+        self.assertEqual(runs[3]["steps"][-1]["sizes"], {"successRecords": 13, "failedRecords": 3})
+        self.assertIn("period: the last 6 days", task)
+        self.assertIn("can still hold failed records", task)
+        self.assertNotIn(r.FAILED_NOTE[:30], task)                               # not the newest failed run
+
+    def test_a_number_for_the_last_runs_and_the_switch(self):
+        out, asked = self.turn_period("how many invoices were synced in the last 3 runs?")
+        self.assertEqual(len(json.loads(out["task_instructions"].split("job_evidence: ")[1].split("\n")[0])), 3)
+        for extra in ({"period_runs": "off"},):
+            out, asked = self.turn_period("chart invoice successes and failures for last 5-6 days", **extra)
+            self.assertFalse([u for u in asked if "per_page=100" in u])             # off: the newest failed run only, as before
+        out, asked = self.turn_period("why did the invoice sync fail?")           # an error, no period: as before
+        self.assertFalse([u for u in asked if "per_page=100" in u])
+        self.assertIsNone(r.period_window("why did it fail in the last run?"))   # no number asked for
+
+    def test_try_again_keeps_the_period_of_the_message_before(self):
+        # 2026-12-14, the user (prod): "try again" after the chart question read no runs, having no period of its own
+        for text in ("try again", "Please try again.", "do it again", "retry", "once more"):
+            self.assertTrue(r.RETRY_ASK.match(text), text)
+        for text in ("try again with the last 3 runs", "why again", "again why did it fail?"):
+            self.assertFalse(r.RETRY_ASK.match(text), text)
+        state = {"topic": ["chart invoice successes and failures for last 5-6 days"], "recipes": [7000002],
+                 "published_turn": {"asker_id": "U9", "question": "q", "answer": "I can't chart that."}}
+        store = DirectMessages.Store([{"record_key": "direct:D1:1.0", "record_type": r.DIRECT_CONVERSATION_TYPE, "status": "active",
+                                       "id": "c", "forge_state": json.dumps(state)}])
+        real, asked = DirectMessages.API(), []
+
+        def api(url, headers, payload=None, method="GET", timeout=None):
+            if "/recipes/7000002/jobs?per_page=100" in url:
+                asked.append(url)
+                return {"items": [{"handle": "j-AcceDay{}-1x1xxx-CD".format(n), "started_at": self.days_ago(n + 0.1)} for n in range(3)]}, None
+            if "/jobs/" in url:
+                return (dict(self.RUN, handle=url.rsplit("/", 1)[1]), None) if "/recipes/7000002/" in url else (None, "HTTP 404")
+            if url.endswith("/recipes/7000002"):
+                return {"name": "Invoice Sync - LF"}, None
+            return real(url, headers, payload, method)
+        with patch.object(r, "workspace_recipes", lambda t: (self.RECIPES, None)):
+            out, _ = DirectMessages().run_main(store, api=api, text="try again", message_ts="9.0", thread_ts="1.0")
+        self.assertEqual(len(asked), 1)
+        self.assertIn('The person wrote "try again": answer their earlier question', out["task_instructions"])
+        self.assertIn("j-AcceDay2-1x1xxx-CD", out["task_instructions"])
+
+    def test_a_chart_without_days_and_try_again_after_try_again(self):
+        # 2026-12-14, the user (prod): "succeeded against failed" with no days, and "try again" twice, read no runs
+        self.assertEqual(r.period_window("chart succeeded against failed invoices"), (7, 0))
+        self.assertEqual(r.period_window("give me a graph of the invoices"), (7, 0))
+        self.assertIsNone(r.period_window("how many recipes use salesforce?"))
+        out, asked = self.turn_period("chart succeeded against failed invoices")
+        self.assertEqual(len(json.loads(out["task_instructions"].split("job_evidence: ")[1].split("\n")[0])), 7)       # 7 days: runs 0 to 6
+        state = {"topic": ["chart the invoices for the last 5 days", "try again", "try again please"], "recipes": [7000002]}
+        store = DirectMessages.Store([{"record_key": "direct:D1:1.0", "record_type": r.DIRECT_CONVERSATION_TYPE, "status": "active",
+                                       "id": "c", "forge_state": json.dumps(state)}])
+        real, listed = DirectMessages.API(), []
+
+        def api(url, headers, payload=None, method="GET", timeout=None):
+            if "/recipes/7000002/jobs?per_page=100" in url:
+                listed.append(url)
+                return {"items": [{"handle": "j-AcceDay0-1x1xxx-CD", "started_at": self.days_ago(0.1)}]}, None
+            if "/jobs/" in url:
+                return (dict(self.RUN, handle=url.rsplit("/", 1)[1]), None) if "/recipes/7000002/" in url else (None, "HTTP 404")
+            if url.endswith("/recipes/7000002"):
+                return {"name": "Invoice Sync - LF"}, None
+            return real(url, headers, payload, method)
+        with patch.object(r, "workspace_recipes", lambda t: (self.RECIPES, None)):
+            out, _ = DirectMessages().run_main(store, api=api, text="try again", message_ts="9.0", thread_ts="1.0")
+        self.assertEqual(len(listed), 1)                                          # looked back past the earlier "try again"s
+        self.assertIn("j-AcceDay0-1x1xxx-CD", out["task_instructions"])
+
+    def test_a_trend_has_no_reprocess_to_repeat(self):
+        self.turn_period("chart the successes and failures of the last 5 days")
+        state = json.loads(self.last_store.row("direct:D1:1.0")["forge_state"])
+        self.assertNotIn("job_run", state)                                        # no Reprocess under a trend
+        self.assertNotIn("analysis", state)                                       # and no Elaborate for a number
+
+
+class WorkspaceAsk(unittest.TestCase):
+    """2026-12-14, the user: ask Coursera or Udemy with two buttons on the first message of a thread; a click starts the
+    analysis in that workspace. Also: Udemy threads read their runs, and a job that could not be read leaves why on the row."""
+
+    Q = "why did the order activation fail?"
+
+    def ask(self, store=None, **extra):
+        store = store or DirectMessages.Store()
+        out, api = DirectMessages().run_main(store, **dict({"text": self.Q, "udemy_api_key": "tok", "ask_workspace": "on"}, **extra))
+        return out, api, store
+
+    def test_the_first_message_gets_two_buttons_and_no_genie(self):
+        out, api, store = self.ask()
+        self.assertTrue(out["ok"], out["error"])
+        self.assertFalse(out["call_genie"])
+        shown = json.dumps([p for _m, p in api.sent()])
+        self.assertIn(r.WORKSPACE_COURSERA, shown)
+        self.assertIn(r.WORKSPACE_UDEMY, shown)
+        self.assertIn(r.WORKSPACE_ASK, shown)
+        state = json.loads(store.row("direct:D1:1.0")["forge_state"])
+        self.assertEqual(state["workspace_ask"]["q"], self.Q)
+        self.assertNotIn(self.Q, state.get("topic") or [])                 # the click puts it there
+        self.assertEqual([m for m, _p in api.sent() if m == "chat.delete"], [])     # the waiting line became the question
+
+    def test_off_by_default_and_when_it_is_not_the_first_question_or_a_workspace_is_named(self):
+        for extra in ({"ask_workspace": ""}, {"ask_workspace": "off"}, {"udemy_api_key": ""},
+                      {"text": "why did the zuora sync fail in udemy?"}, {"text": "udemy"}):
+            out, api, _store = self.ask(**extra)
+            self.assertNotIn(r.WORKSPACE_UDEMY, json.dumps([p for _m, p in api.sent()]), extra)
+        thread = {"record_key": "direct:D1:1.0", "record_type": r.DIRECT_CONVERSATION_TYPE, "status": "active", "id": "c",
+                  "forge_state": json.dumps({"topic": ["first"]})}
+        out, api, _store = self.ask(store=DirectMessages.Store([thread]), thread_ts="1.0", message_ts="2.0")
+        self.assertTrue(out["call_genie"])
+        self.assertNotIn(r.WORKSPACE_UDEMY, json.dumps([p for _m, p in api.sent()]))
+
+    def payload(self, action):
+        return {"type": "block_actions", "user": {"id": "U7"}, "channel": {"id": "D1"},
+                "container": {"type": "message", "message_ts": "3.0", "channel_id": "D1", "thread_ts": "1.0"},
+                "actions": [{"action_id": action, "value": json.dumps({"t": "1.0"}), "action_ts": "4.5"}],
+                "message": {"ts": "3.0", "thread_ts": "1.0", "blocks": r.workspace_blocks("1.0")}}
+
+    def test_a_click_pins_the_workspace_and_runs_the_question(self):
+        for action, side in ((r.WORKSPACE_UDEMY, "udemy"), (r.WORKSPACE_COURSERA, "coursera")):
+            _out, _api, store = self.ask()
+            out, api = DirectMessages().run_main(store, action="click", payload=json.dumps(self.payload(action)))
+            self.assertTrue(out["ok"], out["error"])
+            self.assertEqual((out["click_run"], out["text"], out["thread_ts"], out["channel_type"]), (True, self.Q, "1.0", "im"))
+            state = json.loads(store.row("direct:D1:1.0")["forge_state"])
+            self.assertNotIn("workspace_ask", state)
+            self.assertEqual((state["workspace"], state["system"], state["udemy"]["pinned"], state["udemy"]["on"]),
+                             (side, side, True, side == "udemy"))
+            note = [p for m, p in api.sent() if m == "chat.update"][-1]
+            self.assertIn("picked *{}'s Workato*".format(side.capitalize()), json.dumps(note))
+            again, _api = DirectMessages().run_main(store, action="click", payload=json.dumps(self.payload(action)))
+            self.assertEqual(again["skipped"], "the workspace was already picked")
+            self.assertFalse(again["click_run"])
+
+    def test_after_a_coursera_pick_the_question_goes_to_the_genie_once(self):
+        _out, _api, store = self.ask()
+        DirectMessages().run_main(store, action="click", payload=json.dumps(self.payload(r.WORKSPACE_COURSERA)))
+        out, api, store = self.ask(store=store, thread_ts="1.0", message_ts="4.5")
+        self.assertTrue(out["call_genie"], out["error"])
+        self.assertNotIn(r.WORKSPACE_UDEMY, json.dumps([p for _m, p in api.sent()]))
+        self.assertEqual(json.loads(store.row("direct:D1:1.0")["forge_state"])["topic"].count(self.Q), 1)
+
+    def test_after_a_udemy_pick_only_udemy_is_asked_even_when_its_job_cannot_be_read(self):
+        # 2026-12-14, the user (prod): clicking Udemy showed Coursera's waiting line and Coursera's genie answered
+        alert = "what is the issue? Job URL : https://app.workato.com/recipes/82718553/job/j-Acez3LeR-chXYfk-CD"
+        _out, _api, store = self.ask(text=alert)
+        DirectMessages().run_main(store, action="click", payload=json.dumps(self.payload(r.WORKSPACE_UDEMY)))
+        real, seen = DirectMessages.API(), []
+
+        def api(url, headers, payload=None, method="GET", timeout=None):
+            seen.append((url, (headers or {}).get("Authorization") or (headers or {}).get("api-token")))
+            if "/jobs/" in url:
+                return None, "HTTP 404 GET www.workato.com: not found"
+            if "apim.workato.com" in url:
+                return {"response": "Udemy's answer about the activation errors.", "conversation_id": "u1"}, None
+            return real(url, headers, payload, method)
+        out, _ = DirectMessages().run_main(store, api=api, text=alert, thread_ts="1.0", message_ts="4.5",
+                                           udemy_api_key="tok", udemy_workato_key="udemy-t", ask_workspace="on")
+        self.assertTrue(out["ok"], out["error"])
+        self.assertFalse(out["call_genie"])                                       # Coursera's genie is not asked
+        self.assertTrue(any("apim.workato.com" in u for u, _a in seen))           # Udemy's is
+        job_reads = [who for u, who in seen if "/jobs/" in u]
+        self.assertTrue(job_reads)
+        self.assertEqual(set(job_reads), {"Bearer udemy-t"})                      # the job looked for in Udemy only
+        state = json.loads(store.row("direct:D1:1.0")["forge_state"])
+        self.assertEqual((state["workspace"], state["udemy"]["on"]), ("udemy", True))
+        self.assertEqual(state["job_misses"]["misses"][0]["w"], "udemy")
+        self.assertIn("HTTP 404", state["job_misses"]["misses"][0]["said"][0])
+
+    def test_after_a_coursera_pick_udemy_is_never_touched(self):
+        alert = "what is the issue? Job URL : https://app.workato.com/recipes/82718553/job/j-Acez3LeR-chXYfk-CD"
+        _out, _api, store = self.ask(text=alert)
+        DirectMessages().run_main(store, action="click", payload=json.dumps(self.payload(r.WORKSPACE_COURSERA)))
+        real, seen = DirectMessages.API(), []
+
+        def api(url, headers, payload=None, method="GET", timeout=None):
+            seen.append((url, (headers or {}).get("Authorization") or (headers or {}).get("api-token")))
+            if "/jobs/" in url:
+                return None, "HTTP 404 GET www.workato.com: not found"
+            return real(url, headers, payload, method)
+        out, _ = DirectMessages().run_main(store, api=api, text=alert, thread_ts="1.0", message_ts="4.5",
+                                           udemy_api_key="tok", udemy_workato_key="udemy-t", ask_workspace="on")
+        self.assertTrue(out["call_genie"], out["error"])                         # Coursera's genie, even with nothing read
+        self.assertFalse(any("apim.workato.com" in u or who in ("Bearer udemy-t", "tok") for u, who in seen))
+        self.assertNotIn("other_workspace_note", out["task_instructions"])
+        state = json.loads(store.row("direct:D1:1.0")["forge_state"])
+        self.assertEqual((state["workspace"], state["udemy"]["on"]), ("coursera", False))
+        self.assertEqual({m["w"] for m in state["job_misses"]["misses"]}, {"coursera"})
+
+    def test_a_pick_moves_only_on_a_bare_switch(self):
+        # 2026-12-14, the user: "no auto fallback after an explicit workspace selection"
+        for text, side in (("check in coursera please, why did it fail?", "udemy"),
+                           ("From Coursera's Workato: why did the order fail?", "udemy"),
+                           ("ask udemy and coursera why it failed", "udemy"),
+                           ("coursera", "coursera"), ("switch to coursera", "coursera")):
+            _out, _api, store = self.ask()
+            DirectMessages().run_main(store, action="click", payload=json.dumps(self.payload(r.WORKSPACE_UDEMY)))
+            real = DirectMessages.API()
+
+            def api(url, headers, payload=None, method="GET", timeout=None, real=real):
+                if "apim.workato.com" in url:
+                    return {"response": "Udemy's answer.", "conversation_id": "u1"}, None
+                return real(url, headers, payload, method)
+            out, _api = DirectMessages().run_main(store, api=api, text=text, thread_ts="1.0", message_ts="4.5",
+                                                  udemy_api_key="tok", ask_workspace="on")
+            self.assertTrue(out["ok"], out["error"])
+            state = json.loads(store.row("direct:D1:1.0")["forge_state"])
+            self.assertEqual(state["workspace"], side, text)
+            if side == "udemy":
+                self.assertFalse(out["call_genie"], text)                       # Coursera's genie never asked
+                self.assertEqual(out["question"], text)                          # and the words are not swapped for an old question
+
+    def test_a_long_alert_reaches_udemy_whole(self):
+        # 2026-12-14, the user: "the third error is cut off" - a 1,651-character alert was cut at 1,500 characters
+        third = "801bf00000zS7HIAA0 in Salesforce due to error: An order must have at least one product."
+        alert = ("Job URL : https://app.workato.com/recipes/82718553/job/j-Acf3troJ-pxFemf-CD\n" + "Error Message: x\n" * 90
+                 + "Order Id: 801bf00000zS7HIAA0\nError Message: Failed to activate the order: " + third)
+        self.assertGreater(len(alert), 1600)
+        _out, _api, store = self.ask(text=alert)
+        DirectMessages().run_main(store, action="click", payload=json.dumps(self.payload(r.WORKSPACE_UDEMY)))
+        real, sent = DirectMessages.API(), []
+
+        def api(url, headers, payload=None, method="GET", timeout=None):
+            if "/jobs/" in url:
+                return None, "HTTP 404 GET www.workato.com: not found"
+            if "apim.workato.com" in url:
+                sent.append(urllib.parse.unquote_plus(url))
+                return {"response": "Two orders have no products.", "conversation_id": "u1"}, None
+            return real(url, headers, payload, method)
+        DirectMessages().run_main(store, api=api, text=alert, thread_ts="1.0", message_ts="4.5", udemy_api_key="tok",
+                                  udemy_workato_key="udemy-t", ask_workspace="on")
+        self.assertTrue(sent)
+        self.assertIn(third, sent[0])                                             # the end of the alert is there
+
+    def test_the_early_line_of_a_udemy_thread_is_udemys(self):
+        _out, _api, store = self.ask()
+        DirectMessages().run_main(store, action="click", payload=json.dumps(self.payload(r.WORKSPACE_UDEMY)))
+        api = DirectMessages.API()
+        DirectMessages().run_main(store, api=api, text=self.Q, thread_ts="1.0", message_ts="4.5", udemy_api_key="tok",
+                                  ask_workspace="on")
+        first = [p for m, p in api.sent() if m == "chat.postMessage"][0]
+        self.assertIn("Udemy", json.dumps(first))
+
+    def test_a_job_that_could_not_be_read_says_why_per_workspace(self):
+        calls = []
+
+        def api(url, headers, payload=None, method="GET", timeout=None):
+            calls.append((url, headers.get("Authorization")))
+            if "/jobs/" in url:
+                return None, "HTTP 403 GET www.workato.com: forbidden" if "udemy" in headers["Authorization"] else "HTTP 404 GET x"
+            return {"items": []}, None
+        result = {"warnings": []}
+        with patch.object(r, "_request", side_effect=api), patch.object(r, "workspace_recipes", lambda t: ([], None)):
+            one = r.job_lookup({"workato_api_token": "cour", "udemy_workato_key": "udemy-t"}, "j-AcezAbcd-Xy12ab-CD",
+                               "82718553", "", result)
+        self.assertEqual(one["evidence"], "")
+        by = {m["w"]: m for m in one["misses"]}
+        self.assertIn("82718553: HTTP 404", by["coursera"]["said"][0])
+        self.assertIn("82718553: HTTP 403", by["udemy"]["said"][0])
+
+    def test_a_udemy_thread_reads_its_runs_with_the_thread_recipes(self):
+        tried = []
+
+        def api(url, headers, payload=None, method="GET", timeout=None):
+            if "/jobs/" in url:
+                tried.append((headers["Authorization"], url.split("/recipes/")[1].split("/")[0]))
+                return None, "HTTP 404 GET x"
+            return {"items": []}, None
+        with patch.object(r, "_request", side_effect=api), patch.object(r, "workspace_recipes", lambda t: ([], None)):
+            r.job_lookup({"workato_api_token": "cour", "udemy_workato_key": "udemy-t"}, "j-AcezAbcd-Xy12ab-CD", "", "udemy",
+                         {"warnings": []}, thread_recipes=[82718553])
+            self.assertIn(("Bearer udemy-t", "82718553"), tried)
+            tried.clear()
+            r.job_lookup({"workato_api_token": "cour", "udemy_workato_key": "udemy-t", "udemy_thread_jobs": "off"},
+                         "j-AcezAbcd-Xy12ab-CD", "", "udemy", {"warnings": []}, thread_recipes=[82718553])
+            self.assertEqual(tried, [])                                          # off: as before, nothing to look in
+
+
+class ThreadContext(unittest.TestCase):
+    """2026-12-14, the user: mention Integra in a thread that has an error, and it reads the thread instead of having the
+    error pasted again."""
+
+    JOB = "j-AcezxcGK-fsGwt6-CD"
+    ALERT = {"ts": "1.0", "bot_id": "B1", "bot_profile": {"name": "Workato Alerts"}, "text": "Recipe error",
+             "blocks": [{"type": "section", "text": {"type": "mrkdwn", "text": "*Recipe:* Zero and Negative Orders Activation"}},
+                        {"type": "section", "fields": [{"type": "mrkdwn", "text": "Job URL: <https://app.workato.com/recipes/"
+                                                        "7000002/job/" + JOB + "|open job>"}]}],
+             "attachments": [{"text": "An order must have at least one product.", "fields": [{"title": "Order", "value": "801bf"}]}]}
+
+    def messages(self):
+        return [self.ALERT,
+                {"ts": "1.5", "user": "U5", "text": "this keeps failing every hour"},
+                {"ts": "1.7", "user": "UAPP1", "text": "Integra's own earlier line"},
+                {"ts": "2.0", "user": "U9", "text": "<@UAPP1> analyse this"}]
+
+    def run_it(self, replies=None, **extra):
+        real, jobs, asked = DirectMessages.API(), [], []
+        replies = self.messages() if replies is None else replies
+
+        def api(url, headers, payload=None, method="GET", timeout=None):
+            if "conversations.replies" in url:
+                asked.append(url)
+                return replies if isinstance(replies, tuple) else ({"ok": True, "messages": replies}, None)
+            if "/jobs/" in url:
+                jobs.append(url)
+                return (dict(JobsFromTheThread.RUN, handle=url.rsplit("/", 1)[1]), None) if "/recipes/7000002/" in url else (None, "HTTP 404")
+            if url.endswith("/recipes/7000002"):
+                return {"name": "Zero and Negative Orders Activation"}, None
+            return real(url, headers, payload, method)
+        with patch.object(r, "workspace_recipes", lambda t: (JobsFromTheThread.RECIPES, None)):
+            out, _ = DirectMessages().run_main(DirectMessages.Store(), api=api, **dict(
+                {"text": "<@UAPP1> analyse this", "channel": "C5", "channel_type": "channel", "thread_ts": "1.0",
+                 "message_ts": "2.0", "thread_context": "on"}, **extra))
+        return out, asked, jobs
+
+    def test_the_thread_is_read_and_its_job_is_read_too(self):
+        out, asked, jobs = self.run_it()
+        self.assertTrue(out["call_genie"], out["error"])
+        self.assertEqual(len(asked), 1)
+        self.assertIn("latest=2.0", asked[0])
+        task = out["task_instructions"]
+        self.assertIn("thread_note: " + r.THREAD_NOTE, task)
+        said = json.loads(task.split("thread_messages: ")[1].split("\n")[0])
+        self.assertEqual([m["from"] for m in said], ["Workato Alerts", "Ann Lee"])          # oldest first, people named
+        self.assertIn("An order must have at least one product.", said[0]["text"])
+        self.assertIn("/recipes/7000002/job/" + self.JOB, said[0]["text"])                 # the link keeps its address
+        self.assertNotIn("Integra's own earlier line", task)
+        self.assertNotIn("analyse this", json.dumps(said))                                 # the question is not repeated
+        self.assertEqual(out["question"], "analyse this")                                  # and stays as typed
+        self.assertTrue(any(self.JOB in j for j in jobs))                                  # the alert's job read, not pasted
+        self.assertIn("job_evidence: ", task)
+
+    def test_off_by_default_and_not_where_integra_already_answered_or_for_a_new_message(self):
+        for extra in ({"thread_context": ""}, {"thread_context": "off"}, {"thread_ts": "", "message_ts": "2.0"}):
+            out, asked, _jobs = self.run_it(**extra)
+            self.assertEqual(asked, [], extra)
+            self.assertNotIn("thread_messages: ", out["task_instructions"], extra)
+
+    def test_a_missing_scope_only_warns(self):
+        out, asked, _jobs = self.run_it(text="<@UAPP1> why did these orders fail?",
+                                        replies=(None, "slack.conversations.replies: missing_scope"))
+        self.assertTrue(out["call_genie"], out["error"])
+        self.assertEqual(len(asked), 1)
+        self.assertNotIn("thread_messages: ", out["task_instructions"])
+
+    def test_the_text_of_blocks_and_cards(self):
+        text = r.slack_message_text(self.ALERT)
+        for part in ("Recipe error", "*Recipe:* Zero and Negative Orders Activation", "open job (https://app.workato.com",
+                     "An order must have at least one product.", "Order: 801bf"):
+            self.assertIn(part, text)
+        self.assertEqual(r.slack_message_text({"text": "a\na", "blocks": [{"type": "rich_text", "elements": [
+            {"type": "rich_text_section", "elements": [{"type": "text", "text": "a"},
+                                                       {"type": "link", "url": "https://x.y/z", "text": "here"}]}]}]}),
+            "a\nhere (https://x.y/z)")
+
+    def test_a_long_thread_keeps_the_first_message_and_the_newest_replies(self):
+        many = [self.ALERT] + [{"ts": "1.{}".format(n), "user": "U5", "text": "reply {} ".format(n) + "x" * 900} for n in range(30)]
+        out, _asked, _jobs = self.run_it(replies=many)
+        said = json.loads(out["task_instructions"].split("thread_messages: ")[1].split("\n")[0])
+        self.assertEqual(said[0]["from"], "Workato Alerts")
+        self.assertTrue(said[-1]["text"].startswith("reply 29"))
+        self.assertLessEqual(sum(len(m["text"]) for m in said), r.THREAD_TOTAL_CHARS)
+
+    def test_typed_actions_act_on_the_thread(self):
+        # 2026-12-14, the user: "take the context from the thread and do the actions typed by the user"
+        done = []
+        with patch.object(r, "reprocess", lambda input, table, slack, result, user, channel, thread, run, **k:
+                          done.append((user, channel, thread, run))):
+            out, _asked, jobs = self.run_it(text="<@UAPP1> reprocess this")
+        self.assertTrue(out["ok"], out["error"])
+        self.assertFalse(out["call_genie"])                                       # done, not talked about
+        self.assertEqual(len(done), 1)
+        user, channel, thread, run = done[0]
+        self.assertEqual((user, channel, thread, run["r"], run["j"]), ("U9", "C5", "1.0", 7000002, self.JOB))
+        # a chart asked under the alert reads the alert's recipe, not what a search would guess
+        seen = []
+        with patch.object(r, "period_runs", lambda token, ids, window, warnings: seen.append(list(ids)) or {}):
+            self.run_it(text="<@UAPP1> chart succeeded against failed for the last 5 days")
+        self.assertEqual(seen[0][0], 7000002)
+        self.assertEqual(r.thread_recipe_ids([{"text": "Recipe ID : 82718553\nhttps://app.workato.com/recipes/7000002/job/j-AcezxcGK-fsGwt6-CD"}]),
+                         [7000002, 82718553])
+
+    def test_a_bare_mention_in_a_thread_looks_at_the_thread(self):
+        # 2026-12-14, the user: "IntegraDev is not responding in the thread" (a bare mention was taken for a hello)
+        out, asked, jobs = self.run_it(text="<@UAPP1>")
+        self.assertTrue(out["call_genie"], out["error"])
+        self.assertEqual(out["question"], r.THREAD_ASK)
+        self.assertIn("thread_messages: ", out["task_instructions"])
+        self.assertTrue(any(self.JOB in j for j in jobs))
+        hello, _asked, _jobs = self.run_it(text="<@UAPP1> hi")
+        self.assertEqual(hello["question"], r.THREAD_ASK)
+        # the thread cannot be read (missing scope): it says so instead of a hello
+        out, asked, _jobs = self.run_it(text="<@UAPP1>", replies=(None, "slack.conversations.replies: missing_scope"))
+        self.assertFalse(out["call_genie"])
+        self.assertTrue(out["posted"])
+        # off: as before (a hello)
+        out, asked, _jobs = self.run_it(text="<@UAPP1>", thread_context="off")
+        self.assertNotEqual(out["question"], r.THREAD_ASK)                          # a hello, as before
+        self.assertNotIn("thread_messages: ", out["task_instructions"])
+
+    def test_udemys_genie_gets_the_thread_too(self):
+        instruction = r.udemy_instruction("analyse this", [], False, None, thread=[{"from": "Workato Alerts", "text": "x" * 5000}])
+        said = json.loads(instruction.split("thread_messages: ")[1].split("\n")[0])
+        self.assertEqual(len(said[0]["text"]), r.UDEMY_THREAD_CHARS)
+        self.assertIn("thread_note: ", instruction)
+
+
+class StrictScope(unittest.TestCase):
+    """2026-12-14, the user (strict team feedback): answer only what was asked. "What is the issue" gets the issue in plain
+    words: no fix, history, dates, other recipes or offers. `answer_scope` = full is the old way."""
+
+    ERROR = "what is the issue with the order activation?"
+
+    def task(self, **extra):
+        out, _api = DirectMessages().run_main(DirectMessages.Store(), text=self.ERROR, **extra)
+        return out["task_instructions"]
+
+    def test_strict_by_default_for_coursera(self):
+        task = self.task()
+        self.assertIn("scope_note: " + r.SCOPE_NOTE, task)
+        self.assertIn("plain_first_note: " + r.PLAIN_STRICT_NOTE, task)
+        self.assertNotIn("follow_note:", task)
+        for word in ("no fix", "no history", "no other recipes", "nothing about what you could or could not open"):
+            self.assertIn(word, r.SCOPE_NOTE)
+        old = self.task(answer_scope="full")
+        self.assertNotIn("scope_note:", old)
+        self.assertIn("plain_first_note: " + r.PLAIN_FIRST_NOTE, old)
+
+    def test_the_error_layout_has_no_fix_part(self):
+        job = {"note": r.JOB_NOTE, "evidence": "{}"}
+        task = r.task_instructions({}, self.ERROR, direct={"asked_in": "channel", "search": {}, "job": job}, plain_first=True)
+        self.assertIn(r.JOB_STRICT, task)
+        self.assertNotIn("**Fix:**", task)
+        self.assertNotIn("How to fix it", task)
+        self.assertNotIn("Fix", r.JOB_STRICT)
+
+    def test_udemy_is_told_the_same_and_it_survives_the_url_cut(self):
+        text = r.udemy_instruction(self.ERROR, [], False, None, plain_first=True, follow=True)
+        self.assertIn("scope_note: " + r.SCOPE_NOTE, text)
+        self.assertIn("plain_first_note: " + r.PLAIN_STRICT_NOTE, text)
+        self.assertNotIn("follow_note:", text)
+        self.assertNotIn("scope_note: ", r.UDEMY_FIT_DROPS)
+        cut = r.udemy_fit("https://apim.workato.com/x", text + "\n" + "x" * 20000)
+        self.assertIn("scope_note: ", cut)
+
+    def test_a_sentence_about_what_could_not_be_opened_is_removed(self):
+        answer = ("Salesforce refused to activate all three orders.\n\n- 801bf: no products.\n\n"
+                  "I couldn't open this job or recipe in this workspace, so this comes from the error text in your alert.")
+        self.assertEqual(r.without_access_notes(answer), "Salesforce refused to activate all three orders.\n\n- 801bf: no products.")
+        inline = "Two orders have no products. I haven't verified the run in this workspace. One fails a quote rule."
+        self.assertEqual(r.without_access_notes(inline), "Two orders have no products. One fails a quote rule.")
+        alone = "I couldn't open the run in this workspace."
+        self.assertEqual(r.without_access_notes(alone), alone)                         # the whole answer: kept
+        kept = "The job could not run because the connection was broken."
+        self.assertEqual(r.without_access_notes(kept), kept)                           # about the job itself, not access
+        store = DirectMessages.Store([{"record_key": "direct:D1:1.0", "record_type": r.DIRECT_CONVERSATION_TYPE,
+                                       "status": "active", "id": "c", "forge_state": "{}"}])
+        _out, api = DirectMessages().answer(store, answer, text="what is the issue?", user_id="U9")
+        shown = json.dumps([p for _m, p in api.sent()])
+        self.assertNotIn("couldn't open this job", shown)
+        _out, api = DirectMessages().answer(DirectMessages.Store([dict(store.rows[0])]), answer, text="what is the issue?",
+                                            user_id="U9", answer_scope="full")
+        self.assertIn("couldn't open this job", json.dumps([p for _m, p in api.sent()]))
+
+    def test_the_brief_task_keeps_it(self):
+        self.assertIn("scope_note: ", self.task(direct_notes="short"))
+
+
+class ThreadPause(unittest.TestCase):
+    """2026-12-14, the user: "an exit gate if a message is not pointing to Integra": a Pause Integra button, wake on a
+    mention (reading what was said since), and no answer to chit-chat."""
+
+    ROW = {"record_key": "direct:C5:1.0", "record_type": r.DIRECT_CONVERSATION_TYPE, "status": "active", "id": "c",
+           "forge_state": json.dumps({"topic": ["what failed?"], "published_turn": {"asker_id": "U9", "question": "q", "answer": "a"}})}
+
+    def say(self, store, text, api=None, **extra):
+        return DirectMessages().run_main(store, api=api, **dict({"text": text, "channel": "C5", "channel_type": "channel",
+                                                                  "thread_ts": "1.0", "message_ts": "3.0", "thread_context": "on"},
+                                                                 **extra))
+
+    def test_the_button_is_under_answers_in_channel_threads_only(self):
+        def shown(channel, **extra):
+            store = DirectMessages.Store([dict(self.ROW, record_key="direct:{}:1.0".format(channel))])
+            _out, api = DirectMessages().run_main(store, action="reply", keyword=r.DIRECT_KEYWORD, genie_name="Integra",
+                                                  conversation_id="c", reply_thread_ts="1.0", channel=channel,
+                                                  genie_response="It runs hourly.", text="when does it run?", user_id="U9",
+                                                  **extra)
+            return json.dumps([p for _m, p in api.sent()])
+        self.assertIn(r.PAUSE_ACTION, shown("C5"))
+        self.assertNotIn(r.PAUSE_ACTION, shown("D1"))                                   # a direct message is always Integra's
+        self.assertNotIn(r.PAUSE_ACTION, shown("C5", thread_pause="off"))
+
+    def test_a_click_pauses_and_a_mention_wakes_it_with_what_was_said_since(self):
+        store = DirectMessages.Store([dict(self.ROW)])
+        payload = {"type": "block_actions", "user": {"id": "U7"}, "channel": {"id": "C5"},
+                   "container": {"type": "message", "message_ts": "2.0", "channel_id": "C5", "thread_ts": "1.0"},
+                   "actions": [{"action_id": r.PAUSE_ACTION, "value": json.dumps({"t": "1.0"}), "action_ts": "2.5"}],
+                   "message": {"ts": "2.0", "thread_ts": "1.0", "blocks": [r.elaborate_block("1.0", False, None, True)]}}
+        out, api = DirectMessages().run_main(store, action="click", payload=json.dumps(payload))
+        self.assertTrue(out["ok"], out["error"])
+        self.assertFalse(out["click_run"])
+        self.assertEqual(json.loads(store.row("direct:C5:1.0")["forge_state"])["paused"], {"by": "U7", "at": "2.5"})
+        self.assertIn("paused Integra in this thread", json.dumps([p for _m, p in api.sent()]))
+        out, _api = self.say(store, "can you check the other order too?")               # people talking: left alone
+        self.assertEqual(out["skipped"], "Integra is paused in this thread")
+        self.assertFalse(out["call_genie"])
+        real, asked = DirectMessages.API(), []
+
+        def api(url, headers, payload=None, method="GET", timeout=None):
+            if "conversations.replies" in url:
+                asked.append(url)
+                return {"ok": True, "messages": [{"ts": "1.0", "user": "U5", "text": "the alert"},
+                                                 {"ts": "2.7", "user": "U5", "text": "the second order is fine now"}]}, None
+            return real(url, headers, payload, method)
+        out, _ = self.say(store, "<@UAPP1> what about the first one?", api=api)        # a mention wakes it
+        self.assertTrue(out["call_genie"], out["error"])
+        self.assertIn("oldest=2.5", asked[0])
+        self.assertIn("the second order is fine now", out["task_instructions"])
+        self.assertNotIn("paused", json.loads(store.row("direct:C5:1.0")["forge_state"]))
+
+    def test_pause_swaps_for_wake_and_wake_brings_it_back(self):
+        # 2026-12-14, the user: "a new button should come to wake up Integra"
+        store = DirectMessages.Store([dict(self.ROW)])
+        blocks = [{"type": "section", "text": {"type": "mrkdwn", "text": "answer"}}, r.elaborate_block("1.0", True, None, True)]
+
+        def click(action, blocks):
+            payload = {"type": "block_actions", "user": {"id": "U7"}, "channel": {"id": "C5"},
+                       "container": {"type": "message", "message_ts": "2.0", "channel_id": "C5", "thread_ts": "1.0"},
+                       "actions": [{"action_id": action, "value": json.dumps({"t": "1.0"}), "action_ts": "2.5"}],
+                       "message": {"ts": "2.0", "thread_ts": "1.0", "blocks": blocks}}
+            out, api = DirectMessages().run_main(store, action="click", payload=json.dumps(payload))
+            self.assertTrue(out["ok"], out["error"])
+            return [p for m, p in api.sent() if m == "chat.update"][-1]["blocks"]
+        paused = click(r.PAUSE_ACTION, blocks)
+        actions = [e["action_id"] for b in paused if b.get("block_id") == r.ELABORATE_BLOCK for e in b["elements"]]
+        self.assertEqual(actions, [r.ELABORATE_ACTION, r.WAKE_ACTION])                   # Elaborate stays, Pause -> Wake
+        self.assertIn("paused Integra", json.dumps(paused))
+        self.assertIn("paused", json.loads(store.row("direct:C5:1.0")["forge_state"]))
+        woken = click(r.WAKE_ACTION, paused)
+        actions = [e["action_id"] for b in woken if b.get("block_id") == r.ELABORATE_BLOCK for e in b["elements"]]
+        self.assertEqual(actions, [r.ELABORATE_ACTION, r.PAUSE_ACTION])
+        self.assertEqual(sum(1 for b in woken if b.get("block_id") == r.PAUSE_NOTE_BLOCK), 1)   # one note, replaced
+        self.assertIn("woke Integra", json.dumps(woken))
+        state = json.loads(store.row("direct:C5:1.0")["forge_state"])
+        self.assertNotIn("paused", state)
+        self.assertEqual(state["resume_from"], "2.5")
+        # the next question, no mention needed, reads what was said while paused, once
+        real, asked = DirectMessages.API(), []
+
+        def api(url, headers, payload=None, method="GET", timeout=None):
+            if "conversations.replies" in url:
+                asked.append(url)
+                return {"ok": True, "messages": [{"ts": "1.0", "user": "U5", "text": "the alert"},
+                                                 {"ts": "2.7", "user": "U5", "text": "fixed the second order"}]}, None
+            return real(url, headers, payload, method)
+        out, _ = self.say(store, "and the first order?", api=api)
+        self.assertTrue(out["call_genie"], out["error"])
+        self.assertIn("oldest=2.5", asked[0])
+        self.assertIn("fixed the second order", out["task_instructions"])
+        self.assertNotIn("resume_from", json.loads(store.row("direct:C5:1.0")["forge_state"]))
+
+    def test_typed_stop_and_pause_pause_it_and_wake_up_wakes_it(self):
+        # 2026-12-14, the user: "@Integra stop should also pause it, @Integra pause as well"
+        for text in ("stop", "pause", "Stop!", "please stop", "be quiet", "stop responding", "pause here", "don't respond"):
+            self.assertTrue(r.PAUSE_ASK.match(text), text)
+        for text in ("stop the recipe 123", "why did it stop?", "pause the sync"):
+            self.assertFalse(r.PAUSE_ASK.match(text), text)
+        store = DirectMessages.Store([dict(self.ROW)])
+        out, api = self.say(store, "<@UAPP1> stop")
+        self.assertTrue(out["ok"], out["error"])
+        self.assertFalse(out["call_genie"])
+        self.assertTrue(out["paused"])
+        note = json.dumps([p for m, p in api.sent() if m == "chat.postMessage"][-1])
+        self.assertIn(r.WAKE_ACTION, note)
+        self.assertIn("paused Integra", note)
+        self.assertEqual(json.loads(store.row("direct:C5:1.0")["forge_state"])["paused"]["at"], "3.0")
+        out, _api = self.say(store, "what about the other order?", message_ts="3.5")   # left alone while paused
+        self.assertEqual(out["skipped"], "Integra is paused in this thread")
+        out, api = self.say(store, "<@UAPP1> wake up", message_ts="4.0")
+        self.assertFalse(out["call_genie"])
+        self.assertIn(r.PAUSE_ACTION, json.dumps([p for m, p in api.sent() if m == "chat.postMessage"][-1]))
+        state = json.loads(store.row("direct:C5:1.0")["forge_state"])
+        self.assertNotIn("paused", state)
+        self.assertEqual(state["resume_from"], "3.0")
+        out, _api = self.say(store, "<@UAPP1> stop", thread_pause="off", message_ts="5.0")  # off: just words to the genie
+        self.assertTrue(out["call_genie"])
+
+    def test_a_direct_message_has_no_pause(self):
+        # 2026-12-14, the user: "why do we want a stop button in a DM" - DMs are Integra's alone: no button, "stop" is a question
+        store = DirectMessages.Store([dict(self.ROW, record_key="direct:D1:1.0")])
+        out, _api = DirectMessages().run_main(store, text="stop", channel="D1", channel_type="im", thread_ts="1.0", message_ts="3.0")
+        self.assertTrue(out["call_genie"], out["error"])
+        self.assertNotIn("paused", json.loads(store.row("direct:D1:1.0")["forge_state"]))
+
+    def test_the_last_answer_says_why_its_buttons_were_or_were_not_built(self):
+        store = DirectMessages.Store([dict(self.ROW)])
+        DirectMessages().run_main(store, action="reply", keyword=r.DIRECT_KEYWORD, genie_name="Integra", conversation_id="c",
+                                  reply_thread_ts="1.0", channel="C5", genie_response="It runs hourly.", text="when?", user_id="U9")
+        seen = json.loads(store.row("direct:C5:1.0")["forge_state"])["last_buttons"]
+        self.assertEqual((seen["pause_built"], seen["thread"], seen["dm"], seen["switch"]), (True, "1.0", False, True))
+
+    def test_chit_chat_is_not_answered(self):
+        for text in ("thanks", "Thank you!", "lol", "wait lol", "my bad", "\U0001F64F", ":+1:", "got it, thanks"):
+            self.assertTrue(r.CHITCHAT.match(text), text)
+        for text in ("ok", "yes", "why did it fail?", "thanks, but why did the third order fail?", "udemy"):
+            self.assertFalse(r.CHITCHAT.match(text), text)
+        store = DirectMessages.Store([dict(self.ROW)])
+        out, _api = self.say(store, "thanks!")
+        self.assertEqual(out["skipped"], "chit-chat, not a question")
+        out, _api = self.say(store, "<@UAPP1> thanks!")                                 # said to Integra: answered
+        self.assertNotEqual(out["skipped"], "chit-chat, not a question")
+        out, _api = self.say(store, "thanks!", thread_pause="off")
+        self.assertNotEqual(out["skipped"], "chit-chat, not a question")
+
+
 class EarlyThinking(unittest.TestCase):
     """2026-12-13, the user: the first waiting line took long (16 s into the ask step on dev); it should come at once,
     with an :integra: reaction on the main message."""
@@ -8302,6 +9487,200 @@ class EarlyThinking(unittest.TestCase):
         # a usage question the app answers itself reuses the line; nothing is left behind
         out, api = self.ask(text="hi")
         self.assertNotIn("reactions.add", [m for m, _p in api.sent()])     # a greeting: the hello only
+
+
+class AgentAnimation(unittest.TestCase):
+    """2026-12-14, the user's ask: try Slack's own agent animation in dev, switched by a project property."""
+    QUESTION = "why did a quote not sync from sfdc to netsuite?"
+
+    def statuses(self, api):
+        return [p for u, p in api.calls if u.endswith("assistant.threads.setStatus")]
+
+    def ask(self, api=None, **extra):
+        api = api or DirectMessages.API()
+        out, _ = DirectMessages().run_main(DirectMessages.Store(), api=api, **dict({"text": self.QUESTION}, **extra))
+        return out, api
+
+    def test_off_by_default_and_when_blank(self):
+        for extra in ({}, {"agent_animation": ""}, {"agent_animation": "off"}, {"agent_animation": "maybe"}):
+            out, api = self.ask(**dict(extra, open_thread="off"))        # open_thread has its own status (blank = on)
+            self.assertEqual(self.statuses(api), [], extra)
+            self.assertTrue(out["call_genie"])
+
+    def posts(self, api):
+        return [p for u, p in api.calls if u.endswith("chat.postMessage")]
+
+    def test_open_thread_sets_the_status_once_and_still_posts_the_waiting_line(self):
+        out, api = self.ask(open_thread="on", early_thinking="on")
+        status = self.statuses(api)
+        self.assertEqual(len(status), 1)
+        self.assertEqual((status[0]["channel_id"], status[0]["thread_ts"], status[0]["status"]), ("D1", "1.0", r.AGENT_STATUS))
+        self.assertNotIn("loading_messages", status[0])
+        self.assertTrue(self.posts(api))                                  # the waiting line is still there
+        self.assertTrue(out["call_genie"])
+        for extra in ({"open_thread": "off"}, {"open_thread": "on", "agent_animation": "on"}):
+            out, api = self.ask(**extra)
+            if extra.get("agent_animation"):                              # the animation wins: every status has its lines
+                self.assertTrue(all("loading_messages" in p for p in self.statuses(api) if p["status"]))
+            else:
+                self.assertEqual(self.statuses(api), [], extra)
+
+    def test_on_the_animation_is_the_only_sign_of_life(self):
+        out, api = self.ask(agent_animation="on")
+        status = self.statuses(api)
+        for one in status:
+            self.assertEqual((one["channel_id"], one["thread_ts"], one["status"]), ("D1", "1.0", r.AGENT_STATUS))
+            self.assertLessEqual(len(one["loading_messages"]), 10)
+        self.assertEqual(status[0]["loading_messages"], list(r.AGENT_STATUS_LINES))      # up at once, the lines turning
+        self.assertEqual(status[-1]["loading_messages"], list(r.AGENT_STATUS_LINES))     # the genie's turn: turning again
+        self.assertEqual(self.posts(api), [])                  # no waiting line beside it
+        self.assertEqual(out["thinking_ts"], "")
+        self.assertNotIn("chat.update", [u.split("/")[-1] for u, _p in api.calls])     # nothing to turn or rewrite
+        self.assertTrue(out["call_genie"])
+        self.assertTrue(out["ok"], out["error"])
+        self.assertFalse(out["developer_notified"])
+        self.assertFalse([w for w in out["warnings"] if "agent animation" in w or "thinking message" in w], out["warnings"])
+
+    def test_off_only_the_waiting_line(self):
+        for extra in ({}, {"agent_animation": "off"}):
+            out, api = self.ask(**dict(extra, open_thread="off"))
+            self.assertEqual(self.statuses(api), [])
+            self.assertEqual(len(self.posts(api)), 1)
+            self.assertEqual(out["thinking_ts"], "9.9")
+
+    def test_open_thread_is_on_when_blank(self):
+        out, api = self.ask()                                            # no input at all: the one-off status opens the thread
+        self.assertEqual([p["status"] for p in self.statuses(api)], [r.AGENT_STATUS])
+        self.assertEqual(len(self.posts(api)), 1)                        # and the waiting line is posted as usual
+
+    def test_the_line_that_would_come_late_is_not_posted_either(self):
+        out, api = self.ask(agent_animation="on", early_thinking="off")
+        self.assertEqual(self.posts(api), [])
+        self.assertEqual(out["thinking_ts"], "")
+        self.assertTrue(out["call_genie"])
+        self.assertFalse(out["developer_notified"])
+        self.assertEqual(self.statuses(api)[0]["loading_messages"], list(r.AGENT_STATUS_LINES))
+
+    def test_the_steps_the_line_said_are_said_by_the_status(self):
+        # 2026-12-14, the user: "the animation is not showing all the updates the context line showed"
+        out, api = self.ask(agent_animation="on")
+        said = [one["loading_messages"] for one in self.statuses(api)][1:-1]
+        self.assertEqual(said[0], ["Searching the projects and recipes\u2026"])
+        self.assertTrue(any(m[0].startswith("Matching your question to 4 recipes in 3 projects") for m in said), said)
+        self.assertTrue(any(m[0].startswith("Looking inside Salesforce - NetSuite Alignment") for m in said), said)
+        self.assertFalse(any("*" in line for one in said for line in one), said)              # Slack shows no bold there
+        self.assertTrue(all(len(m) == 1 for m in said))
+        # the same updates the waiting line gets with the switch off
+        _out, off = self.ask()
+        lines = [p["blocks"][0]["elements"][0]["text"] for u, p in off.calls if u.endswith("chat.update")]
+        self.assertTrue(lines[0].startswith("Searching the projects and recipes\u2026"), lines)
+        self.assertEqual(len(said), len([line for line in lines if not line.startswith("Thinking")]))
+        self.assertEqual(self.posts(api), [])
+
+    def test_progress_lines_off_leaves_only_the_turning_lines(self):
+        out, api = self.ask(agent_animation="on", progress_lines="off")
+        self.assertEqual([one["loading_messages"] for one in self.statuses(api)], [list(r.AGENT_STATUS_LINES)])
+        self.assertTrue(out["call_genie"])
+
+    def test_when_slack_keeps_the_status_back_the_waiting_line_comes_as_before(self):
+        class NoStatus(DirectMessages.API):
+            def __call__(self, url, headers, payload=None, method="GET"):
+                if url.endswith("assistant.threads.setStatus"):
+                    self.calls.append((url, payload))
+                    return {"ok": False, "error": "method_not_supported_for_channel_type"}, None
+                return super().__call__(url, headers, payload, method)
+        out, api = self.ask(api=NoStatus(), agent_animation="on")
+        self.assertEqual(len(self.posts(api)), 1)
+        self.assertEqual(out["thinking_ts"], "9.9")
+        self.assertEqual(len(self.statuses(api)), 1)           # asked once, not again and again
+        self.assertTrue(any("method_not_supported_for_channel_type" in w for w in out["warnings"]), out["warnings"])
+        self.assertFalse(out["developer_notified"])
+
+    def test_in_a_thread_it_is_that_thread(self):
+        mine = {"record_key": "direct:C7:4.0", "record_type": r.DIRECT_CONVERSATION_TYPE, "status": "active",
+                "id": "conv-4", "forge_state": json.dumps({"topic": ["how does the quote sync work?"]})}
+        api = DirectMessages.API()
+        DirectMessages().run_main(DirectMessages.Store([mine]), api=api, channel="C7", channel_type="group", thread_ts="4.0",
+                                  message_ts="5.0", text="and how often does it run?", agent_animation="on")
+        self.assertEqual(self.statuses(api)[0]["thread_ts"], "4.0")
+
+    def test_a_greeting_has_nothing_to_wait_for(self):
+        _out, api = self.ask(agent_animation="on", text="hi")
+        self.assertEqual(self.statuses(api), [])
+
+    def test_the_answer_clears_it_when_it_is_written_into_the_waiting_line(self):
+        out, api = DirectMessages().answer(DirectMessages.Store(), "It syncs hourly.", agent_animation="on")
+        status = self.statuses(api)
+        self.assertEqual(len(status), 1)
+        self.assertEqual((status[0]["channel_id"], status[0]["thread_ts"], status[0]["status"]), ("D1", "1.0", ""))
+        self.assertNotIn("loading_messages", status[0])
+        self.assertTrue(out["ok"], out["error"])
+
+    def test_a_reply_with_the_switch_off_or_not_direct_calls_nothing(self):
+        _out, api = DirectMessages().answer(DirectMessages.Store(), "It syncs hourly.")
+        self.assertEqual(self.statuses(api), [])
+        _out, api = DirectMessages().run_main(DirectMessages.Store(), action="reply", keyword="SNAP", genie_name="Snap",
+                                              thinking_ts="9.9", reply_thread_ts="1.0", genie_response="ok",
+                                              agent_animation="on", channel="C1", channel_type="channel")
+        self.assertEqual(self.statuses(api), [])
+
+    def test_slacks_refusal_is_a_warning_and_no_alert(self):
+        class NoScope(DirectMessages.API):
+            def __call__(self, url, headers, payload=None, method="GET"):
+                if url.endswith("assistant.threads.setStatus"):
+                    self.calls.append((url, payload))
+                    return {"ok": False, "error": "missing_scope"}, None
+                return super().__call__(url, headers, payload, method)
+        out, api = self.ask(api=NoScope(), agent_animation="on")
+        self.assertTrue(out["ok"], out["error"])
+        self.assertTrue(out["call_genie"])
+        self.assertFalse(out["developer_notified"])
+        self.assertTrue(any("agent animation not shown" in w and "missing_scope" in w for w in out["warnings"]), out["warnings"])
+        self.assertEqual(len(self.statuses(api)), 1)            # nothing was set, so nothing is cleared later
+        self.assertEqual(out["thinking_ts"], "9.9")             # and the waiting line is there instead
+        out, api = DirectMessages().answer(DirectMessages.Store(), "It syncs hourly.", api=NoScope(), agent_animation="on")
+        self.assertTrue(out["ok"], out["error"])
+        self.assertFalse(out["developer_notified"])
+
+    def test_the_payload_kept_for_the_alert_is_not_the_status(self):
+        out, _api = self.ask(agent_animation="on")
+        self.assertNotIn("assistant", out["slack_payload_json"])
+        self.assertNotIn("loading_messages", out["slack_payload_json"])
+
+    def test_a_dry_run_calls_nothing(self):
+        slack = r.Slack("x", dry_run=True)
+        result = {"warnings": [], "channel": "D1", "reply_thread_ts": "1.0", "posted": False, "call_genie": True}
+        r.agent_status_start({"agent_animation": "on"}, slack, result, "D1", "1.0")
+        r.agent_status_end({"agent_animation": "on"}, slack, result, "reply")
+        self.assertEqual((slack.status_thread, result["warnings"]), ("", []))
+
+    def test_the_usage_answer_and_the_udemy_check_post_no_line_either(self):
+        usage = TaskUsage()
+        out, _shown = usage.turn(DirectMessages.Store(), usage.ASK, agent_animation="on")
+        self.assertEqual((out["call_genie"], out["posted"]), (False, True), out["error"])
+        self.assertEqual(out["thinking_ts"], "")
+        status = [s["status"] for s in self.statuses_of(usage.last_api)]
+        self.assertEqual(status[0], r.AGENT_STATUS)
+        self.assertEqual(status[-1], "")                       # answered with no genie: the status is taken off
+        check = UdemyCheckedFirst()
+        store = DirectMessages.Store()
+        api, shown = check.answered(store, check.NONE, thinking_ts="", agent_animation="on")
+        self.assertEqual(len(api.udemy), 1)
+        self.assertIn("Zuora invoices sync nightly", shown)
+        said = json.dumps([p for u, p in api.calls if "slack.com" in u and p])
+        self.assertNotIn("Asking Udemy", said)                 # no Udemy waiting line
+        self.assertNotIn(r.UDEMY_THINKING, said)
+        status = [s for s in self.statuses_of(api)]
+        self.assertTrue(any(s["status"] == r.AGENT_STATUS for s in status))     # put up again for the check
+        self.assertEqual(status[-1]["status"], "")
+
+    def statuses_of(self, api):
+        return [p for u, p in api.calls if u.endswith("assistant.threads.setStatus")]
+
+    def test_the_input_is_in_the_schema(self):
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "responder_input_schema.py")) as handle:
+            names = [f["name"] for f in json.load(handle)]
+        self.assertEqual(names.count("agent_animation"), 1)
 
 
 
@@ -8633,6 +10012,163 @@ class PendoThread(unittest.TestCase):
         self.assertEqual(r._key_opening("It isn't failing: every run succeeded."), "white_check_mark")
         r.VERDICT_HEDGES["on"] = False
         self.assertEqual(r._key_opening(line), "x")                               # verdict_hedges = off
+
+    UDEMY_ERROR = ("Three orders failed to activate in Salesforce.\n\n| Order | Cause |\n|---|---|\n| 801A | no product |\n\n"
+                   "- **Where it fails:** [MAIN] Zero orders runs hourly. Step 11 calls it.\n"
+                   "- **Fix:** The recipe is working as designed. Add products.\n"
+                   "This analysis comes from the error text you pasted and the recipe code.")
+
+    def test_a_strict_answer_keeps_the_issue_and_drops_what_was_not_asked(self):
+        out = r.only_what_was_asked(self.UDEMY_ERROR, "why did this fail? <pasted error>")
+        self.assertIn("Three orders failed", out)
+        self.assertIn("| 801A | no product |", out)
+        for gone in ("Where it fails", "Fix", "Step 11", "This analysis comes from"):
+            self.assertNotIn(gone, out)
+
+    def test_a_part_the_question_asks_for_is_kept(self):
+        self.assertIn("Add products", r.only_what_was_asked(self.UDEMY_ERROR, "how do I fix this?"))
+        self.assertNotIn("Where it fails", r.only_what_was_asked(self.UDEMY_ERROR, "how do I fix this?"))
+        self.assertIn("Step 11", r.only_what_was_asked(self.UDEMY_ERROR, "which step fails?"))
+
+    def test_sections_and_dividers_are_cut_too_and_nothing_is_never_left_empty(self):
+        out = r.only_what_was_asked("Issue line.\n\n---\n\n## Fix\nDo this.\n\n---\n\n## Impact\nBad.", "what is the issue")
+        self.assertEqual(out, "Issue line.")
+        self.assertEqual(r.only_what_was_asked("Fix: do it", "what is the issue"), "Fix: do it")
+
+    def test_udemys_error_answer_is_cut_under_the_strict_scope_and_whole_under_full(self):
+        posted = {}
+        for scope in ("strict", "full"):
+            store = DirectMessages.Store([{"record_key": "direct:D1:1.0", "record_type": r.DIRECT_CONVERSATION_TYPE,
+                                           "status": "active", "id": "c-1", "forge_state": json.dumps(
+                                               {"udemy": {"on": True, "asked": True, "pinned": True}, "system": "udemy"})}])
+            _out, api = Udemy().say(store, "why did this fail? Error: FAILED_ACTIVATION, an order must have at least one product",
+                                    api=Udemy.API(answer=self.UDEMY_ERROR), thread="1.0", ts="3.0", answer_scope=scope)
+            posted[scope] = json.dumps([p for _m, p in api.sent()])
+        self.assertIn("Three orders failed", posted["strict"])
+        for gone in ("Where it fails", "Add products", "This analysis comes from"):
+            self.assertNotIn(gone, posted["strict"])
+            self.assertIn(gone, posted["full"], gone)                           # answer_scope = full: the old way
+
+
+class IdentifiersHeadingsAndDigestTest(unittest.TestCase):
+    """2026-12-16: field names keep the code style, bold-line headings and caveats are marked, Udemy gets a failure digest."""
+    ANSWER = ("Nothing in the recipe checks quantity, so a 0-quantity line is sent to NetSuite.\n\n**Why it syncs**\n\n"
+              "- The loop over `SBQQ__QuoteLine__c` skips a line when `Product.NetsuiteId__c` is empty, and `isClosed` is set.\n"
+              "- The step `Execute saved search` and the limit `limit` are plain.\n\n**Fix**\n\n"
+              "1. Skip a line when `SBQQ__NetTotal__c` = 0.\n\n**Next steps for you**\n\n- Ask the owner.\n\n"
+              "I can't read quote lines in CPQ directly, so I'm assuming line 2.\n")
+
+    def shown(self, **extra):
+        blocks = r.styled_answer("Integra", "", self.ANSWER, direct=True, emojis="key", **extra)
+        return json.dumps(blocks)
+
+    def test_identifiers_stay_code_plain_names_turn_bold(self):
+        shown = self.shown()
+        for code in ("`SBQQ__QuoteLine__c`", "`Product.NetsuiteId__c`", "`isClosed`", "`SBQQ__NetTotal__c`"):
+            self.assertIn(code, shown)
+        self.assertIn("**Execute saved search**", shown)
+        self.assertIn("**limit**", shown)
+
+    def test_the_bold_way_and_the_code_way(self):
+        self.assertIn("**SBQQ__QuoteLine__c**", self.shown(inline_code="bold"))
+        self.assertIn("`Execute saved search`", self.shown(inline_code="code"))
+
+    def test_bold_line_headings_are_headers_with_a_mark_and_a_caveat_gets_a_warning(self):
+        blocks = r.styled_answer("Integra", "", self.ANSWER, direct=True, emojis="key")
+        headers = [b["text"]["text"] for b in blocks if b["type"] == "header"]
+        self.assertEqual(headers, [":mag_right: Why it syncs", ":wrench: Fix", ":point_right: Next steps for you"])
+        self.assertIn(":warning: I can't read quote lines", json.dumps(blocks))
+
+    def test_heading_marks_off_is_the_old_way(self):
+        try:
+            r.HEADING_MARKS["on"] = False
+            blocks = r.styled_answer("Integra", "", self.ANSWER, direct=True, emojis="key")
+        finally:
+            r.HEADING_MARKS["on"] = True
+        self.assertFalse([b for b in blocks if b["type"] == "header"])
+        self.assertNotIn(":warning:", json.dumps(blocks))
+
+    def test_a_sentence_that_is_not_a_heading_stays_text(self):
+        for line in ("**Recipe name is** the one", "**Done.**", "**Status:** running"):
+            self.assertEqual(r.bold_line_headings("intro\n\n" + line + "\n\nmore"), "intro\n\n" + line + "\n\nmore")
+
+    def test_caveats_are_marked_after_the_opening_only_and_at_most_three(self):
+        text = "I can't confirm it.\n\n" + "\n\n".join("I haven't checked part {}.".format(n) for n in range(5))
+        marked = r.caveat_marks(text)
+        self.assertTrue(marked.startswith("I can't confirm it."))
+        self.assertEqual(marked.count(":warning:"), r.CAVEAT_MARKS)
+
+    JOB = {"id": "j-1", "handle": "j-1", "error": "Scheduler by Workato: new recurring event: x", "lines": [],
+           "error_parts": {"message": "Failed to activate the order: An order must have at least one product."}}
+
+    def test_the_cause_is_in_the_job_evidence_when_the_digest_is_on(self):
+        self.assertIn("at least one product", r.clean_job(self.JOB, {"id": 1, "name": "x"}))
+        try:
+            r.UDEMY_DIGEST["on"] = False
+            self.assertNotIn("at least one product", r.clean_job(self.JOB, {"id": 1, "name": "x"}))
+        finally:
+            r.UDEMY_DIGEST["on"] = True
+
+    def instruction(self):
+        evidence = r.clean_job(dict(self.JOB, lines=[{"recipe_line_number": n, "adapter_name": "salesforce",
+                                                      "input": {"q": "x" * 300}, "output": {"o": "y" * 300}}
+                                                     for n in range(30)]), {"id": 1, "name": "Main"})
+        thread = [{"user": "alert", "text": "Error Message: Failed to activate the order: An order must have at least one product. " * 8},
+                  {"user": "me", "text": "please analyse this issue?"}]
+        return r.udemy_instruction("please analyse this issue?", [], False, {"audience": "technical"},
+                                   job={"evidence": evidence, "note": "n"}, thread=thread)
+
+    def test_the_digest_survives_the_url_cut_and_the_alert_text_reaches_udemy(self):
+        text = self.instruction()
+        self.assertGreater(len(r._udemy_url(r.UDEMY_API_URL, text, "")), r.UDEMY_URL_MAX)
+        fitted = r.udemy_fit(r.UDEMY_API_URL, text, "")
+        self.assertLessEqual(len(r._udemy_url(r.UDEMY_API_URL, fitted, "")), r.UDEMY_URL_MAX)
+        self.assertIn("failure_digest: ", fitted)
+        self.assertIn("at least one product", fitted)
+
+    RAW = ("**What failed:** The NetSuite sales order create failed for Salesforce order 801bf00000zXbCLAA0\n\n"
+           "**Why:** Every order line is sent with price hardcoded to -1, which is NetSuite's custom price key.\n\n"
+           "**Fix:** Check the order products on this order in Salesforce and populate or correct `NS_Item_ID__c` on any that "
+           "are blank. If it is populated, confirm that item ID exists in NS SB4, since sandbox item IDs can differ from other "
+           "environments. Then re-run the order. **Confidence: high**")
+
+    def test_a_strict_analysis_drops_the_fix_unless_asked(self):
+        kept = r.only_what_was_asked(self.RAW, "pease analyse")
+        self.assertIn("What failed", kept)
+        self.assertIn("Why", kept)
+        self.assertNotIn("Fix", kept)
+        self.assertNotIn("re-run", kept)
+        self.assertIn("Fix", r.only_what_was_asked(self.RAW, "how do I fix it?"))
+
+    def test_a_cut_part_ends_at_a_sentence_never_in_a_dangling_bold(self):
+        text = "Check the order products and populate the field. If it is populated, confirm the ID exists. Then re-run the order. **Confidence: high**"
+        cut = r.clip(text, 118)
+        self.assertEqual(cut, "Check the order products and populate the field. If it is populated, confirm the ID exists. Then re-run the order.")
+        self.assertNotIn("**", r.clip("one two three four **Confidence", 25))
+        try:
+            r.ANALYSIS_SCOPE["on"] = False
+            self.assertEqual(r.clip(text, 118), text[:118])
+        finally:
+            r.ANALYSIS_SCOPE["on"] = True
+
+    def test_short_error_no_longer_ends_in_a_half_bold(self):
+        long_fix = ("Check the order products on this order in Salesforce and populate or correct the item field on any that are "
+                    "blank. If it is populated, confirm that item ID exists in NS SB4, since sandbox item IDs can differ from other "
+                    "environments. Then re-run the order. **Confidence: high** " + "More detail. " * 60)
+        answer = "**What failed:** x failed.\n\n**Why:** because of y.\n\n**Fix:** " + long_fix
+        shown = r.short_error(answer)
+        self.assertNotRegex(shown, r"\*\*[^*\n]*$")
+        self.assertEqual(shown.count("**") % 2, 0)
+
+    def test_digest_off_is_the_old_way(self):
+        try:
+            r.UDEMY_DIGEST["on"] = False
+            text = self.instruction()
+            self.assertNotIn("failure_digest: ", text)
+            self.assertNotIn("at least one product", r.udemy_fit(r.UDEMY_API_URL, text, ""))
+        finally:
+            r.UDEMY_DIGEST["on"] = True
+
 
 if __name__ == "__main__":
     unittest.main()

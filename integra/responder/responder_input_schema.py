@@ -309,7 +309,43 @@
     "details": {
       "real_name": "inline_code"
     },
-    "hint": "Optional. bold (the default; blank = bold) or code. bold: a short name in a sentence shows in bold; code-looking text, code blocks and table cells keep the code style. code: the old way. Reply call."
+    "hint": "Optional. names (the default; blank = names), bold or code. names: a short plain word or phrase shows in bold, an identifier (SBQQ__NetTotal__c, Product.NetsuiteId__c, isClosed, a SKU or record id) and anything that looks like code keep the red code style. bold: every plain name is bold, as before 2026-12-16. code: the old way. Reply call."
+  },
+  {
+    "control_type": "text",
+    "label": "heading_marks",
+    "type": "string",
+    "name": "heading_marks",
+    "optional": true,
+    "extends_schema": false,
+    "details": {
+      "real_name": "heading_marks"
+    },
+    "hint": "Optional. on (the default; blank = on) or off. on: a line that is only a short bold phrase is a heading and gets its mark (emoji_amount key or light), and with key a paragraph that opens with what could not be checked gets a warning mark. off: the old way. Reply call."
+  },
+  {
+    "control_type": "text",
+    "label": "analysis_scope",
+    "type": "string",
+    "name": "analysis_scope",
+    "optional": true,
+    "extends_schema": false,
+    "details": {
+      "real_name": "analysis_scope"
+    },
+    "hint": "Optional. on (the default; blank = on) or off. on: with answer_scope strict, an error analysis of a run the app read has its Fix, where-it-fails, impact and history cut unless the question asks for them, and a cut part ends at a sentence, never in a dangling **. off: the old way. Reply call."
+  },
+  {
+    "control_type": "text",
+    "label": "udemy_digest",
+    "type": "string",
+    "name": "udemy_digest",
+    "optional": true,
+    "extends_schema": false,
+    "details": {
+      "real_name": "udemy_digest"
+    },
+    "hint": "Optional. on (the default; blank = on) or off. on: a failed run's own error message (error_parts) is read, and a question for Udemy's genie carries a short failure_digest (the alert's text and each job's cause) that is kept when the URL is cut. off: the old way. Reply call."
   },
   {
     "control_type": "text",
@@ -817,6 +853,90 @@
   },
   {
     "control_type": "text",
+    "label": "open_thread",
+    "type": "string",
+    "name": "open_thread",
+    "optional": true,
+    "extends_schema": false,
+    "details": {
+      "real_name": "open_thread"
+    },
+    "hint": "Optional. on (blank = on) or off: set Slack's status once on the thread so Slack opens it for the asker, with the waiting line used as usual (no animation)."
+  },
+  {
+    "control_type": "text",
+    "label": "thread_pause",
+    "type": "string",
+    "name": "thread_pause",
+    "optional": true,
+    "extends_schema": false,
+    "details": {
+      "real_name": "thread_pause"
+    },
+    "hint": "Optional. on (blank = on) or off: a Pause Integra button under answers in channel threads, a mention wakes it, and chit-chat (thanks, lol) is not answered."
+  },
+  {
+    "control_type": "text",
+    "label": "thread_context",
+    "type": "string",
+    "name": "thread_context",
+    "optional": true,
+    "extends_schema": false,
+    "details": {
+      "real_name": "thread_context"
+    },
+    "hint": "Optional. on or off (blank = off): a mention inside a thread Integra has not answered in reads the thread first (the alert and the replies), so the error need not be pasted."
+  },
+  {
+    "control_type": "text",
+    "label": "ask_workspace",
+    "type": "string",
+    "name": "ask_workspace",
+    "optional": true,
+    "extends_schema": false,
+    "details": {
+      "real_name": "ask_workspace"
+    },
+    "hint": "Optional. on or off (blank = off): the first question of a thread gets two buttons, Coursera and Udemy; a click starts the analysis in that workspace."
+  },
+  {
+    "control_type": "text",
+    "label": "udemy_thread_jobs",
+    "type": "string",
+    "name": "udemy_thread_jobs",
+    "optional": true,
+    "extends_schema": false,
+    "details": {
+      "real_name": "udemy_thread_jobs"
+    },
+    "hint": "Optional. on (blank = on) or off: a Udemy thread reads its runs again with udemy_workato_key, starting from the thread's recipes."
+  },
+  {
+    "control_type": "text",
+    "label": "period_runs",
+    "type": "string",
+    "name": "period_runs",
+    "optional": true,
+    "extends_schema": false,
+    "details": {
+      "real_name": "period_runs"
+    },
+    "hint": "Optional. on (blank = on) or off: a question with a period and a number or chart (last 5 days, last 10 runs) reads the recipe's runs of that period."
+  },
+  {
+    "control_type": "text",
+    "label": "recent_runs",
+    "type": "string",
+    "name": "recent_runs",
+    "optional": true,
+    "extends_schema": false,
+    "details": {
+      "real_name": "recent_runs"
+    },
+    "hint": "Optional. on (blank = on) or off: a question about earlier runs (or a yes to an offer to check them) reads the recipe's newest runs, not only the run of the thread."
+  },
+  {
+    "control_type": "text",
     "label": "udemy_workato_key",
     "type": "string",
     "name": "udemy_workato_key",
@@ -850,5 +970,29 @@
       "real_name": "recipe_search"
     },
     "hint": "Optional, direct mode, ask call. project (the default; blank = project) or old. project: the projects and every recipe are read side by side, the best three projects (by name and by matching recipes) are read with their subfolders and tables, and their recipes are raised in the ranking. old: one ranking of the whole workspace, as before 2026-12-11."
+  },
+  {
+    "control_type": "text",
+    "label": "agent_animation",
+    "type": "string",
+    "name": "agent_animation",
+    "optional": true,
+    "extends_schema": false,
+    "details": {
+      "real_name": "agent_animation"
+    },
+    "hint": "Optional, direct mode. off (the default; blank = off) or on: Slack's own agent status (\"is thinking...\", lines turning) instead of the waiting line while the genie works. If Slack refuses it, the waiting line is used. Needs the Slack app's chat:write or assistant:write scope."
+  },
+  {
+    "control_type": "text",
+    "label": "system_icons",
+    "type": "string",
+    "name": "system_icons",
+    "optional": true,
+    "extends_schema": false,
+    "details": {
+      "real_name": "system_icons"
+    },
+    "hint": "Optional. line (the default; blank = line) or top. line: no row of system logos at the top of an answer; a system's logo (Salesforce, NetSuite :netsuite3:, Amazon S3 :s3:, Databricks...) is in front of the first sentence that names it. top: the old row of logos under the title. Reply call."
   }
 ]

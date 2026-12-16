@@ -69,7 +69,9 @@ JOB = "j-TestJob1-abcdef-CD"
 
 # The defaults before 2026-12-07 (AI write-up on, every section, recipe line under the error card). The fixtures pin them,
 # as they pin the 2.0 look; TestAiAndSectionDefaults covers today's defaults.
-OLD_DEFAULTS = {"ai": "on", "show_sections": "all", "recipe_line": "top", "details_layout": "columns"}
+OLD_DEFAULTS = {"ai": "on", "show_sections": "all", "recipe_line": "top", "details_layout": "columns",
+                "kpi_tiles": "on", "summary_line": "on", "spacing": "normal", "records_attached": "off",
+                "history_facts": "on"}
 
 
 def sample(**extra):
@@ -1999,21 +2001,21 @@ class TestCardWidth(Patched):
                     dataArray=[{"value1": "1", "value2": "2", "value3": "3", "value4": "4", "value5": "5"}])
 
     def test_three_columns_keep_the_usual_width(self):
-        self.assertIn("max-width:800px", self.html())
+        self.assertIn("max-width:720px", self.html())
 
     def test_more_columns_widen_the_card(self):
-        self.assertIn("max-width:1040px", self.html(**self.five()))
+        self.assertIn("max-width:960px", self.html(**self.five()))
         four = self.five()
         for k in ("column5Name",):
             four.pop(k)
-        self.assertIn("max-width:920px", self.html(**four))
+        self.assertIn("max-width:840px", self.html(**four))
 
     def test_an_explicit_width_wins(self):
         self.assertIn("max-width:700px", self.html(max_width=700, **self.five()))
         self.assertIn("max-width:480px", self.html(max_width=300))          # never narrower than 480
 
     def test_no_table_no_extra_width(self):
-        self.assertIn("max-width:800px", self.html(dataArray=[], column4Name="D", column5Name="E"))
+        self.assertIn("max-width:720px", self.html(dataArray=[], column4Name="D", column5Name="E"))
 
     def test_the_columns_keep_a_minimum_width_and_the_table_scrolls(self):
         html = self.html(**self.five())
@@ -2069,7 +2071,7 @@ class TestAlertJson(Patched):
 
     def test_the_email_is_the_same_as_before(self):
         out, _ = self.run_main(sample(ai="no", ai_reprocess="no"))
-        self.assertIn("max-width:800px", out["html"])
+        self.assertIn("max-width:720px", out["html"])
 
 
 PULSE_ERROR = ("Error Occurred while processing Customer Pulse Records from EDS to Salesforce Enterprise Org "
@@ -2309,7 +2311,7 @@ class TestErrorFirst(Patched):
         self.assertEqual(en.clip_words("short", 33), "short")
 
     def test_the_pills_come_after_the_error_and_the_failed_records(self):
-        out = en.main(self.data())
+        out = en.main(self.data(glance="below"))                  # the 2.1 place, one input away since 2026-12-14
         html = out["html"]
         self.assertEqual(out["sections_rendered"][:3], ["hero", "records", "status"])
         for pill_text in ("High priority", "Will not auto retry", "Duplicate record", "% succeeded"):
@@ -2506,12 +2508,12 @@ class TestAiAndSectionDefaults(Patched):
         self.assertEqual(facts["last_jobs"], [])
 
     def test_the_records_come_before_the_recipe_line(self):
-        html = en.main(self.bare())["html"]
+        html = en.main(self.bare(records_attached="off"))["html"]       # the heading is what the order is read from
         body = html.split("<body", 1)[1]
         self.assertLess(body.index("hv-err"), body.index("Failed records"))
         self.assertLess(body.index("Failed records"), body.index("Recipe: "))
         self.assertEqual(body.count("Recipe: "), 1)
-        top = en.main(self.bare(recipe_line="top"))["html"].split("<body", 1)[1]           # the old place, one input away
+        top = en.main(self.bare(recipe_line="top", records_attached="off"))["html"].split("<body", 1)[1]   # the old place, one input away
         self.assertLess(top.index("Recipe: "), top.index("Failed records"))
 
 
@@ -3643,6 +3645,207 @@ class TestOpenAIThroughMain(Patched):
         self.assertEqual(len(fake.urls("api.openai.com")), 1)
         self.assertTrue(out["ai_error"].startswith("openai: api.openai.com 401"), out["ai_error"])
         self.assertTrue(out["ok"])
+
+
+class TestGlanceSmallOnTop(Patched):
+    """user, 2026-12-14: 'At a glance' before the error box, small, 5-6 pills on one line, never a second line;
+    glance = below keeps the old place and size."""
+
+    def data(self, **extra):
+        data = copy.deepcopy(SAMPLE)
+        data.update(ai="no", ai_reprocess="no")
+        data.update(extra)
+        return data
+
+    def glance(self, html):
+        start = html.index('<div class="glance"')
+        return html[start:html.index("</table></div>", start)]
+
+    def test_small_pills_before_the_error_card(self):
+        out = en.main(self.data())
+        html = out["html"]
+        self.assertLess(html.index('<div class="glance"'), html.index("Error message</span>"))
+        self.assertNotIn("At a glance", html)                                # no heading, no second copy lower down
+        self.assertEqual(out["sections_rendered"][:2], ["hero", "status"])
+        glance = self.glance(html)
+        self.assertEqual(glance.count("<tr>"), 1)                            # one line
+        self.assertGreaterEqual(glance.count('class="gpill"'), 4)            # 4-6 fit (the card is 720 px since 2026-12-15)
+        self.assertIn("font:500 11px/1.4", glance)
+        self.assertNotIn("font:600 12px", glance)
+        for text in ("High priority", "auto retry", "Duplicate record"):
+            self.assertIn(text, glance)
+
+    def test_pills_that_do_not_fit_give_way_from_the_end(self):
+        narrow = self.glance(en.main(self.data(max_width="480"))["html"])
+        self.assertEqual(narrow.count('class="gpill"'), en.GLANCE_KEEP)
+        self.assertIn("High priority", narrow)
+        for width in (0, 480, 700):
+            glance = self.glance(en.main(self.data(max_width=str(width)))["html"])
+            room = (width or 800) - 64
+            pills = re.findall(r'<td class="gpill"[^>]*>(.*?)</td>', glance)
+            if len(pills) > en.GLANCE_KEEP:
+                self.assertLessEqual(sum(en.pill_width(p) + en.GLANCE_GAP for p in pills), room, width)
+
+    def test_without_the_header_it_still_comes_before_the_error(self):
+        out = en.main(self.data(hide_sections="hero"))
+        order = out["sections_rendered"]
+        self.assertLess(order.index("status"), order.index("error"))
+        self.assertIn('<div class="glance"', out["html"])
+
+    def test_below_is_the_old_place_and_size(self):
+        out = en.main(self.data(glance="below"))
+        self.assertNotIn('<div class="glance"', out["html"])
+        self.assertIn("At a glance", out["html"])
+        self.assertIn("<b>High priority</b>", out["html"])
+
+    def test_bad_values_fall_back(self):
+        out = en.main(self.data(glance="sideways", flow_size="huge"))
+        self.assertTrue(any(w.startswith("glance 'sideways'") for w in out["warnings"]))
+        self.assertTrue(any(w.startswith("flow_size 'huge'") for w in out["warnings"]))
+        self.assertIn('<div class="glance"', out["html"])
+
+
+class TestFlowSmall(unittest.TestCase):
+    """user, 2026-12-14: lower Source / Workato / Target boxes; flow_size = large keeps the old size."""
+
+    def test_small_by_default_large_one_input_away(self):
+        data = dict(SAMPLE, ai="no", ai_reprocess="no", detail="full")
+        small = en.main(data)["html"]
+        self.assertIn("padding:5px 8px;text-align:center", small)
+        self.assertNotIn("padding:12px 10px;text-align:center", small)
+        self.assertIn("FAILED HERE", small)
+        large = en.main(dict(data, flow_size="large"))["html"]
+        self.assertIn("padding:12px 10px;text-align:center", large)
+
+
+class TestHistoryRecentHidden(Patched):
+    """user, 2026-12-14: the failure history shows the chart; 'Recent similar failures' only when asked for."""
+
+    def history(self, **extra):
+        rows = [row(1), row(2), row(3)]
+        data = simple(workato_api_token="t", ai="no", ai_reprocess="no", show_sections="")   # today's defaults
+        data.update(extra)
+        out, _ = self.run_main(data, FakeHttp(rows=rows))
+        return out["html"]
+
+    def test_chart_only_by_default(self):
+        html = self.history()
+        self.assertIn("Failure history", html)
+        self.assertIn("hv-bar", html)
+        self.assertNotIn("Recent similar failures", html)
+
+    def test_history_says_only_how_often_it_failed(self):
+        """user, 2026-12-15: no first / last seen, no 7-day count, no same-message count; history_facts = on brings them back."""
+        html = self.history(history_facts="off")                  # simple() pins the old email
+        self.assertIn("This recipe failed", html)
+        self.assertIn("the same kind of error", html)
+        for text in ("First seen", "last seen", "in the last 7 days counting this one", "exactly the same message"):
+            self.assertNotIn(text, html)
+        old = self.history(history_facts="on")
+        self.assertIn("First seen", old)
+        self.assertIn("counting this one", old)
+
+    def test_show_sections_brings_it_back(self):
+        self.assertIn("Recent similar failures", self.history(show_sections="history.recent"))
+        self.assertIn("Recent similar failures", self.history(show_sections="all"))
+        self.assertNotIn("Recent similar failures", self.history(show_sections="all", hide_sections="history.recent"))
+        self.assertIn("Recent similar failures", self.history(detail="brief", show_sections="history.recent"))
+
+
+class TestQuieterDefaults(unittest.TestCase):
+    """user, 2026-12-15: no four number boxes, no one-line summary ("59 of 10,499 ... failed to reach ..."), and the recipe
+    name is the last row of the technical details. kpi_tiles = on, summary_line = on, recipe_line = after_records | top bring
+    the old email back."""
+
+    def build(self, **extra):
+        data = copy.deepcopy(SAMPLE)
+        data.update(show_sections="all,details,kpis,flow", detail="full")
+        data.update(extra)
+        return en.main(data)
+
+    def test_no_tiles_by_default(self):
+        out = self.build()
+        self.assertNotIn("kpis", out["sections_rendered"])
+        for label in ("Records processed", "Runs with errors", "Success rate"):
+            self.assertNotIn(label, out["html"])
+        self.assertEqual(json.loads(out["alert_json"])["tiles"], [])
+
+    def test_tiles_come_back_with_the_switch(self):
+        out = self.build(kpi_tiles="on")
+        self.assertIn("kpis", out["sections_rendered"])
+        self.assertIn("Records processed", out["html"])
+
+    def test_no_summary_line_by_default(self):
+        def shown(html):                       # the visible email; the hidden inbox preview text keeps its sentence
+            return html.split("</div>", 1)[1]
+        self.assertNotRegex(shown(self.build()["html"]), r"records failed to reach")
+        self.assertRegex(shown(self.build(summary_line="on", recipe_line="top")["html"]), r"failed to reach")
+
+    def test_recipe_name_is_the_last_row_of_the_details(self):
+        html = self.build()["html"]
+        name = SAMPLE["recipe_name"]
+        self.assertNotIn("Recipe: " + name, html)
+        self.assertEqual(html.count("Recipe name"), 1)
+        self.assertGreater(html.index("Recipe name"), html.index("Technical details"))
+        self.assertLess(html.index("Recipe name"), html.index("Automated alert from Workato"))
+        self.assertIn(name, html[html.index("Recipe name"):])
+
+    def test_old_places_stay_one_input_away(self):
+        for place in ("top", "after_records"):
+            html = self.build(recipe_line=place)["html"]
+            self.assertIn("Recipe: " + SAMPLE["recipe_name"], html, place)
+            self.assertNotIn("Recipe name", html, place)
+
+    def test_name_stays_where_it_was_when_there_are_no_details(self):
+        html = en.main(copy.deepcopy(SAMPLE))["html"]            # standard detail: no technical details section
+        self.assertIn("Recipe: " + SAMPLE["recipe_name"], html)
+
+
+class TestTighterEmail(unittest.TestCase):
+    """user, 2026-12-15: the failed records table sits right under the error card (no heading, no count), the failure history
+    is one sentence, the sections are closer together and the card is 720 px wide. records_attached = off, history_facts = on,
+    spacing = normal and max_width = 800 bring the old email back."""
+
+    def build(self, **extra):
+        data = copy.deepcopy(SAMPLE)
+        data.update(show_sections="all,details,kpis,flow", detail="full")
+        data.update(extra)
+        return en.main(data)
+
+    def test_the_table_has_no_heading_or_count(self):
+        out = self.build()
+        self.assertIn("records", out["sections_rendered"])
+        self.assertNotIn("Failed records", out["html"])
+        self.assertLess(out["sections_rendered"].index("records"), out["sections_rendered"].index("flow"))
+        self.assertIn("Failed records", self.build(records_attached="off")["html"])
+
+    def test_the_table_follows_the_card_with_no_gap_below_it(self):
+        html = self.build()["html"]
+        self.assertIn("margin:16px 0 0px;border-collapse:separate", html)              # nothing between the card and the table
+        after = html[html.index('class="hv-err"'):]
+        between = after[after.index("</table></td></tr>"):after.index("<th")]
+        self.assertNotIn("border-top:1px solid", between)                               # no rule line
+        self.assertNotIn("DUPLICATE_VALUE", between)                                    # no chip row
+        self.assertLess(after.index("<th"), after.index("Where it broke"))
+        old = self.build(spacing="normal", records_attached="off")["html"]
+        self.assertIn("margin:22px 0 14px;border-collapse:separate", old)
+
+    def test_history_is_one_sentence(self):
+        html = self.build()["html"]
+        self.assertNotIn("had exactly the same message", html)
+        self.assertNotIn("First seen", html)
+        self.assertNotIn("counting this one", html)
+
+    def test_tighter_sections_and_old_spacing(self):
+        tight, normal = self.build()["html"], self.build(spacing="normal")["html"]
+        self.assertIn("padding:4px 32px 10px", tight)
+        self.assertNotIn("padding:4px 32px 10px", normal)
+        self.assertIn("padding:6px 32px 24px", normal)
+        self.assertTrue(any("spacing" in w for w in self.build(spacing="wild")["warnings"]))
+
+    def test_width(self):
+        self.assertIn("max-width:720px", self.build()["html"])
+        self.assertIn("max-width:800px", self.build(max_width=800)["html"])
 
 
 if __name__ == "__main__":

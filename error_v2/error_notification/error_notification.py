@@ -53,7 +53,14 @@ drops some.
     error     the error message, right under the greeting; "Label : value" lines become a fact grid (with the error-first
               header its first line is the title, so the box keeps only the facts)
     records   the failed records table (dataArray), right under the error, with error-code counts
-    status    "At a glance": the pills, after the error and the table (hero_layout = error only)
+    status    "At a glance": the pills, small, on one line above the error card (glance = top, the default since
+              2026-12-14; pills that do not fit give way from the end). glance = below = the old place: after the table
+    kpis      the four number boxes are off since 2026-12-15 (kpi_tiles = on brings them back); the one-line summary
+              under the error is off too (summary_line = on); the recipe name is the last row of the technical
+              details (recipe_line = details, the default; after_records / top = the old places)
+    flow size flow_size = small (default since 2026-12-14) draws low Source / Workato / Target boxes; large = the old size
+    history   "Recent similar failures" is hidden by default since 2026-12-14 (the chart stays); show_sections =
+              history.recent or all brings it back
     flow      source -> Workato step -> target, with the hop that failed marked (from ErroredApp; a REST / HTTP
               step, or no ErroredApp, is read from the error text: a call to a third-party system is never Workato's)
     kpis      up to four thin tiles right under it: records processed, failed, then how the recipe is doing:
@@ -170,7 +177,7 @@ try:
 except ImportError:  # Python < 3.9
     ZoneInfo = None
 
-VERSION = "2.2.0"
+VERSION = "2.2.4"
 
 # The model call goes to OpenAI's Responses API. The inputs keep their old Azure names (azure_api_key now carries the
 # OpenAI key, azure_url the endpoint) so no recipe has to change.
@@ -192,6 +199,9 @@ DEFAULT_SECTIONS = ("hero", "error", "records", "status", "flow", "kpis", "story
 # user, 2026-12-07: these stay out of every detail level unless show_sections (or sections) names them; show_sections = all
 # brings every one back (the old full email). story is also left out whenever ai is off: it is the AI's write-up.
 HIDDEN_BY_DEFAULT = ("story", "signals", "job")
+# user, 2026-12-14: the failure history shows the chart, not the "Recent similar failures" list. show_sections =
+# history.recent (or all) brings the list back; hide_sections can still hide any part.
+HIDDEN_PARTS_BY_DEFAULT = ("history.recent",)
 # How much each email shows (input `detail`). `sections` replaces the list, `show_sections` adds to it, `hide_sections`
 # takes away from it. The recipe can pick a level per call, for example full for Critical and brief for Medium.
 DETAIL_PRESETS = {
@@ -244,7 +254,9 @@ SETTINGS = (
     ("azure_api_key", "secret", ""),
     ("ai", "bool", False),                      # user, 2026-12-07: off by default. On = Azure writes the story (what happened)
     ("ai_reprocess", "bool", True),             # user, 2026-12-07: on by default. Azure decides only "would a re-run help?" (short call)
-    ("recipe_line", "str", "after_records"),     # user, 2026-12-07: after_records = recipe name + summary under the failed records; top = old
+    ("recipe_line", "str", "details"),           # user, 2026-12-15: details = the recipe name is the last row of the technical details (the subject has it); after_records = under the failed records (2026-12-07); top = under the error card (old)
+    ("kpi_tiles", "bool", False),               # user, 2026-12-15: off = no Records processed / Failed / Runs with errors / Success rate boxes (the numbers are in the error card and the pills); on = the old boxes
+    ("summary_line", "bool", False),            # user, 2026-12-15: off = no one-line summary such as "59 of 10,499 records failed to reach X" under the error; on = the old line
     ("notify_via", "str", "both"),              # user, 2026-12-07: both (default) | email | slack: where the alert goes
     ("run_mode", "str", "alert"),               # user, 2026-12-01: alert | summary (daily digest) | repeat (rerun sweep)
     ("look", "str", "new"),
@@ -253,6 +265,11 @@ SETTINGS = (
     ("respond_within", "str", ""),
     ("business_impact", "str", ""),
     ("hero_layout", "str", "error"),
+    ("glance", "str", "top"),                   # user, 2026-12-14: top = small pills on one line above the error card; below = old
+    ("spacing", "str", "tight"),                # user, 2026-12-15: tight = less space between the sections; normal = old
+    ("records_attached", "bool", True),         # user, 2026-12-15: the failed records table sits right under the error card, no heading or count; off = old
+    ("history_facts", "bool", False),           # user, 2026-12-15: off = the failure history says only "failed N times in D days, M the same kind of error"; on = old extras (first/last seen, 7 days, exact message, reprocessed)
+    ("flow_size", "str", "small"),              # user, 2026-12-14: small = low Source / Workato / Target boxes; large = old
     ("palette", "str", "blue"),
     ("error_banner", "bool", True),
     ("hover_effects", "bool", True),
@@ -1392,6 +1409,24 @@ def settings(inp):
         warnings.append("details_layout '{}' is not compact or columns, so compact was used".format(cfg["details_layout"]))
         layout = "compact"
     cfg["details_layout"] = layout
+    glance = text_of(cfg["glance"]).strip().lower() or "top"
+    glance = {"old": "below", "after_records": "below", "new": "top", "above": "top"}.get(glance, glance)
+    if glance not in ("top", "below"):
+        warnings.append("glance '{}' is not top or below, so top was used".format(cfg["glance"]))
+        glance = "top"
+    cfg["glance"] = glance
+    space = text_of(cfg["spacing"]).strip().lower() or "tight"
+    space = {"old": "normal", "wide": "normal", "new": "tight", "compact": "tight"}.get(space, space)
+    if space not in ("tight", "normal"):
+        warnings.append("spacing '{}' is not tight or normal, so tight was used".format(cfg["spacing"]))
+        space = "tight"
+    cfg["spacing"] = space
+    size = text_of(cfg["flow_size"]).strip().lower() or "small"
+    size = {"old": "large", "big": "large", "new": "small", "compact": "small"}.get(size, size)
+    if size not in ("small", "large"):
+        warnings.append("flow_size '{}' is not small or large, so small was used".format(cfg["flow_size"]))
+        size = "small"
+    cfg["flow_size"] = size
     if palette not in ("blue", "severity"):
         warnings.append("palette '{}' is not blue or severity, so blue was used".format(cfg["palette"]))
         palette = "blue"
@@ -1415,6 +1450,8 @@ def resolve_sections(cfg, warnings):
     explicit, added = names(cfg["sections"]), names(cfg["show_sections"])
     unhide = "all" in added                         # every section of the detail level, the hidden-by-default ones too
     added = [n for n in added if n != "all"]
+    shown_parts = {n for n in added if n in SUBSECTIONS}          # show_sections = history.recent: the part, and its section
+    added = [n.partition(".")[0] if n in SUBSECTIONS else n for n in added]
     if explicit:
         wanted = explicit + [n for n in added if n not in explicit]
     else:
@@ -1424,7 +1461,8 @@ def resolve_sections(cfg, warnings):
     if unknown:
         warnings.append("unknown sections ignored: {}".format(", ".join(unknown)))
     hide_all = names(cfg["hide_sections"])
-    cfg["hide_subs"] = {h for h in hide_all if h in SUBSECTIONS}
+    cfg["hide_subs"] = {h for h in hide_all if h in SUBSECTIONS} | {
+        p for p in HIDDEN_PARTS_BY_DEFAULT if not unhide and p not in shown_parts}
     bad = [h for h in hide_all if h not in DEFAULT_SECTIONS and h not in SUBSECTIONS]
     if bad:
         warnings.append("unknown names in hide_sections ignored: {}".format(", ".join(bad)))
@@ -2483,6 +2521,8 @@ TILE_LIMIT = 4
 
 def build_tiles(ctx):
     tiles, sev = [], ctx.sev
+    if not ctx.cfg["kpi_tiles"]:           # user, 2026-12-15: the four boxes repeat the error card and the pills
+        return tiles
     if ctx.total is not None:
         tiles.append({"label": "Records processed", "value": fmt_int(ctx.total), "sub": "in this run"})
     if ctx.failed is not None:
@@ -3567,6 +3607,7 @@ a{color:inherit}
  .stack{display:block!important;width:100%!important;box-sizing:border-box}
  .flowcell{font-size:11px!important;padding:8px 4px!important}
  .hide-sm{display:none!important}
+ .gpill{display:inline-block!important;padding-bottom:4px!important}
  .dcol{padding:0 0 16px!important}
  .h1{font-size:20px!important}
 }
@@ -3692,6 +3733,9 @@ def chip(text, fg=INK, bg=PANEL, border=LINE):
             ).format(bg, fg, border, MONO, text)
 
 
+TIGHT = {"on": False}      # spacing = tight (the default since 2026-12-15); set by render_new before it builds the sections
+
+
 def heading(ctx, key, right=""):
     title = (ctx.extra.get("titles") or {}).get(key, TITLES.get(key, ""))
     if not title:
@@ -3700,13 +3744,15 @@ def heading(ctx, key, right=""):
     left = ('<td style="font:800 12px/1.4 {};letter-spacing:.09em;text-transform:uppercase;color:{}">'
             '{}{}</td>').format(FONT, MUTED, (icon + "&nbsp; ") if icon else "", esc(title))
     return ('<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" '
-            'style="margin:0 0 12px"><tr>{}<td align="right" style="font:12px/1.4 {};color:{}">{}</td>'
-            '</tr></table>').format(left, FONT, MUTED, right)
+            'style="margin:0 0 {}px"><tr>{}<td align="right" style="font:12px/1.4 {};color:{}">{}</td>'
+            '</tr></table>').format(8 if TIGHT["on"] else 12, left, FONT, MUTED, right)
 
 
 def section(body, top=6, bottom=24):
     if not body:
         return ""
+    if TIGHT["on"]:
+        top, bottom = min(top, 4), min(bottom, 10)
     return '<tr><td class="px" style="padding:{}px 32px {}px">{}</td></tr>'.format(top, bottom, body)
 
 
@@ -3771,7 +3817,7 @@ def panel(body):
 
 # user, 2026-12-10: the banner's cross and "Error alert" are red in the blue palette too. They are written as marks and
 # filled in after blue_palette has recoloured everything else.
-BANNER_REDS = (("__BANNER_CROSS__", "#DC2626"), ("__BANNER_LABEL__", "#DC2626"))
+BANNER_REDS = (("__BANNER_CROSS__", "#DC2626"), ("__BANNER_LABEL__", "#DC2626"), ("__FAILED_HERE__", "#DC2626"))
 
 
 def error_banner(ctx):
@@ -3819,61 +3865,62 @@ def retry_status(ctx):
     return ("no", "⛔", "Will not auto retry", "Needs a fix. {}".format(reason or "A re-run would fail the same way."))
 
 
-def retry_pill(ctx):
+def retry_pill(ctx, make=None):
     """The retry verdict as a small pill next to the priority: green = will be auto retried, red = will not auto retry.
     Why is in its hover text and in the technical details."""
     state, icon, head, detail = retry_status(ctx)
     fg, bg, line = RETRY_TONES[state]
-    return pill("{} {}".format(icon, esc(head)), fg, bg, line, title=detail)
+    return (make or pill)("{} {}".format(icon, esc(head)), fg, bg, line, title=detail)
 
 
-def hero_pills(ctx):
+def hero_pills(ctx, make=None):
     """The row of pills: priority, retry verdict, kind of error, repeats, records, time. hero_layout pills puts them at the
     top of the header, error puts them further down in the "status" section, classic keeps its older set under the title.
     Returns (pills, shown): shown = the sections whose facts the classic header leaves to them."""
     sev, cfg = ctx.sev, ctx.cfg
+    pill_ = make or pill
     label, icon = category_info(ctx.category, ctx.rules)
     new_layout = cfg["hero_layout"] != "classic"
     if new_layout:
         # The row at the top: priority first (soft tint, coloured dot), then the category in a neutral pill so the two
         # do not compete, then the facts below. Every pill shows here even when its section is also in the email.
         pills = [
-            pill('<span style="color:{c};font-size:14px;line-height:1">&#9679;</span>&nbsp;<b>{sevl} priority</b>'.format(
+            pill_('<span style="color:{c};font-size:14px;line-height:1">&#9679;</span>&nbsp;<b>{sevl} priority</b>'.format(
                 c=sev["color"], sevl=esc(sev["label"])), sev["ink"], sev["soft"], sev["line"]),
-            retry_pill(ctx),
-            pill("{} {}".format(icon, esc(label)), TEXT, PANEL, LINE)]
+            retry_pill(ctx, make),
+            pill_("{} {}".format(icon, esc(label)), TEXT, PANEL, LINE)]
     else:
-        pills = [pill("{} {}".format(icon, esc(label)), sev["ink"], sev["soft"], sev["line"])]
+        pills = [pill_("{} {}".format(icon, esc(label)), sev["ink"], sev["soft"], sev["line"])]
     h = ctx.history
     # classic keeps the "said once" rule: a pill only when its own section is not in the email
     shown = set() if new_layout else set(ctx.sections)
     if h and "history" not in shown:
         if h["week_total"] >= 2:
-            pills.append(pill("🔁 {}× in 7 days".format(h["week_total"]), BAD, BAD_SOFT, "#FECACA"))
+            pills.append(pill_("🔁 {}× in 7 days".format(h["week_total"]), BAD, BAD_SOFT, "#FECACA"))
         elif h["same"]:
-            pills.append(pill("🔁 {} in {} days".format(ordinal(h["occurrence"]), h["days"]), WARN, WARN_SOFT, "#FDE68A"))
+            pills.append(pill_("🔁 {} in {} days".format(ordinal(h["occurrence"]), h["days"]), WARN, WARN_SOFT, "#FDE68A"))
         else:
-            pills.append(pill("✨ First in {} days".format(h["days"]), INFO, INFO_SOFT, "#BFDBFE"))
+            pills.append(pill_("✨ First in {} days".format(h["days"]), INFO, INFO_SOFT, "#BFDBFE"))
     if ctx.rate is not None:
         if "kpis" not in shown:
-            pills.append(pill("📦 {} succeeded".format(fmt_pct(ctx.rate, ctx.failed)), GOOD, GOOD_SOFT, "#BBF7D0"))
+            pills.append(pill_("📦 {} succeeded".format(fmt_pct(ctx.rate, ctx.failed)), GOOD, GOOD_SOFT, "#BBF7D0"))
     elif ctx.rec["count"] and "records" not in shown:
-        pills.append(pill("📦 {}".format(plural(ctx.rec["count"], "failed record")), TEXT, PANEL, LINE))
+        pills.append(pill_("📦 {}".format(plural(ctx.rec["count"], "failed record")), TEXT, PANEL, LINE))
     if ctx.cross and "signals" not in shown:
-        pills.append(pill("🌐 +{} other {}".format(len(ctx.cross), "recipe" if len(ctx.cross) == 1 else "recipes"),
+        pills.append(pill_("🌐 +{} other {}".format(len(ctx.cross), "recipe" if len(ctx.cross) == 1 else "recipes"),
                           WARN, WARN_SOFT, "#FDE68A"))
     if new_layout or "signals" in shown:
         pass                                  # the new header has the retry pill next to the priority
     elif ctx.repeat["enqueued"]:
-        pills.append(pill("♻️ Retry queued", GOOD, GOOD_SOFT, "#BBF7D0"))
+        pills.append(pill_("♻️ Retry queued", GOOD, GOOD_SOFT, "#BBF7D0"))
     elif ctx.repeat["attempted"]:
-        pills.append(pill("❌ Retry failed", BAD, BAD_SOFT, "#FECACA"))
+        pills.append(pill_("❌ Retry failed", BAD, BAD_SOFT, "#FECACA"))
     elif ctx.decision["reprocessable"]:
-        pills.append(pill("♻️ Reprocessable", INFO, INFO_SOFT, "#BFDBFE"))
+        pills.append(pill_("♻️ Reprocessable", INFO, INFO_SOFT, "#BFDBFE"))
     elif ctx.decision["source"] not in NO_DECISION:
-        pills.append(pill("✋ Needs a fix", WARN, WARN_SOFT, "#FDE68A"))
+        pills.append(pill_("✋ Needs a fix", WARN, WARN_SOFT, "#FDE68A"))
     if "details" not in shown:
-        pills.append(pill(esc(pill_when(ctx.now) if not cfg["error_time"] else cfg["error_time"]),
+        pills.append(pill_(esc(pill_when(ctx.now) if not cfg["error_time"] else cfg["error_time"]),
                           TEXT, PANEL, LINE))              # no clock emoji: the row of pills has to fit one line
     return pills, shown
 
@@ -3910,7 +3957,12 @@ def error_message_html(text, sev):
     return ERROR_TOKEN_RE.sub(lambda m: tag.format(m.group(0)), esc(text))
 
 
-def error_card(ctx):
+def records_attached(ctx):
+    """user, 2026-12-15: the failed records table comes straight under the error card, with no heading and no count."""
+    return bool(ctx.cfg["records_attached"] and ctx.cols and ctx.rows and "records" in ctx.sections)
+
+
+def error_card(ctx, bottom=14):
     """The error, as a card that reads as an error at a glance: a tinted box with a thick bar down its left side, a small
     "!" badge and the label "Error message", the codes, the message (larger than the text around it, its ids in tags) and,
     under a thin line, the message's facts (Total Records, Records Failed, SFDC Job Id, ...)."""
@@ -3930,7 +3982,7 @@ def error_card(ctx):
             sev["line"], rows, extra)
     return (
         '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" '
-        'style="margin:22px 0 14px;border-collapse:separate"><tr>'
+        'style="margin:{top}px 0 {bottom}px;border-collapse:separate"><tr>'
         '<td class="hv-err" bgcolor="{soft}" style="background:{soft};border:1px solid {line};border-left:5px solid {c};'
         'border-radius:10px;padding:16px 20px">'
         '<div style="margin:0 0 10px;line-height:1">'
@@ -3944,7 +3996,7 @@ def error_card(ctx):
         '</td></tr></table>'
     ).format(soft=sev["soft"], line=sev["line"], c=sev["color"], f=FONT, ink=sev["ink"],
              codes='<div style="margin:0 0 6px;line-height:1">{}</div>'.format(codes) if codes else "",
-             text=INK, message=message, facts=facts)
+             text=INK, message=message, facts=facts, top=16 if TIGHT["on"] else 22, bottom=bottom)
 
 
 def hero_logos(ctx, logo):
@@ -3967,37 +4019,97 @@ def hero_error_first(ctx, banner_row, logo, right, intro_row):
     ("At a glance")."""
     sev = ctx.sev
     below = getattr(ctx, "recipe_below", False)       # recipe_line = after_records: render_new puts it under the table
+    hero_recipe = "" if below else recipe_line(ctx)
+    attach = records_attached(ctx) and not hero_recipe        # nothing between the card and the table: no gap below the card
+    if attach and not ctx.cfg["show_intro"] and not ctx.mail_msg:
+        intro_row = ""                                        # the thin line under the header has nothing to separate
     return (
         '<tr><td bgcolor="{c}" style="height:6px;line-height:6px;font-size:0;background:{c}">&nbsp;</td></tr>'
         '{banner}'
-        '<tr><td class="px" style="padding:24px 32px 8px">'
+        '<tr><td class="px" style="padding:{pt}px 32px {pb}px">'
         '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0"><tr>'
         '<td align="left" valign="middle">{logos}</td>'
         '<td align="right" valign="middle" style="line-height:1">{right}</td>'
         '</tr></table>'
+        '{glance}'
         '{card}'
         '{recipe}'
         '</td></tr>'
         '{intro_row}'
-    ).format(c=sev["color"], banner=banner_row, logos=hero_logos(ctx, logo), right=right, card=error_card(ctx),
-             recipe="" if below else recipe_line(ctx), intro_row=intro_row)
+    ).format(c=sev["color"], banner=banner_row, logos=hero_logos(ctx, logo), right=right, card=error_card(
+        ctx, 0 if attach else (8 if TIGHT["on"] else 14)),
+             glance=glance_row(ctx) if glance_in_hero(ctx) else "",
+             recipe=hero_recipe, intro_row=intro_row, pt=20 if TIGHT["on"] else 24,
+             pb=0 if attach else (4 if TIGHT["on"] else 8))
+
+
+def recipe_in_details(ctx):
+    """recipe_line = details (the default since 2026-12-15): the recipe name is the last row of the technical details, as the
+    subject already has it. Only when that section is in the email; otherwise the name stays where it was."""
+    return ctx.cfg["recipe_line"].lower() == "details" and "details" in ctx.sections
 
 
 def recipe_line(ctx):
-    """'Recipe: <name>' in grey and the one-line summary under it (when it does not just repeat the error)."""
+    """'Recipe: <name>' in grey and the one-line summary under it (when it does not just repeat the error). The name is left
+    out when it is in the technical details (recipe_in_details), the summary when summary_line is off."""
     summary = plain(ctx.story["headline"])
     repeats = not summary or summary.rstrip("…").strip().lower() in ctx.error_plain.lower()
-    summary_div = "" if repeats else '<div style="font:15px/1.55 {};color:{};margin:10px 0 0">{}</div>'.format(
-        FONT, TEXT, rich(ctx.story["headline"]))
-    return '<div style="font:14px/1.5 {f};color:{m};word-break:break-word">Recipe: {r}</div>{s}'.format(
-        f=FONT, m=MUTED, r=esc(ctx.recipe_name), s=summary_div)
+    show_summary = ctx.cfg["summary_line"] and not repeats
+    name = "" if recipe_in_details(ctx) else '<div style="font:14px/1.5 {f};color:{m};word-break:break-word">Recipe: {r}</div>'.format(
+        f=FONT, m=MUTED, r=esc(ctx.recipe_name))
+    summary_div = '<div style="font:15px/1.55 {};color:{};margin:{}px 0 0">{}</div>'.format(
+        FONT, TEXT, 10 if name else 0, rich(ctx.story["headline"])) if show_summary else ""
+    return name + summary_div
+
+
+GLANCE_GAP = 4             # px between two glance pills
+GLANCE_KEEP = 3            # priority, retry, kind of error: never dropped to make the row fit
+
+
+def glance_pill(html, fg, bg, border=None, title=""):
+    """A glance pill: the hero pill, smaller (11 px, lighter weight, tighter padding), for the one-line row above the error."""
+    one, two = hex6(bg), hex6(fg)
+    tone = " hvp-{}-{}".format(one, two) if one and two else ""
+    return ('<span class="hv-pill{tone}"{title} style="display:inline-block;padding:3px 8px;border-radius:999px;'
+            'background:{bg};color:{fg};border:1px solid {bd};font:500 11px/1.4 {font};white-space:nowrap">'
+            '{html}</span>').format(tone=tone, title=' title="{}"'.format(esc(title)) if title else "", bg=bg, fg=fg,
+                                    bd=border or bg, font=FONT, html=html.replace("<b>", "").replace("</b>", ""))
+
+
+def pill_width(span):
+    """About how wide a glance pill draws, in px: 6 px a character at 11 px, 14 px an emoji, plus padding and border."""
+    text = htmllib.unescape(re.sub(r"<[^>]+>", "", span))
+    wide = sum(1 for ch in text if ord(ch) > 0x2000)
+    return int(round((len(text) - wide) * 6.1 + wide * 14 + 18))
+
+
+def glance_row(ctx):
+    """user, 2026-12-14: the 'At a glance' pills, small, on ONE line above the error card. One table row, one pill a cell,
+    no wrapping; pills that would not fit the card's width give way from the end (the time first, it is also in the
+    technical details), never the first three. A phone may still wrap them (.gpill)."""
+    pills, _ = hero_pills(ctx, glance_pill)
+    room = card_width(ctx) - 64
+    while len(pills) > GLANCE_KEEP and sum(pill_width(p) + GLANCE_GAP for p in pills) > room:
+        pills.pop()
+    cells = "".join('<td class="gpill" valign="middle" style="padding:0 {}px 0 0;white-space:nowrap">{}</td>'.format(
+        GLANCE_GAP, p) for p in pills)
+    return ('<div class="glance" style="margin:14px 0 0"><table role="presentation" cellpadding="0" cellspacing="0" '
+            'border="0"><tr>{}</tr></table></div>').format(cells)
+
+
+def glance_in_hero(ctx):
+    """glance = top with the error-first header: the pills are drawn inside the header, between the logo and the card."""
+    return (ctx.cfg["glance"] == "top" and ctx.cfg["hero_layout"] == "error" and "hero" in ctx.sections
+            and "status" in ctx.sections)
 
 
 def sec_status(ctx):
     """hero_layout = error: the pills that used to open the email (priority, retry, kind of error, repeats, records,
     time), after the error and the failed records. The other layouts have them in the header, so this is empty there."""
-    if ctx.cfg["hero_layout"] != "error":
+    if ctx.cfg["hero_layout"] != "error" or glance_in_hero(ctx):
         return ""
+    if ctx.cfg["glance"] == "top":                  # no header: the small row, before the error box, with no heading
+        return section(glance_row(ctx), top=0, bottom=14)
     pills, _ = hero_pills(ctx)
     return section(heading(ctx, "status") + '<div style="line-height:1">{}</div>'.format("".join(pills)), top=0, bottom=18)
 
@@ -4019,7 +4131,7 @@ def sec_hero(ctx):
     pills, shown = hero_pills(ctx)
     headline = plain(ctx.story["headline"])
     repeats_error = "error" in shown and headline.rstrip("…").strip().lower() in ctx.error_plain.lower()
-    headline_div = "" if repeats_error else (        # a one-line error is already in the error box right below
+    headline_div = "" if (repeats_error or not cfg["summary_line"]) else (        # a one-line error is already in the error box right below
         '<div style="font:500 15px/1.55 {};color:{};margin:0 0 16px">{}</div>'.format(FONT, TEXT, rich(ctx.story["headline"])))
     lede = sanitize_html(ctx.mail_msg) if ctx.mail_msg else (
         "We caught an error in the <b>{}</b> recipe. Here's what happened, why it most likely happened "
@@ -4114,11 +4226,25 @@ def sec_flow(ctx):
                                     ctx.errored_action) if x)
     middle_sub = action or (step["title"] if step else "") or clip(ctx.recipe_name, 48)
 
+    small = ctx.cfg["flow_size"] == "small"         # user, 2026-12-14: lower boxes; flow_size = large is the old size
+
     def node(role, title, sub, name):
         failed = failing == name
         bg, border = (sev["soft"], sev["color"]) if failed else (SOFT, LINE)
+        if small:
+            badge = ('<div style="margin-top:2px;font:800 10px/1.3 {};color:{};letter-spacing:.04em">✖ FAILED HERE</div>'
+                     .format(FONT, "__FAILED_HERE__") if failed else "")
+            return ('<td class="flowcell hv-cell" width="30%" valign="middle" bgcolor="{bg}" style="background:{bg};'
+                    'border:{bw}px solid {bd};border-radius:10px;padding:5px 8px;text-align:center">'
+                    '<div style="font:700 9px/1.3 {f};letter-spacing:.1em;text-transform:uppercase;color:{m}">{role}</div>'
+                    '<div style="font:700 13px/1.3 {f};color:{ink};margin-top:1px;word-break:break-word">{title}</div>'
+                    '{sub}{badge}</td>'
+                    ).format(bg=bg, bw=2 if failed else 1, bd=border, f=FONT, m=MUTED, role=role, ink=INK,
+                             title=esc(title or "—"), badge=badge,
+                             sub='<div style="font:11px/1.3 {};color:{};word-break:break-word">{}</div>'.format(
+                                 FONT, MUTED, esc(sub)) if sub else "")
         badge = ('<div style="margin-top:6px;font:800 11px/1.3 {};color:{};letter-spacing:.04em">✖ FAILED HERE</div>'
-                 .format(FONT, sev["color"]) if failed else "")
+                 .format(FONT, "__FAILED_HERE__") if failed else "")
         return ('<td class="flowcell hv-cell" width="30%" valign="middle" bgcolor="{bg}" style="background:{bg};'
                 'border:{bw}px solid {bd};border-radius:12px;padding:12px 10px;text-align:center">'
                 '<div style="font:700 10px/1.3 {f};letter-spacing:.1em;text-transform:uppercase;color:{m}">{role}</div>'
@@ -4319,8 +4445,11 @@ def sec_records(ctx, max_rows):
     if len(shown) < count:
         more = '<div style="font:12px/1.5 {};color:{};margin-top:8px">Showing the first {} of {} records{}.</div>'.format(
             FONT, MUTED, len(shown), fmt_int(count), ": the full list is in the error file" if ctx.error_file_url else "")
-    return section(heading(ctx, "records", right) +
-                   ('<div style="margin:0 0 8px;line-height:1">{}</div>'.format(codes) if codes else "") + table + more)
+    attached = records_attached(ctx)
+    return section(("" if attached else heading(ctx, "records", right)) +
+                   ('<div style="margin:0 0 8px;line-height:1">{}</div>'.format(codes) if codes and not attached else "")
+                   + table + more,
+                   top=8 if attached else 6)
 
 
 STATUS_COLORS = {"notified": (INFO, INFO_SOFT), "reprocessed": (GOOD, GOOD_SOFT),
@@ -4384,7 +4513,7 @@ def sec_history(ctx):
         summary = ("This recipe failed <b>{}</b> in the last {} days, and <b>{}</b> {} the same kind of error "
                    "(<i>{}</i>).".format(plural(h["total"], "time"), h["days"], fmt_int(h["same"]),
                                          "was" if h["same"] == 1 else "were", esc(label.lower())))
-        if h["same"]:
+        if h["same"] and ctx.cfg["history_facts"]:
             summary += " First seen {}, last seen {}.".format(rel_day(h["first_seen"], ctx.today),
                                                               rel_day(h["last_seen"], ctx.today))
             summary += " <b>{}×</b> in the last 7 days counting this one.".format(h["week_total"])
@@ -4624,9 +4753,11 @@ def sec_details(ctx):
     if ctx.error_file_url:
         handling.append(("Error file", link("View error file", ctx.error_file_url)))
     handling.append(("Reference", muted(mono("#" + ctx.signature + " · " + ctx.category))))
+    recipe_name = [("Recipe name", esc(ctx.recipe_name))] if recipe_in_details(ctx) and ctx.recipe_name else []   # last row
 
     if ctx.cfg["details_layout"] == "compact":
-        return compact_details(ctx, failure, ids, systems, handling)
+        return compact_details(ctx, failure, ids, systems, handling, recipe_name)
+    handling += recipe_name
     left, right, rows_left, rows_right = [], [], 0, 0      # each block goes to the shorter column
     for title, pairs in (("Failure", failure), ("Workato", ids), ("Systems", systems), ("Handling", handling)):
         pairs = [(label, html) for label, html in pairs if html not in (None, "")]
@@ -4650,7 +4781,7 @@ def sec_details(ctx):
         '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0"><tr>{}</tr></table>'.format(cells)))
 
 
-def compact_details(ctx, failure, ids, systems, handling):
+def compact_details(ctx, failure, ids, systems, handling, recipe_name=()):
     """user, 2026-12-10: the technical details were too big. No group headings: the failure on the left, the recipe and its
     people on the right, long texts across the full width underneath. details_layout = columns keeps the old blocks."""
     def kept(title, pairs):
@@ -4670,7 +4801,7 @@ def compact_details(ctx, failure, ids, systems, handling):
     full = ("Retry", "Auto-retry", "File name", "Error file")        # long values get the whole width
     left = list(facts.items()) + [(label, html) for label, html in notes.items() if label not in full]
     right = sorted(ids, key=lambda pair: pair[0] in ("Owner", "Last updated by"))      # recipe and job, then people
-    wide = systems + [(label, html) for label, html in notes.items() if label in full]
+    wide = systems + [(label, html) for label, html in notes.items() if label in full] + list(recipe_name)
 
     cells = ""
     if left:
@@ -4736,13 +4867,13 @@ def footer(ctx):
         v=VERSION, sig=esc(ctx.signature), when=esc(short_when(ctx.now)))
 
 
-CARD_WIDTH = 800           # the card's width when the failed-records table has up to three columns
+CARD_WIDTH = 720           # the card's width when the failed-records table has up to three columns
 CARD_WIDTH_PER_COLUMN = 120   # ... and what each column after the third adds, so a five-column table is 1,040 px
 
 
 def card_width(ctx):
     """How wide the card may grow (it is always fluid below that, so a phone shows it at full width). max_width wins when
-    it is set. Otherwise the card is 800 px, and wider when the failed-records table has four or five columns, so the
+    it is set. Otherwise the card is 720 px (800 until 2026-12-15; max_width = 800 brings it back), and wider when the failed-records table has four or five columns, so the
     columns keep room for an id or an error text instead of shrinking into a column of broken words."""
     if ctx.cfg["max_width"]:
         return ctx.cfg["max_width"]
@@ -4752,11 +4883,16 @@ def card_width(ctx):
 
 def render_new(ctx, max_rows):
     cfg, env = ctx.cfg, ctx.env
+    TIGHT["on"] = cfg["spacing"] == "tight"
     builders = {"hero": sec_hero, "status": sec_status, "kpis": sec_kpis, "flow": sec_flow, "story": sec_story,
                 "signals": sec_signals,
                 "error": sec_error, "records": lambda c: sec_records(c, max_rows), "history": sec_history,
                 "job": sec_job, "details": sec_details, "actions": sec_actions}
     parts, rendered = [], []
+    if cfg["glance"] == "top" and "status" in ctx.sections:       # user, 2026-12-14: the glance comes before the error
+        order = [n for n in ctx.sections if n != "status"]
+        at = order.index("hero") + 1 if "hero" in order else (order.index("error") if "error" in order else 0)
+        ctx.sections = order[:at] + ["status"] + order[at:]
     # user, 2026-12-07: the failed records table comes right after the error card, and the recipe name with the one-line
     # summary after the table (recipe_line = top keeps the old place: under the error card).
     records = builders["records"](ctx) if "records" in ctx.sections else ""
@@ -4764,10 +4900,13 @@ def render_new(ctx, max_rows):
                             and "hero" in ctx.sections)
     for name in ctx.sections:
         html = records if name == "records" else builders[name](ctx)
+        if name == "status" and glance_in_hero(ctx) and "hero" in rendered:
+            rendered.append(name)                   # drawn inside the header
+            continue
         if html:
             parts.append(html)
             rendered.append(name)
-        if name == "records" and ctx.recipe_below:
+        if name == "records" and ctx.recipe_below and recipe_line(ctx):
             parts.append(section(recipe_line(ctx), top=0, bottom=20))
     if "hero" not in rendered:   # keep the coloured bar and the recipe name on top
         parts.insert(0, '<tr><td bgcolor="{0}" style="height:6px;line-height:6px;font-size:0;background:{0}">&nbsp;</td></tr>'
