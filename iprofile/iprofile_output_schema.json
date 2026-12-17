@@ -1,0 +1,259 @@
+[
+ {
+  "name": "ok",
+  "label": "Ok",
+  "type": "boolean",
+  "optional": true
+ },
+ {
+  "name": "mode",
+  "label": "Mode",
+  "type": "string",
+  "optional": true
+ },
+ {
+  "name": "action",
+  "label": "Action",
+  "type": "string",
+  "optional": true
+ },
+ {
+  "name": "target",
+  "label": "Target",
+  "type": "string",
+  "optional": true
+ },
+ {
+  "name": "look",
+  "label": "Look",
+  "type": "string",
+  "optional": true
+ },
+ {
+  "name": "version",
+  "label": "Version",
+  "type": "string",
+  "optional": true
+ },
+ {
+  "name": "user_id",
+  "label": "User id",
+  "type": "string",
+  "optional": true
+ },
+ {
+  "name": "name",
+  "label": "Name",
+  "type": "string",
+  "optional": true
+ },
+ {
+  "name": "found",
+  "label": "Found",
+  "type": "boolean",
+  "optional": true
+ },
+ {
+  "name": "activity_count",
+  "label": "Activity count",
+  "type": "integer",
+  "optional": true
+ },
+ {
+  "name": "total_logs",
+  "label": "Total logs",
+  "type": "integer",
+  "optional": true
+ },
+ {
+  "name": "view_id",
+  "label": "View id",
+  "type": "string",
+  "optional": true
+ },
+ {
+  "name": "blocks",
+  "label": "Blocks",
+  "type": "integer",
+  "optional": true
+ },
+ {
+  "name": "loading_shown",
+  "label": "Loading shown",
+  "type": "boolean",
+  "optional": true
+ },
+ {
+  "name": "fallback",
+  "label": "Fallback",
+  "type": "string",
+  "optional": true
+ },
+ {
+  "name": "error",
+  "label": "Error",
+  "type": "string",
+  "optional": true
+ },
+ {
+  "name": "slack_error",
+  "label": "Slack error",
+  "type": "string",
+  "optional": true
+ },
+ {
+  "name": "view_json",
+  "label": "View json",
+  "type": "string",
+  "optional": true
+ },
+ {
+  "name": "ms_total",
+  "label": "Ms total",
+  "type": "integer",
+  "optional": true
+ },
+ {
+  "name": "ms_loading",
+  "label": "Ms loading",
+  "type": "integer",
+  "optional": true
+ },
+ {
+  "name": "ms_data",
+  "label": "Ms data",
+  "type": "integer",
+  "optional": true
+ },
+ {
+  "name": "tz_offset_used",
+  "label": "Tz offset used",
+  "type": "boolean",
+  "optional": true
+ },
+ {
+  "name": "photo",
+  "label": "Photo",
+  "type": "boolean",
+  "optional": true
+ },
+ {
+  "name": "warnings",
+  "label": "Warnings",
+  "type": "array",
+  "optional": true,
+  "of": "string"
+ },
+ {
+  "name": "month",
+  "label": "Month",
+  "type": "string",
+  "optional": true
+ },
+ {
+  "name": "month_label",
+  "label": "Month label",
+  "type": "string",
+  "optional": true
+ },
+ {
+  "name": "month_start",
+  "label": "Month start",
+  "type": "string",
+  "optional": true
+ },
+ {
+  "name": "month_end",
+  "label": "Month end",
+  "type": "string",
+  "optional": true
+ },
+ {
+  "name": "test_mode",
+  "label": "Test mode",
+  "type": "boolean",
+  "optional": true
+ },
+ {
+  "name": "candidates",
+  "label": "Candidates",
+  "type": "integer",
+  "optional": true
+ },
+ {
+  "name": "attempted",
+  "label": "Attempted",
+  "type": "integer",
+  "optional": true
+ },
+ {
+  "name": "sent",
+  "label": "Sent",
+  "type": "integer",
+  "optional": true
+ },
+ {
+  "name": "skipped",
+  "label": "Skipped",
+  "type": "integer",
+  "optional": true
+ },
+ {
+  "name": "failed",
+  "label": "Failed",
+  "type": "integer",
+  "optional": true
+ },
+ {
+  "name": "errors",
+  "label": "Errors",
+  "type": "array",
+  "of": "string",
+  "optional": true
+ },
+ {
+  "name": "results",
+  "label": "Results",
+  "type": "array",
+  "of": "object",
+  "optional": true,
+  "properties": [
+   {
+    "name": "user_id",
+    "label": "User id",
+    "type": "string",
+    "optional": true
+   },
+   {
+    "name": "name",
+    "label": "Name",
+    "type": "string",
+    "optional": true
+   },
+   {
+    "name": "ok",
+    "label": "Ok",
+    "type": "boolean",
+    "optional": true
+   },
+   {
+    "name": "sent",
+    "label": "Sent",
+    "type": "boolean",
+    "optional": true
+   },
+   {
+    "name": "error",
+    "label": "Error",
+    "type": "string",
+    "optional": true
+   },
+   {
+    "name": "skipped_reason",
+    "label": "Skipped reason",
+    "type": "string",
+    "optional": true
+   }
+  ]
+ }
+]

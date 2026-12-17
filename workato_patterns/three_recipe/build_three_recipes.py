@@ -7,6 +7,9 @@ build_three_recipes.py -- the "3-recipe pattern" for one Python step (dev worksp
     <Name> - SCH           scheduler (daily at --time in --tz; weekly with --weekdays 1 = Mondays) -> try -> call the function with nothing -> catch -> 44908641
     <Name> - Slack Click   Workbot "New event" block_actions:button, trigger condition: action_id starts with --prefix
                            -> try -> call the function with payload = the whole trigger output (.to_json) -> catch -> 44908641
+    <Name> - Main          (only with --command /name) Workbot slash command -> try -> call the function with payload =
+                           the command's whole `context` (.to_json: user, text, trigger_id, channel...) -> catch -> 44908641.
+                           Use it with --no-sch for a pattern that is "one function, one slash command, one click recipe".
 
 The Python decides by itself: a payload means a click, no payload means the scheduled run (see recipe_stopper.py).
 Every action step is masked. All three are created STOPPED: map the tokens in the function, start the function first.
@@ -92,6 +95,8 @@ class Spec:
         self.prefix, self.time, self.tz = args.prefix, args.time, args.tz
         self.weekdays = ",".join(d.strip() for d in (args.weekdays or "").split(",") if d.strip())
         self.extra = json.loads(args.map) if args.map else {}
+        self.command = (args.command or "").strip()
+        self.command_words = (args.command_domain, args.command_name, args.command_scope)
         self.state_file = os.path.join(HERE, re.sub(r"[^a-z0-9]+", "_", self.name.lower()).strip("_") + ".ids.json")
 
     def ids(self):
@@ -204,6 +209,56 @@ def click_tree(spec, fn_id):
     return wrap(trig, call_step(spec, fn_id, {"payload": pill}))
 
 
+def command_tree(spec, fn_id):
+    """The slash command: the trigger is the live /iprofile one; the function gets its whole context."""
+    trig = copy.deepcopy(TPL["workbot_command_trigger"])
+    domain, name, scope = spec.command_words
+    trig["input"] = dict(trig["input"], domain=domain, name=name, scope=scope,
+                         slash_command={"enable": "true", "name": spec.command})
+    trig["description"] = 'New <span class="provider">{} {} {}</span> command to <span class="provider">Slack Workbot</span>'.format(
+        domain, name, scope)
+    trig["uuid"] = new_uuid()
+    pill = ("=_dp('{\"pill_type\":\"output\",\"provider\":\"slack_bot\",\"line\":\"%s\",\"path\":[\"context\"]}')"
+            ".to_json" % trig["as"])
+    return wrap(trig, call_step(spec, fn_id, {"payload": pill}))
+
+
+def adopt_main(spec, rid):
+    """Give an EXISTING slash-command recipe the new body: its trigger is kept exactly, its steps become
+    try -> call the function with the command's whole context -> catch.
+
+    A Workbot command (App / Action / Data words and its slash command) belongs to the recipe that
+    defined it: a second recipe with the same words is never sent the command (found 2026-12-17: the
+    new Main had no jobs while the old recipe was stopped). So the command's owner is adopted instead
+    of duplicated."""
+    fn_id = spec.ids().get("function")
+    if not fn_id:
+        sys.exit("no function id in " + spec.state_file)
+    st, r = api("GET", "/recipes/%s" % rid)
+    if not isinstance(r, dict) or not r.get("code"):
+        sys.exit("cannot read recipe {}: {} {}".format(rid, st, r))
+    old = json.loads(r["code"])
+    if old.get("name") != "bot_command_v2":
+        sys.exit("recipe {} does not start with a Workbot command (it is {})".format(rid, old.get("name")))
+    trig = {k: v for k, v in old.items() if k != "block"}
+    trig["job_report_config"] = {"custom_column_0": "#{_dp('{\"pill_type\":\"output\",\"provider\":\"slack_bot\","
+                                                    "\"line\":\"%s\",\"path\":[\"context\",\"user_name\"]}')}" % trig["as"]}
+    trig["job_report_schema"] = [{"name": "custom_column_0", "label": "user"}]
+    pill = ("=_dp('{\"pill_type\":\"output\",\"provider\":\"slack_bot\",\"line\":\"%s\",\"path\":[\"context\"]}')"
+            ".to_json" % trig["as"])
+    tree = wrap(trig, call_step(spec, fn_id, {"payload": pill}))
+    config = [APP("slack_bot", TPL["slack_bot_account_id"]), APP("workato_recipe_function")]
+    v = put_tree(rid, tree, config, extra={
+        "name": spec.name + " - Main",
+        "description": "The {} slash command: passes the command's whole context to {} - Function "
+                       "(recipe {}). The command belongs to this recipe, so it was re-used, not copied.".format(
+                           spec.command or "/command", spec.name, fn_id)})
+    ids = spec.ids()
+    ids["main"] = int(rid)
+    spec.save(ids)
+    print("recipe {} is now '{} - Main' -> version {}".format(rid, spec.name, v))
+
+
 def create(spec, name, tree, config, description):
     st, r = api("POST", "/recipes", {"recipe": {"name": name, "folder_id": spec.folder, "description": description,
                                                 "code": json.dumps(tree), "config": json.dumps(config)}})
@@ -213,8 +268,9 @@ def create(spec, name, tree, config, description):
     return r["id"]
 
 
-def put_tree(rid, tree, config=None):
-    """PUT a recipe's code (stop / start around it when it runs). Returns the new version."""
+def put_tree(rid, tree, config=None, extra=None):
+    """PUT a recipe's code (stop / start around it when it runs). Returns the new version.
+    `extra` adds fields to the recipe body (name, description)."""
     st, r = api("GET", "/recipes/%s" % rid)
     running = isinstance(r, dict) and r.get("running")
     if running:
@@ -222,6 +278,7 @@ def put_tree(rid, tree, config=None):
     body = {"code": json.dumps(tree)}
     if config:
         body["config"] = json.dumps(config)
+    body.update(extra or {})
     st, resp = api("PUT", "/recipes/%s" % rid, {"recipe": body})
     if running:                          # a start right after the update can be lost: check and try again
         for wait in (0, 3, 6, 10):
@@ -275,6 +332,12 @@ def main():
     ap.add_argument("--tz", default="Asia/Kolkata")
     ap.add_argument("--weekdays", default="", help="weekly instead of daily: Workato day numbers, 0 = Sunday, 1 = Monday")
     ap.add_argument("--map", default="", help='extra constant mappings for the Python step, JSON, e.g. {"dry_run":"no"}')
+    ap.add_argument("--command", default="", help="slash command (e.g. /iprofile): also builds '<Name> - Main'")
+    ap.add_argument("--command-domain", default="plank", help="Workbot app domain of the command (default plank)")
+    ap.add_argument("--command-name", default="channel", help="Workbot command name (default channel)")
+    ap.add_argument("--command-scope", default="profile", help="Workbot command scope (default profile)")
+    ap.add_argument("--adopt-main", default="", help="recipe id of an existing slash-command recipe to re-use as Main "
+                                                     "(its trigger is kept, its steps replaced)")
     ap.add_argument("--no-sch", action="store_true")
     ap.add_argument("--no-click", action="store_true")
     ap.add_argument("--apply", action="store_true")
@@ -284,12 +347,18 @@ def main():
     if args.push_code:
         push_code(spec)
         return
+    if args.adopt_main:
+        adopt_main(spec, args.adopt_main)
+        return
     if not args.no_click and not spec.prefix:
         sys.exit("--prefix is needed for the click recipe (or --no-click)")
     plan = ["{} - Function: payload -> Python step (masked) -> catch -> 44908641".format(spec.name)]
     if not args.no_sch:
         plan.append("{} - SCH: {} {} {} -> call the function with nothing".format(
             spec.name, "weekly on day(s) " + spec.weekdays if spec.weekdays else "daily", spec.time, spec.tz))
+    if spec.command:
+        plan.append("{} - Main: slash command {} ({} {} {}) -> call the function with the command's whole context".format(
+            spec.name, spec.command, *spec.command_words))
     if not args.no_click:
         plan.append("{} - Slack Click: action_id starts with {} -> call the function with the whole event".format(
             spec.name, spec.prefix))
@@ -299,6 +368,8 @@ def main():
     sch_tree(spec, 0)
     if spec.prefix:
         click_tree(spec, 0)
+    if spec.command:
+        command_tree(spec, 0)
     print("trees build fine; Python step mappings:", sorted(function_mappings(spec, probe)))
     if not args.apply:
         print("dry run: nothing created (add --apply)")
@@ -319,6 +390,12 @@ def main():
                             "{} {} {}: calls {} - Function with nothing.".format(
                                 "Weekly (days " + spec.weekdays + ")" if spec.weekdays else "Daily", spec.time, spec.tz,
                                 spec.name))
+        spec.save(ids)
+    if spec.command and not ids.get("main"):
+        ids["main"] = create(spec, spec.name + " - Main", command_tree(spec, ids["function"]),
+                             [APP("slack_bot", TPL["slack_bot_account_id"]), APP("workato_recipe_function")],
+                             "The {} slash command: passes the command's whole context to {} - Function.".format(
+                                 spec.command, spec.name))
         spec.save(ids)
     if not args.no_click and not ids.get("click"):
         ids["click"] = create(spec, spec.name + " - Slack Click", click_tree(spec, ids["function"]),

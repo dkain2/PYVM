@@ -1,0 +1,224 @@
+{
+ "type": "modal",
+ "title": {
+  "type": "plain_text",
+  "text": "Crew Guide",
+  "emoji": true
+ },
+ "close": {
+  "type": "plain_text",
+  "text": "Close",
+  "emoji": true
+ },
+ "private_metadata": "{\"s\":\"home\",\"f\":\"all\",\"j\":\"\",\"b\":\"\",\"tz\":\"\",\"n\":\"\"}",
+ "blocks": [
+  {
+   "type": "actions",
+   "block_id": "cg_act_1",
+   "elements": [
+    {
+     "type": "button",
+     "text": {
+      "type": "plain_text",
+      "text": ":house: Home",
+      "emoji": true
+     },
+     "action_id": "crewguide_open_home",
+     "value": "home",
+     "style": "primary"
+    },
+    {
+     "type": "button",
+     "text": {
+      "type": "plain_text",
+      "text": ":rocket: Start here",
+      "emoji": true
+     },
+     "action_id": "crewguide_open_start",
+     "value": "start"
+    },
+    {
+     "type": "button",
+     "text": {
+      "type": "plain_text",
+      "text": ":muscle: What to log",
+      "emoji": true
+     },
+     "action_id": "crewguide_open_log",
+     "value": "log"
+    },
+    {
+     "type": "button",
+     "text": {
+      "type": "plain_text",
+      "text": ":fire: Scoring",
+      "emoji": true
+     },
+     "action_id": "crewguide_open_score",
+     "value": "score"
+    }
+   ]
+  },
+  {
+   "type": "actions",
+   "block_id": "cg_act_2",
+   "elements": [
+    {
+     "type": "button",
+     "text": {
+      "type": "plain_text",
+      "text": ":sparkles: Big moments",
+      "emoji": true
+     },
+     "action_id": "crewguide_open_moments",
+     "value": "moments"
+    },
+    {
+     "type": "button",
+     "text": {
+      "type": "plain_text",
+      "text": ":bar_chart: Leaderboard",
+      "emoji": true
+     },
+     "action_id": "crewguide_open_leaderboard",
+     "value": "leaderboard"
+    },
+    {
+     "type": "button",
+     "text": {
+      "type": "plain_text",
+      "text": ":trophy: Journeys",
+      "emoji": true
+     },
+     "action_id": "crewguide_open_journeys",
+     "value": "journeys"
+    },
+    {
+     "type": "button",
+     "text": {
+      "type": "plain_text",
+      "text": ":calendar: The week",
+      "emoji": true
+     },
+     "action_id": "crewguide_open_week",
+     "value": "week"
+    }
+   ]
+  },
+  {
+   "type": "actions",
+   "block_id": "cg_act_3",
+   "elements": [
+    {
+     "type": "button",
+     "text": {
+      "type": "plain_text",
+      "text": ":video_game: Games",
+      "emoji": true
+     },
+     "action_id": "crewguide_open_play",
+     "value": "play"
+    },
+    {
+     "type": "button",
+     "text": {
+      "type": "plain_text",
+      "text": ":keyboard: Commands",
+      "emoji": true
+     },
+     "action_id": "crewguide_open_commands",
+     "value": "commands"
+    }
+   ]
+  },
+  {
+   "type": "header",
+   "block_id": "cg_head_1",
+   "text": {
+    "type": "plain_text",
+    "text": "Welcome to the Crew",
+    "emoji": true
+   },
+   "level": 1
+  },
+  {
+   "type": "context",
+   "block_id": "cg_ctx_1",
+   "elements": [
+    {
+     "type": "mrkdwn",
+     "text": ":plank-3: Spotter counts what you do, cheers you on and keeps the score."
+    }
+   ]
+  },
+  {
+   "type": "layout",
+   "block_id": "cg_tiles_1",
+   "label": "How it works",
+   "is_label_visible": false,
+   "grid_lines": "outer",
+   "rows": [
+    {
+     "items": [
+      {
+       "block": {
+        "type": "section",
+        "block_id": "cg_tile_1",
+        "text": {
+         "type": "mrkdwn",
+         "text": "*:writing_hand: Log it*\nType a word and a number\n_isteps 8000_"
+        }
+       },
+       "width": "standard",
+       "horizontal_alignment": "center"
+      },
+      {
+       "block": {
+        "type": "section",
+        "block_id": "cg_tile_2",
+        "text": {
+         "type": "mrkdwn",
+         "text": "*:speech_balloon: Get a reply*\nSpotter answers in a thread\n_your streak, tier and any record_"
+        }
+       },
+       "width": "standard",
+       "horizontal_alignment": "center"
+      },
+      {
+       "block": {
+        "type": "section",
+        "block_id": "cg_tile_3",
+        "text": {
+         "type": "mrkdwn",
+         "text": "*:fire: Keep going*\nStreaks, tiers and badges\n_and a walk round the world_"
+        }
+       },
+       "width": "standard",
+       "horizontal_alignment": "center"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "type": "context",
+   "block_id": "cg_ctx_2",
+   "elements": [
+    {
+     "type": "mrkdwn",
+     "text": "28 things to log  ·  10-rung tier ladders  ·  23 badges  ·  a 40,636 km walk round the world"
+    }
+   ]
+  },
+  {
+   "type": "context",
+   "block_id": "cg_ctx_3",
+   "elements": [
+    {
+     "type": "mrkdwn",
+     "text": ":point_up: Tap a button above to explore. Type /info any time to open this again."
+    }
+   ]
+  }
+ ]
+}

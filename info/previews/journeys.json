@@ -1,0 +1,481 @@
+{
+ "type": "modal",
+ "title": {
+  "type": "plain_text",
+  "text": "Crew Guide",
+  "emoji": true
+ },
+ "close": {
+  "type": "plain_text",
+  "text": "Close",
+  "emoji": true
+ },
+ "private_metadata": "{\"s\":\"journeys\",\"f\":\"all\",\"j\":\"\",\"b\":\"\",\"tz\":\"\",\"n\":\"\"}",
+ "blocks": [
+  {
+   "type": "actions",
+   "block_id": "cg_act_1",
+   "elements": [
+    {
+     "type": "button",
+     "text": {
+      "type": "plain_text",
+      "text": ":house: Home",
+      "emoji": true
+     },
+     "action_id": "crewguide_open_home",
+     "value": "home"
+    },
+    {
+     "type": "button",
+     "text": {
+      "type": "plain_text",
+      "text": ":rocket: Start here",
+      "emoji": true
+     },
+     "action_id": "crewguide_open_start",
+     "value": "start"
+    },
+    {
+     "type": "button",
+     "text": {
+      "type": "plain_text",
+      "text": ":muscle: What to log",
+      "emoji": true
+     },
+     "action_id": "crewguide_open_log",
+     "value": "log"
+    },
+    {
+     "type": "button",
+     "text": {
+      "type": "plain_text",
+      "text": ":fire: Scoring",
+      "emoji": true
+     },
+     "action_id": "crewguide_open_score",
+     "value": "score"
+    }
+   ]
+  },
+  {
+   "type": "actions",
+   "block_id": "cg_act_2",
+   "elements": [
+    {
+     "type": "button",
+     "text": {
+      "type": "plain_text",
+      "text": ":sparkles: Big moments",
+      "emoji": true
+     },
+     "action_id": "crewguide_open_moments",
+     "value": "moments"
+    },
+    {
+     "type": "button",
+     "text": {
+      "type": "plain_text",
+      "text": ":bar_chart: Leaderboard",
+      "emoji": true
+     },
+     "action_id": "crewguide_open_leaderboard",
+     "value": "leaderboard"
+    },
+    {
+     "type": "button",
+     "text": {
+      "type": "plain_text",
+      "text": ":trophy: Journeys",
+      "emoji": true
+     },
+     "action_id": "crewguide_open_journeys",
+     "value": "journeys",
+     "style": "primary"
+    },
+    {
+     "type": "button",
+     "text": {
+      "type": "plain_text",
+      "text": ":calendar: The week",
+      "emoji": true
+     },
+     "action_id": "crewguide_open_week",
+     "value": "week"
+    }
+   ]
+  },
+  {
+   "type": "actions",
+   "block_id": "cg_act_3",
+   "elements": [
+    {
+     "type": "button",
+     "text": {
+      "type": "plain_text",
+      "text": ":video_game: Games",
+      "emoji": true
+     },
+     "action_id": "crewguide_open_play",
+     "value": "play"
+    },
+    {
+     "type": "button",
+     "text": {
+      "type": "plain_text",
+      "text": ":keyboard: Commands",
+      "emoji": true
+     },
+     "action_id": "crewguide_open_commands",
+     "value": "commands"
+    }
+   ]
+  },
+  {
+   "type": "header",
+   "block_id": "cg_head_1",
+   "text": {
+    "type": "plain_text",
+    "text": ":trophy: My journeys",
+    "emoji": true
+   },
+   "level": 2
+  },
+  {
+   "type": "context",
+   "block_id": "cg_ctx_1",
+   "elements": [
+    {
+     "type": "mrkdwn",
+     "text": "Badges are earned by showing up (streaks, steady weeks, perfect weeks, variety), never by volume."
+    }
+   ]
+  },
+  {
+   "type": "actions",
+   "block_id": "cg_act_4",
+   "elements": [
+    {
+     "type": "button",
+     "text": {
+      "type": "plain_text",
+      "text": "All",
+      "emoji": true
+     },
+     "action_id": "crewguide_filter_all",
+     "value": "all",
+     "style": "primary"
+    },
+    {
+     "type": "button",
+     "text": {
+      "type": "plain_text",
+      "text": "In progress",
+      "emoji": true
+     },
+     "action_id": "crewguide_filter_live",
+     "value": "live"
+    },
+    {
+     "type": "button",
+     "text": {
+      "type": "plain_text",
+      "text": "Completed",
+      "emoji": true
+     },
+     "action_id": "crewguide_filter_done",
+     "value": "done"
+    }
+   ]
+  },
+  {
+   "type": "context",
+   "block_id": "cg_ctx_2",
+   "elements": [
+    {
+     "type": "mrkdwn",
+     "text": "Showing 9 result(s)."
+    }
+   ]
+  },
+  {
+   "type": "data_visualization",
+   "block_id": "cg_chart_1",
+   "title": "Days you logged, last 12 weeks",
+   "chart": {
+    "type": "bar",
+    "series": [
+     {
+      "name": "Days",
+      "data": [
+       {
+        "label": "28 Sep",
+        "value": 0
+       },
+       {
+        "label": "5 Oct",
+        "value": 0
+       },
+       {
+        "label": "12 Oct",
+        "value": 0
+       },
+       {
+        "label": "19 Oct",
+        "value": 0
+       },
+       {
+        "label": "26 Oct",
+        "value": 0
+       },
+       {
+        "label": "2 Nov",
+        "value": 0
+       },
+       {
+        "label": "9 Nov",
+        "value": 0
+       },
+       {
+        "label": "16 Nov",
+        "value": 4
+       },
+       {
+        "label": "23 Nov",
+        "value": 5
+       },
+       {
+        "label": "30 Nov",
+        "value": 5
+       },
+       {
+        "label": "7 Dec",
+        "value": 5
+       },
+       {
+        "label": "14 Dec",
+        "value": 4
+       }
+      ]
+     }
+    ],
+    "axis_config": {
+     "categories": [
+      "28 Sep",
+      "5 Oct",
+      "12 Oct",
+      "19 Oct",
+      "26 Oct",
+      "2 Nov",
+      "9 Nov",
+      "16 Nov",
+      "23 Nov",
+      "30 Nov",
+      "7 Dec",
+      "14 Dec"
+     ],
+     "x_label": "Week of",
+     "y_label": "Days"
+    }
+   }
+  },
+  {
+   "type": "divider",
+   "block_id": "cg_div_1"
+  },
+  {
+   "type": "section",
+   "block_id": "cg_sec_1",
+   "text": {
+    "type": "mrkdwn",
+    "text": "*:fire: Streak Builder*   🟢 Live\n▰▰▰▰▰▰▰▰▱▱  3 / 4\n✅ Five in a Row\n✅ Two Weeks Strong\n✅ Month of Momentum\n⬜ Unstoppable\n_Now 23 working days in a row · next: logged on 50 working days in a row_"
+   },
+   "accessory": {
+    "type": "button",
+    "text": {
+     "type": "plain_text",
+     "text": "View details",
+     "emoji": true
+    },
+    "action_id": "crewguide_journey_streak",
+    "value": "streak"
+   }
+  },
+  {
+   "type": "divider",
+   "block_id": "cg_div_2"
+  },
+  {
+   "type": "section",
+   "block_id": "cg_sec_2",
+   "text": {
+    "type": "mrkdwn",
+    "text": "*:jigsaw: All-Rounder*   🟢 Live\n▰▰▰▰▰▱▱▱▱▱  1 / 2\n✅ All-Rounder\n⬜ Renaissance\n_next: 5 different activities in one week_"
+   },
+   "accessory": {
+    "type": "button",
+    "text": {
+     "type": "plain_text",
+     "text": "View details",
+     "emoji": true
+    },
+    "action_id": "crewguide_journey_allround",
+    "value": "allround"
+   }
+  },
+  {
+   "type": "divider",
+   "block_id": "cg_div_3"
+  },
+  {
+   "type": "section",
+   "block_id": "cg_sec_3",
+   "text": {
+    "type": "mrkdwn",
+    "text": "*:white_check_mark: Perfect Weeks*   🟢 Live\n▰▰▰▱▱▱▱▱▱▱  1 / 3\n✅ Perfect Week\n⬜ Four Perfect Weeks\n⬜ Twelve Perfect Weeks\n_next: four weeks with every working day logged_"
+   },
+   "accessory": {
+    "type": "button",
+    "text": {
+     "type": "plain_text",
+     "text": "View details",
+     "emoji": true
+    },
+    "action_id": "crewguide_journey_perfect",
+    "value": "perfect"
+   }
+  },
+  {
+   "type": "divider",
+   "block_id": "cg_div_4"
+  },
+  {
+   "type": "section",
+   "block_id": "cg_sec_4",
+   "text": {
+    "type": "mrkdwn",
+    "text": "*:repeat: Habit Builder*   🟢 Live\n▰▰▱▱▱▱▱▱▱▱  1 / 4\n✅ Habit Forming\n⬜ Eight-Week Rhythm\n⬜ Quarter Strong\n⬜ Half-Year Regular\n_Now 5 weeks in a row · next: logged in 8 weeks in a row_"
+   },
+   "accessory": {
+    "type": "button",
+    "text": {
+     "type": "plain_text",
+     "text": "View details",
+     "emoji": true
+    },
+    "action_id": "crewguide_journey_steady",
+    "value": "steady"
+   }
+  },
+  {
+   "type": "divider",
+   "block_id": "cg_div_5"
+  },
+  {
+   "type": "section",
+   "block_id": "cg_sec_5",
+   "text": {
+    "type": "mrkdwn",
+    "text": "*:compass: Explorer*   🟢 Live\n▱▱▱▱▱▱▱▱▱▱  0 / 3\n⬜ Explorer\n⬜ Adventurer\n⬜ Trailblazer\n_Now 3 activities tried · next: tried 5 different activities_"
+   },
+   "accessory": {
+    "type": "button",
+    "text": {
+     "type": "plain_text",
+     "text": "View details",
+     "emoji": true
+    },
+    "action_id": "crewguide_journey_explorer",
+    "value": "explorer"
+   }
+  },
+  {
+   "type": "divider",
+   "block_id": "cg_div_6"
+  },
+  {
+   "type": "section",
+   "block_id": "cg_sec_6",
+   "text": {
+    "type": "mrkdwn",
+    "text": "*:calendar: Month Mover*   🟢 Live\n▱▱▱▱▱▱▱▱▱▱  0 / 2\n⬜ Month Strong\n⬜ Full Month\n_Now 13 days this month · next: logged on 15 days in one month_"
+   },
+   "accessory": {
+    "type": "button",
+    "text": {
+     "type": "plain_text",
+     "text": "View details",
+     "emoji": true
+    },
+    "action_id": "crewguide_journey_month",
+    "value": "month"
+   }
+  },
+  {
+   "type": "divider",
+   "block_id": "cg_div_7"
+  },
+  {
+   "type": "section",
+   "block_id": "cg_sec_7",
+   "text": {
+    "type": "mrkdwn",
+    "text": "*:sunny: Weekend Warrior*   ⚪ Not started\n▱▱▱▱▱▱▱▱▱▱  0 / 2\n⬜ Weekend Warrior\n⬜ Weekend Regular\n_next: logged on both Saturday and Sunday_"
+   },
+   "accessory": {
+    "type": "button",
+    "text": {
+     "type": "plain_text",
+     "text": "View details",
+     "emoji": true
+    },
+    "action_id": "crewguide_journey_weekend",
+    "value": "weekend"
+   }
+  },
+  {
+   "type": "divider",
+   "block_id": "cg_div_8"
+  },
+  {
+   "type": "section",
+   "block_id": "cg_sec_8",
+   "text": {
+    "type": "mrkdwn",
+    "text": "*:trident: Triple Threat*   ⚪ Not started\n▱▱▱▱▱▱▱▱▱▱  0 / 1\n⬜ Triple Threat\n_next: steps, pushups and plank all in one week_"
+   },
+   "accessory": {
+    "type": "button",
+    "text": {
+     "type": "plain_text",
+     "text": "View details",
+     "emoji": true
+    },
+    "action_id": "crewguide_journey_triple",
+    "value": "triple"
+   }
+  },
+  {
+   "type": "divider",
+   "block_id": "cg_div_9"
+  },
+  {
+   "type": "section",
+   "block_id": "cg_sec_9",
+   "text": {
+    "type": "mrkdwn",
+    "text": "*:seedling: Getting started*   🏅 Completed\n▰▰▰▰▰▰▰▰▰▰  4 / 4\n✅ Log your first activity\n✅ Log on 3 different days\n✅ Try 3 different activities\n✅ Reach 5 working days in a row"
+   },
+   "accessory": {
+    "type": "button",
+    "text": {
+     "type": "plain_text",
+     "text": "View details",
+     "emoji": true
+    },
+    "action_id": "crewguide_journey_start",
+    "value": "start"
+   }
+  }
+ ]
+}

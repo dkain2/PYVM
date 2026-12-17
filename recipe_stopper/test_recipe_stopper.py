@@ -289,11 +289,12 @@ class TestRun(unittest.TestCase):
         self.assertTrue(one["slack"]["ts"])
         self.assertEqual(one["status"], "stopped")
         self.assertTrue(all(r["record_type"] == "recipe_stop" for r in stops))
-        owners = w.kind("recipe_owners")
+        owners = w.kind("recipe_owners_newest")
         self.assertEqual(len(owners), 1)
-        self.assertEqual(owners[0]["record_type"], "recipe_owner")
+        self.assertEqual(owners[0]["record_type"], "recipe_owner_newest")
         cache = json.loads(owners[0]["payload"])["o"]
         self.assertEqual(cache["1"][1], "dev@coursera.org")
+        self.assertEqual(w.kind("recipe_owners"), [])                  # health_check.py's cache is not touched
 
     def test_owners_from_the_cache_cost_no_calls(self):
         w = world()
@@ -386,6 +387,9 @@ class TestTestRun(unittest.TestCase):
 
 
 class TestOwnerWalk(unittest.TestCase):
+    """owner_rule = first: the old rule (the first coursera.org version, read from version 1 upward), kept behind the
+    switch."""
+
     def many_versions(self):
         """Recipe 1 has 40 versions; contractors wrote 1..34, the first coursera.org author is version 35."""
         w = world()
@@ -400,26 +404,167 @@ class TestOwnerWalk(unittest.TestCase):
 
     def test_walks_past_version_30_until_a_coursera_author(self):
         w = self.many_versions()
-        out = run(w, recipe_ids="1", show_last_updater="no")
+        out = run(w, recipe_ids="1", owner_rule="first", show_last_updater="no")
         self.assertEqual(self.asked(w), list(range(1, 36)))                       # v1 .. v35, then stops
         self.assertEqual(out["stopped"][0]["owner_email"], "real@coursera.org")
         self.assertEqual(w.posts[0]["channel"], "U35")
 
     def test_a_short_call_limit_carries_on_next_run(self):
         w = self.many_versions()
-        run(w, recipe_ids="1", owner_calls="10", dry_run="no", show_last_updater="no")
+        run(w, recipe_ids="1", owner_rule="first", owner_calls="10", dry_run="no", show_last_updater="no")
         self.assertEqual(self.asked(w), list(range(1, 11)))
         cache = json.loads(w.kind("recipe_owners")[0]["payload"])["o"]
         self.assertEqual(cache["1"], ["", "", 10])                                 # how far it got
         w.calls = []
         w.recipes[0]["running"] = True
-        run(w, now="2026-12-08T07:30:00+00:00", recipe_ids="1", owner_calls="10", show_last_updater="no")
+        run(w, now="2026-12-08T07:30:00+00:00", recipe_ids="1", owner_rule="first", owner_calls="10", show_last_updater="no")
         self.assertEqual(self.asked(w), list(range(11, 21)))                      # carries on, not from v1
         w.calls = []
         w.recipes[0]["running"] = True
-        out = run(w, now="2026-12-09T07:30:00+00:00", recipe_ids="1", owner_calls="50", show_last_updater="no")
+        out = run(w, now="2026-12-09T07:30:00+00:00", recipe_ids="1", owner_rule="first", owner_calls="50",
+                  show_last_updater="no")
         self.assertEqual(self.asked(w), list(range(21, 36)))
         self.assertEqual(out["stopped"][0]["owner_email"], "real@coursera.org")
+
+
+class TestNewestOwner(unittest.TestCase):
+    """user, 2026-12-16: the owner is the author of the NEWEST version whose email ends with coursera.org: the versions
+    are read from the current one (68) downward, one at a time, until a coursera.org author is found."""
+
+    def history(self):
+        """Recipe 1 has 68 versions. 68..61 were saved by a contractor / a service account / nobody, 60 by
+        latest@coursera.org, 59..2 by a contractor, version 1 by first@coursera.org."""
+        w = world()
+        w.recipes[0].update(version_no=68, version_author_email="x@vendor.com")
+        versions = {v: {"version_author_name": "Vendor", "version_author_email": "x@vendor.com"} for v in range(1, 69)}
+        versions[67] = {"version_author_name": "", "version_author_email": ""}
+        versions[66] = {"version_author_name": "Bot", "version_author_email": "svc@notcoursera.org"}
+        versions[60] = {"version_author_name": "Latest Owner", "version_author_email": "Latest@Coursera.org"}
+        versions[1] = {"version_author_name": "First Owner", "version_author_email": "first@coursera.org"}
+        w.versions[1] = versions
+        w.slack_users["latest@coursera.org"] = {"id": "ULATEST", "name": "Latest Owner"}
+        w.slack_users["first@coursera.org"] = {"id": "UFIRST", "name": "First Owner"}
+        return w
+
+    def asked(self, w):
+        return [int(re.search(r"version_no=(\d+)", c[1]).group(1)) for c in w.calls if "/api/recipes/1?" in c[1]]
+
+    def test_reads_down_from_the_latest_version_until_a_coursera_author(self):
+        w = self.history()
+        out = run(w, recipe_ids="1")
+        self.assertTrue(out["ok"], out["error"])
+        self.assertEqual(self.asked(w), list(range(67, 59, -1)))      # 68 is free; 67, 66 ... 61, then 60 and stop
+        self.assertEqual(out["stopped"][0]["owner_email"], "latest@coursera.org")
+        self.assertEqual(out["stopped"][0]["owner"], "Latest Owner")
+        self.assertEqual(w.posts[0]["channel"], "ULATEST")
+
+    def test_the_old_rule_is_still_there_behind_the_switch(self):
+        for value in ("first", "FIRST", " oldest "):
+            w = self.history()
+            out = run(w, recipe_ids="1", owner_rule=value, show_last_updater="no")
+            self.assertEqual(out["stopped"][0]["owner_email"], "first@coursera.org", value)
+            self.assertEqual(self.asked(w), [1], value)
+            self.assertEqual(len(w.kind("recipe_owners")), 1, value)         # the shared cache, as before
+            self.assertEqual(w.kind("recipe_owners_newest"), [], value)
+
+    def test_a_coursera_author_on_the_current_version_costs_no_call(self):
+        w = world()
+        w.recipes[0].update(version_no=68, version_author_email="Dev@Coursera.org")
+        w.versions[1] = {v: {"version_author_email": "x@vendor.com"} for v in range(1, 69)}
+        w.versions[1][68] = {"version_author_email": "dev@coursera.org"}
+        out = run(w, recipe_ids="1")
+        self.assertEqual(out["stopped"][0]["owner_email"], "dev@coursera.org")
+        self.assertEqual(self.asked(w), [])
+
+    def test_a_gap_in_the_history_is_skipped(self):
+        w = self.history()
+        for v in (64, 63):
+            del w.versions[1][v]                                           # these versions answer 404
+        out = run(w, recipe_ids="1")
+        self.assertEqual(out["stopped"][0]["owner_email"], "latest@coursera.org")
+        self.assertEqual(self.asked(w), list(range(67, 59, -1)))
+
+    def test_nobody_from_the_domain_means_no_owner_and_it_is_remembered(self):
+        w = self.history()
+        del w.versions[1][60], w.versions[1][1]
+        w.versions[1][60] = {"version_author_email": "x@vendor.com"}
+        w.versions[1][1] = {"version_author_email": "x@vendor.com"}
+        out = run(w, recipe_ids="1")
+        self.assertEqual(out["stopped"][0]["owner_email"], "")
+        self.assertEqual(w.posts[0]["channel"], rs.FALLBACK_CHANNEL)
+        self.assertEqual(self.asked(w), list(range(67, 0, -1)))
+        cache = json.loads(w.kind("recipe_owners_newest")[0]["payload"])["o"]
+        self.assertEqual(cache["1"], ["", "", 68])
+        w.calls = []
+        w.recipes[0]["running"] = True
+        run(w, now="2026-12-08T07:30:00+00:00", recipe_ids="1")
+        self.assertEqual(self.asked(w), [])                                # nothing new: not read again
+
+    def test_a_remembered_owner_is_kept_until_the_recipe_gets_a_new_version(self):
+        w = self.history()
+        run(w, recipe_ids="1")
+        cache = json.loads(w.kind("recipe_owners_newest")[0]["payload"])["o"]
+        self.assertEqual(cache["1"], ["Latest Owner", "latest@coursera.org", 68])
+        # two new versions by a contractor: only those are read, the remembered owner stands
+        w.calls = []
+        w.recipes[0].update(running=True, version_no=70)
+        w.versions[1].update({69: {"version_author_email": "x@vendor.com"}, 70: {"version_author_email": "x@vendor.com"}})
+        out = run(w, now="2026-12-08T07:30:00+00:00", recipe_ids="1")
+        self.assertEqual(self.asked(w), [69])                              # 70 is free, 69 read, 68 is remembered
+        self.assertEqual(out["stopped"][0]["owner_email"], "latest@coursera.org")
+        # a new version by a different coursera.org person: they are the owner now, with no call at all
+        w.calls = []
+        w.recipes[0].update(running=True, version_no=71, version_author_name="Newer Owner",
+                            version_author_email="newer@coursera.org")
+        w.slack_users["newer@coursera.org"] = {"id": "UNEWER", "name": "Newer Owner"}
+        out = run(w, now="2026-12-09T07:30:00+00:00", recipe_ids="1")
+        self.assertEqual(self.asked(w), [])
+        self.assertEqual(out["stopped"][0]["owner_email"], "newer@coursera.org")
+        self.assertEqual(w.posts[-1]["channel"], "UNEWER")
+
+    def test_a_short_call_limit_leaves_the_owner_unknown_and_remembers_nothing(self):
+        w = self.history()
+        out = run(w, recipe_ids="1", owner_calls="3")
+        self.assertEqual(self.asked(w), [67, 66, 65])
+        self.assertEqual(out["stopped"][0]["owner_email"], "")
+        self.assertTrue(any("owner lookup limit" in x for x in out["warnings"]))
+        self.assertEqual(w.kind("recipe_owners_newest"), [])
+        w.calls = []
+        w.recipes[0]["running"] = True
+        out = run(w, now="2026-12-08T07:30:00+00:00", recipe_ids="1", owner_calls="50")
+        self.assertEqual(out["stopped"][0]["owner_email"], "latest@coursera.org")
+
+    def test_health_checks_cache_is_neither_read_nor_changed(self):
+        w = self.history()
+        shared = {"$record_id": "h1", "record_type": "recipe_owner", "kind": "recipe_owners", "env": "dev", "part": 1,
+                  "parts": 1, "snapshot_date": "2026-12-07", "taken_at": "2026-12-07T00:00:00Z",
+                  "payload": json.dumps({"v": 1, "domain": "coursera.org", "o": {"1": ["First Owner", "first@coursera.org", 1]}})}
+        w.rows.append(dict(shared))
+        out = run(w, recipe_ids="1")
+        self.assertEqual(out["stopped"][0]["owner_email"], "latest@coursera.org")      # not the first author
+        self.assertEqual(w.kind("recipe_owners"), [shared])
+
+    def test_owner_email_domain_none_takes_the_newest_author_of_any_domain(self):
+        w = self.history()
+        run(w, recipe_ids="1", owner_email_domain="none")
+        self.assertEqual(self.asked(w), [])                                # the current author is the owner
+        self.assertEqual(w.posts[0]["channel"], rs.FALLBACK_CHANNEL)       # x@vendor.com is not in Slack
+
+    def test_the_rule_names(self):
+        for value, expect in (("", "newest"), (None, "newest"), ("newest", "newest"), ("latest", "newest"),
+                              ("nonsense", "newest"), ("first", "first"), ("Oldest", "first"), (" v1 ", "first")):
+            ctx = type("C", (), {"cfg": {"owner_rule": value}})()
+            self.assertEqual(rs.owner_rule(ctx), expect, value)
+        self.assertEqual(rs.main({"workato_api_token": "t", "slack_bot_token": "s", "owner_rule": "first",
+                                  "mode": "click", "payload": "{}"})["ok"], True)
+
+    def test_the_last_updater_is_the_owner_so_nobody_else_is_named_and_nothing_is_read(self):
+        w = self.history()
+        ctx = type("C", (), {"cfg": {"show_last_updater": True, "owner_email_domain": "coursera.org",
+                                     "owner_rule": "newest"}})()
+        w.calls = []
+        self.assertEqual(rs.other_updater(ctx, w.recipes[0], "latest@coursera.org"), "")
+        self.assertEqual(w.calls, [])
 
 
 def click_payload(w, action, rid=1, state=None, wrap=False, user="U1"):
@@ -669,7 +814,8 @@ class TestLastUpdater(unittest.TestCase):
             body = versions.get(query.get("version_no", max(versions)))
             return (body, None, 200) if body else (None, "not found", 404)
 
-        ctx = type("C", (), {"cfg": {"show_last_updater": show, "owner_email_domain": "coursera.org"}})()
+        ctx = type("C", (), {"cfg": {"show_last_updater": show, "owner_email_domain": "coursera.org",
+                                     "owner_rule": "first"}})()
         return ctx, get, calls
 
     def who(self, authors, owner="a@coursera.org", show=True):

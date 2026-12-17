@@ -1,0 +1,115 @@
+{
+  "type": "modal",
+  "callback_id": "iprofile",
+  "title": {
+    "type": "plain_text",
+    "text": "Painting"
+  },
+  "close": {
+    "type": "plain_text",
+    "text": "Close"
+  },
+  "blocks": [
+    {
+      "type": "section",
+      "text": {
+        "type": "mrkdwn",
+        "text": "*Painting*  :third_place_medal: `#3 of 3 who log painting`  \u00b7  _stillness_"
+      },
+      "block_id": "ip_head"
+    },
+    {
+      "type": "actions",
+      "elements": [
+        {
+          "type": "button",
+          "text": {
+            "type": "plain_text",
+            "text": ":arrow_left: Overview",
+            "emoji": true
+          },
+          "action_id": "iprofile_go_home",
+          "value": "go|home"
+        },
+        {
+          "type": "button",
+          "text": {
+            "type": "plain_text",
+            "text": "\u2039 Squat",
+            "emoji": true
+          },
+          "action_id": "iprofile_go_squat",
+          "value": "go|squat"
+        },
+        {
+          "type": "button",
+          "text": {
+            "type": "plain_text",
+            "text": "Steps \u203a",
+            "emoji": true
+          },
+          "action_id": "iprofile_go_step",
+          "value": "go|step"
+        },
+        {
+          "type": "button",
+          "text": {
+            "type": "plain_text",
+            "text": ":trophy: Leaders",
+            "emoji": true
+          },
+          "action_id": "iprofile_leaders",
+          "value": "go|leaders:paint"
+        }
+      ],
+      "block_id": "ip_nav"
+    },
+    {
+      "type": "section",
+      "text": {
+        "type": "mrkdwn",
+        "text": ":sleeping: 99 days since your last one \u2014 time to jump back in"
+      },
+      "block_id": "ip_momentum"
+    },
+    {
+      "type": "section",
+      "fields": [
+        {
+          "type": "mrkdwn",
+          "text": "*Best session*\n5m   _#3 of 3_"
+        },
+        {
+          "type": "mrkdwn",
+          "text": "*Total*\n5m   _#3 of 3_"
+        },
+        {
+          "type": "mrkdwn",
+          "text": "*Times logged*\n1   _#2 of 3_"
+        },
+        {
+          "type": "mrkdwn",
+          "text": "*Active days*\n1  (100% consistent)"
+        }
+      ],
+      "block_id": "ip_stats"
+    },
+    {
+      "type": "section",
+      "text": {
+        "type": "mrkdwn",
+        "text": ":crown: *Tier*  Not Started  \u2192  *First Strokes* in 5m\n:large_green_square::large_green_square::large_green_square::large_green_square::large_green_square::white_large_square::white_large_square::white_large_square::white_large_square::white_large_square:\n\n:checkered_flag: *Next milestone*  3h \u00b7 2h 55m to go\n:large_green_square::white_large_square::white_large_square::white_large_square::white_large_square::white_large_square::white_large_square::white_large_square::white_large_square::white_large_square:"
+      },
+      "block_id": "ip_journey"
+    },
+    {
+      "type": "context",
+      "elements": [
+        {
+          "type": "mrkdwn",
+          "text": "*Team records*\nBest single session  *7h*  \u00b7  Teammate H\nMost paint overall  *21h*  \u00b7  Teammate H\n:dart: *1h 55m* behind Teammate N for #2"
+        }
+      ]
+    }
+  ]
+}

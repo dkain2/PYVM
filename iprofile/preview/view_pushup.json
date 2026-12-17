@@ -1,0 +1,281 @@
+{
+  "type": "modal",
+  "callback_id": "iprofile",
+  "title": {
+    "type": "plain_text",
+    "text": "Pushup"
+  },
+  "close": {
+    "type": "plain_text",
+    "text": "Close"
+  },
+  "blocks": [
+    {
+      "type": "image",
+      "image_url": "https://coursera.enterprise.slack.com/files/U038ZCDAY6P/F0C0C41KNP5/pushups.png",
+      "alt_text": "Pushup banner",
+      "block_id": "ip_banner"
+    },
+    {
+      "type": "section",
+      "text": {
+        "type": "mrkdwn",
+        "text": ":first_place_medal: `#1 of 17 who log pushup`"
+      },
+      "block_id": "ip_head",
+      "accessory": {
+        "type": "static_select",
+        "action_id": "iprofile_pick",
+        "placeholder": {
+          "type": "plain_text",
+          "text": "Jump to...",
+          "emoji": true
+        },
+        "options": [
+          {
+            "text": {
+              "type": "plain_text",
+              "text": ":house: Overview",
+              "emoji": true
+            },
+            "value": "go|home"
+          },
+          {
+            "text": {
+              "type": "plain_text",
+              "text": ":athletic_shoe: Steps",
+              "emoji": true
+            },
+            "value": "go|step"
+          },
+          {
+            "text": {
+              "type": "plain_text",
+              "text": ":plank-3: Pushup",
+              "emoji": true
+            },
+            "value": "go|pushup"
+          },
+          {
+            "text": {
+              "type": "plain_text",
+              "text": ":plank-4: Plank",
+              "emoji": true
+            },
+            "value": "go|plank"
+          },
+          {
+            "text": {
+              "type": "plain_text",
+              "text": ":brain: Meditation",
+              "emoji": true
+            },
+            "value": "go|meditate"
+          },
+          {
+            "text": {
+              "type": "plain_text",
+              "text": ":books: Reading",
+              "emoji": true
+            },
+            "value": "go|read"
+          },
+          {
+            "text": {
+              "type": "plain_text",
+              "text": ":weight_lifter: Workout",
+              "emoji": true
+            },
+            "value": "go|workout"
+          },
+          {
+            "text": {
+              "type": "plain_text",
+              "text": ":person_in_lotus_position: Yoga",
+              "emoji": true
+            },
+            "value": "go|yoga"
+          },
+          {
+            "text": {
+              "type": "plain_text",
+              "text": ":wind_blowing_face: Pranayama",
+              "emoji": true
+            },
+            "value": "go|breathe"
+          },
+          {
+            "text": {
+              "type": "plain_text",
+              "text": ":crescent_moon: Solitude",
+              "emoji": true
+            },
+            "value": "go|solitude"
+          },
+          {
+            "text": {
+              "type": "plain_text",
+              "text": ":heartpulse: Cardio",
+              "emoji": true
+            },
+            "value": "go|cardio"
+          },
+          {
+            "text": {
+              "type": "plain_text",
+              "text": "Fasting",
+              "emoji": true
+            },
+            "value": "go|fast"
+          },
+          {
+            "text": {
+              "type": "plain_text",
+              "text": ":pray: Gratitude",
+              "emoji": true
+            },
+            "value": "go|gratitude"
+          },
+          {
+            "text": {
+              "type": "plain_text",
+              "text": ":leg: Squat",
+              "emoji": true
+            },
+            "value": "go|squat"
+          },
+          {
+            "text": {
+              "type": "plain_text",
+              "text": "Painting",
+              "emoji": true
+            },
+            "value": "go|paint"
+          },
+          {
+            "text": {
+              "type": "plain_text",
+              "text": ":medal: Badges",
+              "emoji": true
+            },
+            "value": "go|badges"
+          }
+        ],
+        "initial_option": {
+          "text": {
+            "type": "plain_text",
+            "text": ":plank-3: Pushup",
+            "emoji": true
+          },
+          "value": "go|pushup"
+        }
+      }
+    },
+    {
+      "type": "actions",
+      "elements": [
+        {
+          "type": "button",
+          "text": {
+            "type": "plain_text",
+            "text": ":arrow_left: Overview",
+            "emoji": true
+          },
+          "action_id": "iprofile_go_home",
+          "value": "go|home"
+        },
+        {
+          "type": "button",
+          "text": {
+            "type": "plain_text",
+            "text": "\u2039 Steps",
+            "emoji": true
+          },
+          "action_id": "iprofile_go_step",
+          "value": "go|step"
+        },
+        {
+          "type": "button",
+          "text": {
+            "type": "plain_text",
+            "text": "Plank \u203a",
+            "emoji": true
+          },
+          "action_id": "iprofile_go_plank",
+          "value": "go|plank"
+        },
+        {
+          "type": "button",
+          "text": {
+            "type": "plain_text",
+            "text": ":trophy: Leaders",
+            "emoji": true
+          },
+          "action_id": "iprofile_leaders",
+          "value": "go|leaders:pushup"
+        }
+      ],
+      "block_id": "ip_nav"
+    },
+    {
+      "type": "section",
+      "text": {
+        "type": "mrkdwn",
+        "text": ":fire: *2-day streak* \u00b7 log today to keep it going"
+      },
+      "block_id": "ip_momentum"
+    },
+    {
+      "type": "context",
+      "elements": [
+        {
+          "type": "mrkdwn",
+          "text": "`\u2581\u2585\u2582\u2583\u2582\u2582\u2582\u2584\u2581\u2581\u2584\u2582\u2582\u2581\u2581\u2582\u2588\u2583\u2581\u2583\u2583\u2581\u2583\u2581\u2581\u2582\u2581\u2583\u2581\u2581`  _last 90 days \u00b7 60 logs \u00b7 first 20 \u2192 latest 20_"
+        }
+      ]
+    },
+    {
+      "type": "section",
+      "fields": [
+        {
+          "type": "mrkdwn",
+          "text": "*Best session*\n135   _#1 of 17_"
+        },
+        {
+          "type": "mrkdwn",
+          "text": "*Best single set*\n40   _#4 of 17_"
+        },
+        {
+          "type": "mrkdwn",
+          "text": "*Total*\n3,728   _#1 of 17_"
+        },
+        {
+          "type": "mrkdwn",
+          "text": "*Times logged*\n106   _#1 of 17_"
+        },
+        {
+          "type": "mrkdwn",
+          "text": "*Active days*\n93  (73.2% consistent)"
+        }
+      ],
+      "block_id": "ip_stats"
+    },
+    {
+      "type": "section",
+      "text": {
+        "type": "mrkdwn",
+        "text": ":crown: *Tier*  Obsidian Force  \u2192  *The Floor Fears You* in 1,272 reps\n:large_green_square::large_green_square::large_green_square::white_large_square::white_large_square::white_large_square::white_large_square::white_large_square::white_large_square::white_large_square:"
+      },
+      "block_id": "ip_journey"
+    },
+    {
+      "type": "context",
+      "elements": [
+        {
+          "type": "mrkdwn",
+          "text": "*Team records*\nBest single session  *135*  \u00b7  :trophy: *yours*\nBest single set  *58*  \u00b7  Teammate B1\nMost pushups overall  *3,728*  \u00b7  :trophy: *yours*\n:dart: *Teammate H* is 2,636 behind you"
+        }
+      ]
+    }
+  ]
+}

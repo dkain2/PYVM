@@ -1,0 +1,201 @@
+{
+ "type": "modal",
+ "title": {
+  "type": "plain_text",
+  "text": "Crew Guide",
+  "emoji": true
+ },
+ "close": {
+  "type": "plain_text",
+  "text": "Close",
+  "emoji": true
+ },
+ "private_metadata": "{\"s\":\"commands\",\"f\":\"all\",\"j\":\"\",\"b\":\"\",\"tz\":\"\",\"n\":\"\"}",
+ "blocks": [
+  {
+   "type": "actions",
+   "block_id": "cg_act_1",
+   "elements": [
+    {
+     "type": "button",
+     "text": {
+      "type": "plain_text",
+      "text": ":house: Home",
+      "emoji": true
+     },
+     "action_id": "crewguide_open_home",
+     "value": "home"
+    },
+    {
+     "type": "button",
+     "text": {
+      "type": "plain_text",
+      "text": ":rocket: Start here",
+      "emoji": true
+     },
+     "action_id": "crewguide_open_start",
+     "value": "start"
+    },
+    {
+     "type": "button",
+     "text": {
+      "type": "plain_text",
+      "text": ":muscle: What to log",
+      "emoji": true
+     },
+     "action_id": "crewguide_open_log",
+     "value": "log"
+    },
+    {
+     "type": "button",
+     "text": {
+      "type": "plain_text",
+      "text": ":fire: Scoring",
+      "emoji": true
+     },
+     "action_id": "crewguide_open_score",
+     "value": "score"
+    }
+   ]
+  },
+  {
+   "type": "actions",
+   "block_id": "cg_act_2",
+   "elements": [
+    {
+     "type": "button",
+     "text": {
+      "type": "plain_text",
+      "text": ":sparkles: Big moments",
+      "emoji": true
+     },
+     "action_id": "crewguide_open_moments",
+     "value": "moments"
+    },
+    {
+     "type": "button",
+     "text": {
+      "type": "plain_text",
+      "text": ":bar_chart: Leaderboard",
+      "emoji": true
+     },
+     "action_id": "crewguide_open_leaderboard",
+     "value": "leaderboard"
+    },
+    {
+     "type": "button",
+     "text": {
+      "type": "plain_text",
+      "text": ":trophy: Journeys",
+      "emoji": true
+     },
+     "action_id": "crewguide_open_journeys",
+     "value": "journeys"
+    },
+    {
+     "type": "button",
+     "text": {
+      "type": "plain_text",
+      "text": ":calendar: The week",
+      "emoji": true
+     },
+     "action_id": "crewguide_open_week",
+     "value": "week"
+    }
+   ]
+  },
+  {
+   "type": "actions",
+   "block_id": "cg_act_3",
+   "elements": [
+    {
+     "type": "button",
+     "text": {
+      "type": "plain_text",
+      "text": ":video_game: Games",
+      "emoji": true
+     },
+     "action_id": "crewguide_open_play",
+     "value": "play"
+    },
+    {
+     "type": "button",
+     "text": {
+      "type": "plain_text",
+      "text": ":keyboard: Commands",
+      "emoji": true
+     },
+     "action_id": "crewguide_open_commands",
+     "value": "commands",
+     "style": "primary"
+    }
+   ]
+  },
+  {
+   "type": "header",
+   "block_id": "cg_head_1",
+   "text": {
+    "type": "plain_text",
+    "text": ":keyboard: Commands",
+    "emoji": true
+   },
+   "level": 2
+  },
+  {
+   "type": "section",
+   "block_id": "cg_sec_1",
+   "text": {
+    "type": "mrkdwn",
+    "text": ":bar_chart: */iprofile*\nYour own numbers: totals, personal bests, streaks, tiers and badges. Only you see it."
+   }
+  },
+  {
+   "type": "section",
+   "block_id": "cg_sec_2",
+   "text": {
+    "type": "mrkdwn",
+    "text": ":crossed_swords: */ichallenge*\nChallenge someone to hit a number. When one of their sessions reaches it, Spotter announces the answer to the channel."
+   }
+  },
+  {
+   "type": "section",
+   "block_id": "cg_sec_3",
+   "text": {
+    "type": "mrkdwn",
+    "text": ":spiral_calendar_pad: */ievent*\nA dated challenge. An organiser picks a window and some activities, people press Join, and every log inside the window counts towards that event's own boards."
+   }
+  },
+  {
+   "type": "section",
+   "block_id": "cg_sec_4",
+   "text": {
+    "type": "mrkdwn",
+    "text": ":pray: */igratitude*\nShare something you are grateful for. It is posted to the channel anonymously."
+   }
+  },
+  {
+   "type": "section",
+   "block_id": "cg_sec_5",
+   "text": {
+    "type": "mrkdwn",
+    "text": ":scales: */iweight*\nLog weight, body fat, muscle and meals, privately. Set a goal and Spotter celebrates when you hit it, without naming you unless you choose."
+   }
+  },
+  {
+   "type": "section",
+   "block_id": "cg_sec_6",
+   "text": {
+    "type": "mrkdwn",
+    "text": ":information_source: */info*\nThis guide. Type `iwelcome @name` in the channel to send someone a welcome button."
+   }
+  },
+  {
+   "type": "section",
+   "block_id": "cg_sec_7",
+   "text": {
+    "type": "mrkdwn",
+    "text": ":speech_balloon: *Ask Planky*\nMention Planky with a question."
+   }
+  }
+ ]
+}

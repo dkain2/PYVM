@@ -1,0 +1,69 @@
+{
+ "blocks": [
+  {
+   "type": "section",
+   "block_id": "cg_welcome",
+   "text": {
+    "type": "mrkdwn",
+    "text": "<@U9> welcome to the Crew! :wave:\nLog a plank, a walk or a page. Spotter counts it, cheers you on and keeps your streak.\n*Tap a button to start.*"
+   }
+  },
+  {
+   "type": "actions",
+   "block_id": "cg_act_1",
+   "elements": [
+    {
+     "type": "button",
+     "text": {
+      "type": "plain_text",
+      "text": ":rocket: Open the guide",
+      "emoji": true
+     },
+     "action_id": "crewguide_open_home",
+     "value": "home",
+     "style": "primary"
+    },
+    {
+     "type": "button",
+     "text": {
+      "type": "plain_text",
+      "text": "Start here",
+      "emoji": true
+     },
+     "action_id": "crewguide_open_start",
+     "value": "start"
+    },
+    {
+     "type": "button",
+     "text": {
+      "type": "plain_text",
+      "text": "What to log",
+      "emoji": true
+     },
+     "action_id": "crewguide_open_log",
+     "value": "log"
+    },
+    {
+     "type": "button",
+     "text": {
+      "type": "plain_text",
+      "text": "How you score",
+      "emoji": true
+     },
+     "action_id": "crewguide_open_score",
+     "value": "score"
+    }
+   ]
+  },
+  {
+   "type": "context",
+   "block_id": "cg_ctx_1",
+   "elements": [
+    {
+     "type": "mrkdwn",
+     "text": "Type /info any time to open it again."
+    }
+   ]
+  }
+ ]
+}

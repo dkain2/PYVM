@@ -1,0 +1,821 @@
+{
+ "type": "modal",
+ "title": {
+  "type": "plain_text",
+  "text": "Crew Guide",
+  "emoji": true
+ },
+ "close": {
+  "type": "plain_text",
+  "text": "Close",
+  "emoji": true
+ },
+ "private_metadata": "{\"s\":\"home\",\"f\":\"all\",\"j\":\"\",\"b\":\"\",\"tz\":\"\",\"n\":\"\"}",
+ "blocks": [
+  {
+   "type": "header",
+   "block_id": "cg_head_1",
+   "text": {
+    "type": "plain_text",
+    "text": "Welcome to the Crew",
+    "emoji": true
+   },
+   "level": 1
+  },
+  {
+   "type": "context",
+   "block_id": "cg_ctx_1",
+   "elements": [
+    {
+     "type": "mrkdwn",
+     "text": ":plank-3: Spotter counts what you do, cheers you on and keeps the score."
+    }
+   ]
+  },
+  {
+   "type": "layout",
+   "block_id": "cg_tiles_1",
+   "label": "How it works",
+   "is_label_visible": false,
+   "grid_lines": "outer",
+   "rows": [
+    {
+     "items": [
+      {
+       "block": {
+        "type": "section",
+        "block_id": "cg_tile_1",
+        "text": {
+         "type": "mrkdwn",
+         "text": "*:writing_hand: Log it*\nType a word and a number\n_isteps 8000_"
+        }
+       },
+       "width": "standard",
+       "horizontal_alignment": "center"
+      },
+      {
+       "block": {
+        "type": "section",
+        "block_id": "cg_tile_2",
+        "text": {
+         "type": "mrkdwn",
+         "text": "*:speech_balloon: Get a reply*\nSpotter answers in a thread\n_your streak, tier and any record_"
+        }
+       },
+       "width": "standard",
+       "horizontal_alignment": "center"
+      },
+      {
+       "block": {
+        "type": "section",
+        "block_id": "cg_tile_3",
+        "text": {
+         "type": "mrkdwn",
+         "text": "*:fire: Keep going*\nStreaks, tiers and badges\n_and a walk round the world_"
+        }
+       },
+       "width": "standard",
+       "horizontal_alignment": "center"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "type": "context",
+   "block_id": "cg_ctx_2",
+   "elements": [
+    {
+     "type": "mrkdwn",
+     "text": "28 things to log  ·  10-rung tier ladders  ·  23 badges  ·  a 40,636 km walk round the world"
+    }
+   ]
+  },
+  {
+   "type": "divider",
+   "block_id": "cg_div_1"
+  },
+  {
+   "type": "header",
+   "block_id": "cg_head_2",
+   "text": {
+    "type": "plain_text",
+    "text": ":rocket: Your first log",
+    "emoji": true
+   },
+   "level": 2
+  },
+  {
+   "type": "section",
+   "block_id": "cg_sec_1",
+   "text": {
+    "type": "mrkdwn",
+    "text": ":one: *Pick a word*   every activity has one: `isteps` `iplanked` `iyoga` `iread` and the rest of the menu\n:two: *Add a number*   `isteps 8000` · `iplanked 90` · `iyoga 20`\n:three: *Post it in the channel*   Spotter reacts at once, then answers in the thread"
+   }
+  },
+  {
+   "type": "header",
+   "block_id": "cg_head_3",
+   "text": {
+    "type": "plain_text",
+    "text": "Good to know",
+    "emoji": true
+   },
+   "level": 2
+  },
+  {
+   "type": "section",
+   "block_id": "cg_sec_2",
+   "text": {
+    "type": "mrkdwn",
+    "text": ":busts_in_silhouette: *Several at once*   `isteps 8000 and iyoga 20`\n:ballot_box_with_check: *Sets*   `ipushup 20, 20, 25`: list each set and Spotter adds them up (planks, pullups, pushups and squats)\n:calendar: *Another day*   `iplanked 60 yesterday`, `on monday`, `3 days ago` or a date. No limit on how far back, and it never disturbs a streak\n:scroll: *Catching up*   one line per day, each with its date, in a single message\n:question: *No number?*   Spotter asks you in the thread\n:heavy_plus_sign: *Twice in a day*   the second log adds to the day"
+   }
+  },
+  {
+   "type": "context",
+   "block_id": "cg_ctx_3",
+   "elements": [
+    {
+     "type": "mrkdwn",
+     "text": "Your day follows your Slack time zone. A message over 600 characters is not read as a log, so keep it short."
+    }
+   ]
+  },
+  {
+   "type": "divider",
+   "block_id": "cg_div_2"
+  },
+  {
+   "type": "section",
+   "block_id": "cg_sec_3",
+   "text": {
+    "type": "mrkdwn",
+    "text": "*:seedling: Getting started*   🏅 Completed\n▰▰▰▰▰▰▰▰▰▰  4 / 4\n✅ Log your first activity\n✅ Log on 3 different days\n✅ Try 3 different activities\n✅ Reach 5 working days in a row"
+   }
+  },
+  {
+   "type": "divider",
+   "block_id": "cg_div_3"
+  },
+  {
+   "type": "header",
+   "block_id": "cg_head_4",
+   "text": {
+    "type": "plain_text",
+    "text": ":muscle: What you can log",
+    "emoji": true
+   },
+   "level": 2
+  },
+  {
+   "type": "section",
+   "block_id": "cg_sec_4",
+   "text": {
+    "type": "mrkdwn",
+    "text": "*:muscle: Strength*\n:plank-3: `ipushup`   Pushup · reps\n:muscle: `ipullup`   Pullup · reps\n:leg: `isquat`   Squat · reps\n:weight_lifter: `iworkout`   Workout · minutes\n:plank-4: `iplanked`   Plank · seconds"
+   }
+  },
+  {
+   "type": "section",
+   "block_id": "cg_sec_5",
+   "text": {
+    "type": "mrkdwn",
+    "text": "*:runner: Endurance*\n:runner: `irun`   Run · minutes\n:swimmer: `iswam`   Swim · minutes\n:heartpulse: `icardio`   Cardio · minutes\n:bicyclist::skin-tone-4: `icycle`   Cycling · minutes"
+   }
+  },
+  {
+   "type": "section",
+   "block_id": "cg_sec_6",
+   "text": {
+    "type": "mrkdwn",
+    "text": "*:athletic_shoe: Daily habits*\n:athletic_shoe: `isteps`   Steps\n:stairs: `istairs`   Stairs · flights\n:dancer: `idance`   Dance · minutes\n:books: `iread`   Reading · pages\n:droplet: `ihydrate`   Hydration · glasses\n:sleeping: `isleep`   Sleep · hours\n:bulb: `ilearn`   Learning · minutes\n:empty_battery: `ifast`   Fasting · hours\n:cold_face: `icoldshower`   Cold Shower"
+   }
+  },
+  {
+   "type": "section",
+   "block_id": "cg_sec_7",
+   "text": {
+    "type": "mrkdwn",
+    "text": "*:lotus: Stillness &amp; making*\n:person_in_lotus_position: `iyoga`   Yoga · minutes\n:brain: `imeditate`   Meditation · minutes\n:crescent_moon: `isolitude`   Solitude · minutes\n:writing_hand: `ijournal`   Journaling · minutes\n:lower_left_fountain_pen: `iwrite`   Writing · pages\n:wind_blowing_face: `iprayanam`   Pranayama · minutes\n:winter_singing: `ichant`   Chanting · minutes\n:eye: `eyepushups`   Eye Pushups · minutes\n:pencil2: `isketch`   Sketching · minutes\n:art: `ipaint`   Painting · minutes"
+   }
+  },
+  {
+   "type": "context",
+   "block_id": "cg_ctx_4",
+   "elements": [
+    {
+     "type": "mrkdwn",
+     "text": "Also works: `ibootcamp` and `ipilates` (workout), `iplank` (plank), `iwalk` (steps)"
+    }
+   ]
+  },
+  {
+   "type": "context",
+   "block_id": "cg_ctx_5",
+   "elements": [
+    {
+     "type": "mrkdwn",
+     "text": "Cold shower: each post counts as one, no number needed.   No tier ladder, tracked but not ranked: hydration, learning, sleep and solitude."
+    }
+   ]
+  },
+  {
+   "type": "divider",
+   "block_id": "cg_div_4"
+  },
+  {
+   "type": "header",
+   "block_id": "cg_head_5",
+   "text": {
+    "type": "plain_text",
+    "text": ":fire: How you score",
+    "emoji": true
+   },
+   "level": 2
+  },
+  {
+   "type": "section",
+   "block_id": "cg_sec_8",
+   "text": {
+    "type": "mrkdwn",
+    "text": ":fire: *Streaks*\nWorking days in a row, counted for each activity. Weekends never break a streak and never add to it. Spotter celebrates streaks of 7 · 14 · 21 · 30 · 50 · 100 days."
+   }
+  },
+  {
+   "type": "section",
+   "block_id": "cg_sec_9",
+   "text": {
+    "type": "mrkdwn",
+    "text": ":snowflake: *Freezes*\nReaching a new tier earns a freeze. If your next log comes after one missed working day, the freeze covers it and the streak carries on. Without one the streak starts again at 1, and Spotter just welcomes you back."
+   }
+  },
+  {
+   "type": "section",
+   "block_id": "cg_sec_10",
+   "text": {
+    "type": "mrkdwn",
+    "text": ":trophy: *Tiers*\n24 activities have a 10-rung ladder, set by everything you have ever logged. Tiers only go up."
+   }
+  },
+  {
+   "type": "section",
+   "block_id": "cg_sec_11",
+   "text": {
+    "type": "mrkdwn",
+    "text": "*Steps*   First Thousand → Step Committed → Fifty Thousand Strong → Lakh Club → Quarter-Million Strider → Five Lakh Legacy → Millionaire Steps → Two Million Titan → Half-Crore Hero → Crore Crusher\n*Pushup*   First Push → Building Force → Ground Punisher → Iron Will → Steel Nerve → Chest of Steel → The Unbroken → The Feared → Obsidian Force → The Floor Fears You"
+   }
+  },
+  {
+   "type": "section",
+   "block_id": "cg_sec_12",
+   "text": {
+    "type": "mrkdwn",
+    "text": ":calendar: *Filling in a day*\nA late log adds to your totals and your tiers, but never disturbs a streak that has moved on."
+   }
+  },
+  {
+   "type": "context",
+   "block_id": "cg_ctx_6",
+   "elements": [
+    {
+     "type": "mrkdwn",
+     "text": "A day is your day: Spotter uses your Slack time zone."
+    }
+   ]
+  },
+  {
+   "type": "divider",
+   "block_id": "cg_div_5"
+  },
+  {
+   "type": "header",
+   "block_id": "cg_head_6",
+   "text": {
+    "type": "plain_text",
+    "text": ":sparkles: Big moments",
+    "emoji": true
+   },
+   "level": 2
+  },
+  {
+   "type": "section",
+   "block_id": "cg_sec_13",
+   "text": {
+    "type": "mrkdwn",
+    "text": ":crown: *Records*\nSpotter watches four: the channel's best single day, the channel's best single set (planks, pullups, pushups and squats), your best day and your best set. Break the channel's and everyone hears about it, with a banner.\nThe quiet practices (chanting, eye pushups, journaling, meditation, painting, pranayama, sketching, solitude, writing and yoga) get their records noted gently: no trophy, no margin."
+   }
+  },
+  {
+   "type": "section",
+   "block_id": "cg_sec_14",
+   "text": {
+    "type": "mrkdwn",
+    "text": ":star2: *Golden logs*\nAbout 1 log in 17 turns golden. It is a surprise, and never twice within 7 days."
+   }
+  },
+  {
+   "type": "section",
+   "block_id": "cg_sec_15",
+   "text": {
+    "type": "mrkdwn",
+    "text": ":tada: *Milestones*\nYour own round numbers are celebrated the moment you pass them: 100 pushups, 50,000 steps, 3 hours of yoga. The first takes about a week of doing it, and the ladder never runs out.\nThe channel has milestones too: steps every 250,000, pushups every 1,000 and planks every hour. Anything else gets them once 4 people do it."
+   }
+  },
+  {
+   "type": "section",
+   "block_id": "cg_sec_16",
+   "text": {
+    "type": "mrkdwn",
+    "text": ":medal: *Badges*\n23 badges in 10 families, earned by showing up and never by volume. See My journeys."
+   }
+  },
+  {
+   "type": "section",
+   "block_id": "cg_sec_17",
+   "text": {
+    "type": "mrkdwn",
+    "text": ":sparkles: *Reactions*\nEvery log gets an emoji straight away. Extra ones for a 10,000-step day (and 15,000 · 20,000 · 25,000), a record, a badge, a golden log, a log between 11pm and 4am (night owls) or 4am and 7am (early birds)."
+   }
+  },
+  {
+   "type": "header",
+   "block_id": "cg_head_7",
+   "text": {
+    "type": "plain_text",
+    "text": ":earth_africa: The Great Walk",
+    "emoji": true
+   },
+   "level": 2
+  },
+  {
+   "type": "layout",
+   "block_id": "cg_tiles_2",
+   "label": "The Great Walk",
+   "is_label_visible": false,
+   "grid_lines": "outer",
+   "rows": [
+    {
+     "items": [
+      {
+       "block": {
+        "type": "section",
+        "block_id": "cg_tile_4",
+        "text": {
+         "type": "mrkdwn",
+         "text": "*:round_pushpin: 20*\ncities on the way\n_and back to the start_"
+        }
+       },
+       "width": "standard",
+       "horizontal_alignment": "center"
+      },
+      {
+       "block": {
+        "type": "section",
+        "block_id": "cg_tile_5",
+        "text": {
+         "type": "mrkdwn",
+         "text": "*:globe_with_meridians: 40,636 km*\nround the world"
+        }
+       },
+       "width": "standard",
+       "horizontal_alignment": "center"
+      },
+      {
+       "block": {
+        "type": "section",
+        "block_id": "cg_tile_6",
+        "text": {
+         "type": "mrkdwn",
+         "text": "*:athletic_shoe: 56.8 million*\nsteps for one lap\n_at 0.715 m a step_"
+        }
+       },
+       "width": "standard",
+       "horizontal_alignment": "center"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "type": "section",
+   "block_id": "cg_sec_18",
+   "text": {
+    "type": "mrkdwn",
+    "text": "Everyone's steps are added together and walked round the world. Nobody is ranked. When the crew reaches a stop, the Friday post says so.\nMountain View → Las Vegas → the Grand Canyon → Denver → Chicago → New York → Reykjavik → London → Paris → Rome → Cairo → Dubai → Mumbai → Delhi → Bengaluru → Bangkok → Singapore → Hong Kong → Tokyo → Honolulu → Mountain View"
+   }
+  },
+  {
+   "type": "divider",
+   "block_id": "cg_div_6"
+  },
+  {
+   "type": "header",
+   "block_id": "cg_head_8",
+   "text": {
+    "type": "plain_text",
+    "text": ":trophy: My journeys",
+    "emoji": true
+   },
+   "level": 2
+  },
+  {
+   "type": "context",
+   "block_id": "cg_ctx_7",
+   "elements": [
+    {
+     "type": "mrkdwn",
+     "text": "Badges are earned by showing up (streaks, steady weeks, perfect weeks, variety), never by volume."
+    }
+   ]
+  },
+  {
+   "type": "context",
+   "block_id": "cg_ctx_8",
+   "elements": [
+    {
+     "type": "mrkdwn",
+     "text": "Nothing to do but show up."
+    }
+   ]
+  },
+  {
+   "type": "data_visualization",
+   "block_id": "cg_chart_1",
+   "title": "Days you logged, last 12 weeks",
+   "chart": {
+    "type": "bar",
+    "series": [
+     {
+      "name": "Days",
+      "data": [
+       {
+        "label": "28 Sep",
+        "value": 0
+       },
+       {
+        "label": "5 Oct",
+        "value": 0
+       },
+       {
+        "label": "12 Oct",
+        "value": 0
+       },
+       {
+        "label": "19 Oct",
+        "value": 0
+       },
+       {
+        "label": "26 Oct",
+        "value": 0
+       },
+       {
+        "label": "2 Nov",
+        "value": 0
+       },
+       {
+        "label": "9 Nov",
+        "value": 0
+       },
+       {
+        "label": "16 Nov",
+        "value": 4
+       },
+       {
+        "label": "23 Nov",
+        "value": 5
+       },
+       {
+        "label": "30 Nov",
+        "value": 5
+       },
+       {
+        "label": "7 Dec",
+        "value": 5
+       },
+       {
+        "label": "14 Dec",
+        "value": 4
+       }
+      ]
+     }
+    ],
+    "axis_config": {
+     "categories": [
+      "28 Sep",
+      "5 Oct",
+      "12 Oct",
+      "19 Oct",
+      "26 Oct",
+      "2 Nov",
+      "9 Nov",
+      "16 Nov",
+      "23 Nov",
+      "30 Nov",
+      "7 Dec",
+      "14 Dec"
+     ],
+     "x_label": "Week of",
+     "y_label": "Days"
+    }
+   }
+  },
+  {
+   "type": "divider",
+   "block_id": "cg_div_7"
+  },
+  {
+   "type": "section",
+   "block_id": "cg_sec_19",
+   "text": {
+    "type": "mrkdwn",
+    "text": "*:fire: Streak Builder*   🟢 Live\n▰▰▰▰▰▰▰▰▱▱  3 / 4\n✅ Five in a Row\n✅ Two Weeks Strong\n✅ Month of Momentum\n⬜ Unstoppable\n_Now 23 working days in a row · next: logged on 50 working days in a row_"
+   }
+  },
+  {
+   "type": "divider",
+   "block_id": "cg_div_8"
+  },
+  {
+   "type": "section",
+   "block_id": "cg_sec_20",
+   "text": {
+    "type": "mrkdwn",
+    "text": "*:jigsaw: All-Rounder*   🟢 Live\n▰▰▰▰▰▱▱▱▱▱  1 / 2\n✅ All-Rounder\n⬜ Renaissance\n_next: 5 different activities in one week_"
+   }
+  },
+  {
+   "type": "divider",
+   "block_id": "cg_div_9"
+  },
+  {
+   "type": "section",
+   "block_id": "cg_sec_21",
+   "text": {
+    "type": "mrkdwn",
+    "text": "*:white_check_mark: Perfect Weeks*   🟢 Live\n▰▰▰▱▱▱▱▱▱▱  1 / 3\n✅ Perfect Week\n⬜ Four Perfect Weeks\n⬜ Twelve Perfect Weeks\n_next: four weeks with every working day logged_"
+   }
+  },
+  {
+   "type": "divider",
+   "block_id": "cg_div_10"
+  },
+  {
+   "type": "section",
+   "block_id": "cg_sec_22",
+   "text": {
+    "type": "mrkdwn",
+    "text": "*:repeat: Habit Builder*   🟢 Live\n▰▰▱▱▱▱▱▱▱▱  1 / 4\n✅ Habit Forming\n⬜ Eight-Week Rhythm\n⬜ Quarter Strong\n⬜ Half-Year Regular\n_Now 5 weeks in a row · next: logged in 8 weeks in a row_"
+   }
+  },
+  {
+   "type": "divider",
+   "block_id": "cg_div_11"
+  },
+  {
+   "type": "section",
+   "block_id": "cg_sec_23",
+   "text": {
+    "type": "mrkdwn",
+    "text": "*:compass: Explorer*   🟢 Live\n▱▱▱▱▱▱▱▱▱▱  0 / 3\n⬜ Explorer\n⬜ Adventurer\n⬜ Trailblazer\n_Now 3 activities tried · next: tried 5 different activities_"
+   }
+  },
+  {
+   "type": "divider",
+   "block_id": "cg_div_12"
+  },
+  {
+   "type": "section",
+   "block_id": "cg_sec_24",
+   "text": {
+    "type": "mrkdwn",
+    "text": "*:calendar: Month Mover*   🟢 Live\n▱▱▱▱▱▱▱▱▱▱  0 / 2\n⬜ Month Strong\n⬜ Full Month\n_Now 13 days this month · next: logged on 15 days in one month_"
+   }
+  },
+  {
+   "type": "divider",
+   "block_id": "cg_div_13"
+  },
+  {
+   "type": "section",
+   "block_id": "cg_sec_25",
+   "text": {
+    "type": "mrkdwn",
+    "text": "*:sunny: Weekend Warrior*   ⚪ Not started\n▱▱▱▱▱▱▱▱▱▱  0 / 2\n⬜ Weekend Warrior\n⬜ Weekend Regular\n_next: logged on both Saturday and Sunday_"
+   }
+  },
+  {
+   "type": "divider",
+   "block_id": "cg_div_14"
+  },
+  {
+   "type": "section",
+   "block_id": "cg_sec_26",
+   "text": {
+    "type": "mrkdwn",
+    "text": "*:trident: Triple Threat*   ⚪ Not started\n▱▱▱▱▱▱▱▱▱▱  0 / 1\n⬜ Triple Threat\n_next: steps, pushups and plank all in one week_"
+   }
+  },
+  {
+   "type": "divider",
+   "block_id": "cg_div_15"
+  },
+  {
+   "type": "section",
+   "block_id": "cg_sec_27",
+   "text": {
+    "type": "mrkdwn",
+    "text": "*:seedling: Getting started*   🏅 Completed\n▰▰▰▰▰▰▰▰▰▰  4 / 4\n✅ Log your first activity\n✅ Log on 3 different days\n✅ Try 3 different activities\n✅ Reach 5 working days in a row"
+   }
+  },
+  {
+   "type": "divider",
+   "block_id": "cg_div_16"
+  },
+  {
+   "type": "header",
+   "block_id": "cg_head_9",
+   "text": {
+    "type": "plain_text",
+    "text": ":calendar: The week",
+    "emoji": true
+   },
+   "level": 2
+  },
+  {
+   "type": "section",
+   "block_id": "cg_sec_28",
+   "text": {
+    "type": "mrkdwn",
+    "text": ":dart: *Monday: weekly challenges*\nOne goal for each activity the crew logs and two for each game, each with an Accept button. Goals come from what the crew really does, so the first level (about 70% of a typical week) is comfortably within reach. Accept it, log as usual, and Spotter tells you when you clear it."
+   }
+  },
+  {
+   "type": "section",
+   "block_id": "cg_sec_29",
+   "text": {
+    "type": "mrkdwn",
+    "text": ":bar_chart: *Boards*\nA leaderboard for each activity and each game, with rank changes and trends. The Great Walk gets a dashboard instead, with nobody ranked."
+   }
+  },
+  {
+   "type": "section",
+   "block_id": "cg_sec_30",
+   "text": {
+    "type": "mrkdwn",
+    "text": ":newspaper: *Friday: the week in one post*\nA headline, the numbers, first logs, comebacks, personal bests, every badge earned, who showed up when, one top contributor for each activity (the count starts from zero every week) and the next milestone. No all-time league table."
+   }
+  },
+  {
+   "type": "section",
+   "block_id": "cg_sec_31",
+   "text": {
+    "type": "mrkdwn",
+    "text": ":sunrise: *Every morning*\nA short nudge about one activity, ending with the exact word to log it, and a Take a break row of game buttons."
+   }
+  },
+  {
+   "type": "section",
+   "block_id": "cg_sec_32",
+   "text": {
+    "type": "mrkdwn",
+    "text": ":book: *Story Relay*\nOne true story a week. Monday to Thursday a chapter arrives with two plot twists to pick from; on Friday you read the story the team built, and how it really ended."
+   }
+  },
+  {
+   "type": "context",
+   "block_id": "cg_ctx_9",
+   "elements": [
+    {
+     "type": "mrkdwn",
+     "text": "Once a month there is also an email with the crew's month: people active, check-ins and the Great Walk map."
+    }
+   ]
+  },
+  {
+   "type": "divider",
+   "block_id": "cg_div_17"
+  },
+  {
+   "type": "header",
+   "block_id": "cg_head_10",
+   "text": {
+    "type": "plain_text",
+    "text": ":video_game: Games",
+    "emoji": true
+   },
+   "level": 2
+  },
+  {
+   "type": "section",
+   "block_id": "cg_sec_33",
+   "text": {
+    "type": "mrkdwn",
+    "text": ":brain: *iMemory*   `imemory`\nA short-term memory game in a thread. Watch the list of words, then say whether a word was on it. The list grows as you get it right.\n`imemoryimage` plays it with emoji pictures, `imatch` is a pairs game."
+   }
+  },
+  {
+   "type": "section",
+   "block_id": "cg_sec_34",
+   "text": {
+    "type": "mrkdwn",
+    "text": ":1234: *iMath*   `iadd` `isub` `imultiple` `iaverage` `idivide`\nTap the right answer before the clock runs out. Every right answer makes the next one harder. Add `daily` for today's shared set: `iadd daily`."
+   }
+  },
+  {
+   "type": "section",
+   "block_id": "cg_sec_35",
+   "text": {
+    "type": "mrkdwn",
+    "text": ":wind_blowing_face: *iBoxBreath*   `iboxbreath`\nA guided breathing session in a thread, logged as pranayama minutes."
+   }
+  },
+  {
+   "type": "section",
+   "block_id": "cg_sec_36",
+   "text": {
+    "type": "mrkdwn",
+    "text": ":game_die: *Tambola*   `itambola`\nThe classic numbers game, played in the channel with your own ticket. Start one by typing the word, or from the DiceUp home tab."
+   }
+  },
+  {
+   "type": "context",
+   "block_id": "cg_ctx_10",
+   "elements": [
+    {
+     "type": "mrkdwn",
+     "text": "Games have their own boards and weekly goals too."
+    }
+   ]
+  },
+  {
+   "type": "divider",
+   "block_id": "cg_div_18"
+  },
+  {
+   "type": "header",
+   "block_id": "cg_head_11",
+   "text": {
+    "type": "plain_text",
+    "text": ":keyboard: Commands",
+    "emoji": true
+   },
+   "level": 2
+  },
+  {
+   "type": "section",
+   "block_id": "cg_sec_37",
+   "text": {
+    "type": "mrkdwn",
+    "text": ":bar_chart: */iprofile*\nYour own numbers: totals, personal bests, streaks, tiers and badges. Only you see it."
+   }
+  },
+  {
+   "type": "section",
+   "block_id": "cg_sec_38",
+   "text": {
+    "type": "mrkdwn",
+    "text": ":crossed_swords: */ichallenge*\nChallenge someone to hit a number. When one of their sessions reaches it, Spotter announces the answer to the channel."
+   }
+  },
+  {
+   "type": "section",
+   "block_id": "cg_sec_39",
+   "text": {
+    "type": "mrkdwn",
+    "text": ":spiral_calendar_pad: */ievent*\nA dated challenge. An organiser picks a window and some activities, people press Join, and every log inside the window counts towards that event's own boards."
+   }
+  },
+  {
+   "type": "section",
+   "block_id": "cg_sec_40",
+   "text": {
+    "type": "mrkdwn",
+    "text": ":pray: */igratitude*\nShare something you are grateful for. It is posted to the channel anonymously."
+   }
+  },
+  {
+   "type": "section",
+   "block_id": "cg_sec_41",
+   "text": {
+    "type": "mrkdwn",
+    "text": ":scales: */iweight*\nLog weight, body fat, muscle and meals, privately. Set a goal and Spotter celebrates when you hit it, without naming you unless you choose."
+   }
+  },
+  {
+   "type": "section",
+   "block_id": "cg_sec_42",
+   "text": {
+    "type": "mrkdwn",
+    "text": ":information_source: */info*\nThis guide. Type `iwelcome @name` in the channel to send someone a welcome button."
+   }
+  },
+  {
+   "type": "section",
+   "block_id": "cg_sec_43",
+   "text": {
+    "type": "mrkdwn",
+    "text": ":speech_balloon: *Ask Planky*\nMention Planky with a question."
+   }
+  }
+ ]
+}

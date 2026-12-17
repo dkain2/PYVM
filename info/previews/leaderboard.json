@@ -1,0 +1,501 @@
+{
+ "type": "modal",
+ "title": {
+  "type": "plain_text",
+  "text": "Crew Guide",
+  "emoji": true
+ },
+ "close": {
+  "type": "plain_text",
+  "text": "Close",
+  "emoji": true
+ },
+ "private_metadata": "{\"s\":\"leaderboard\",\"f\":\"all\",\"j\":\"\",\"b\":\"\",\"tz\":\"\",\"n\":\"\"}",
+ "blocks": [
+  {
+   "type": "actions",
+   "block_id": "cg_act_1",
+   "elements": [
+    {
+     "type": "button",
+     "text": {
+      "type": "plain_text",
+      "text": ":house: Home",
+      "emoji": true
+     },
+     "action_id": "crewguide_open_home",
+     "value": "home"
+    },
+    {
+     "type": "button",
+     "text": {
+      "type": "plain_text",
+      "text": ":rocket: Start here",
+      "emoji": true
+     },
+     "action_id": "crewguide_open_start",
+     "value": "start"
+    },
+    {
+     "type": "button",
+     "text": {
+      "type": "plain_text",
+      "text": ":muscle: What to log",
+      "emoji": true
+     },
+     "action_id": "crewguide_open_log",
+     "value": "log"
+    },
+    {
+     "type": "button",
+     "text": {
+      "type": "plain_text",
+      "text": ":fire: Scoring",
+      "emoji": true
+     },
+     "action_id": "crewguide_open_score",
+     "value": "score"
+    }
+   ]
+  },
+  {
+   "type": "actions",
+   "block_id": "cg_act_2",
+   "elements": [
+    {
+     "type": "button",
+     "text": {
+      "type": "plain_text",
+      "text": ":sparkles: Big moments",
+      "emoji": true
+     },
+     "action_id": "crewguide_open_moments",
+     "value": "moments"
+    },
+    {
+     "type": "button",
+     "text": {
+      "type": "plain_text",
+      "text": ":bar_chart: Leaderboard",
+      "emoji": true
+     },
+     "action_id": "crewguide_open_leaderboard",
+     "value": "leaderboard",
+     "style": "primary"
+    },
+    {
+     "type": "button",
+     "text": {
+      "type": "plain_text",
+      "text": ":trophy: Journeys",
+      "emoji": true
+     },
+     "action_id": "crewguide_open_journeys",
+     "value": "journeys"
+    },
+    {
+     "type": "button",
+     "text": {
+      "type": "plain_text",
+      "text": ":calendar: The week",
+      "emoji": true
+     },
+     "action_id": "crewguide_open_week",
+     "value": "week"
+    }
+   ]
+  },
+  {
+   "type": "actions",
+   "block_id": "cg_act_3",
+   "elements": [
+    {
+     "type": "button",
+     "text": {
+      "type": "plain_text",
+      "text": ":video_game: Games",
+      "emoji": true
+     },
+     "action_id": "crewguide_open_play",
+     "value": "play"
+    },
+    {
+     "type": "button",
+     "text": {
+      "type": "plain_text",
+      "text": ":keyboard: Commands",
+      "emoji": true
+     },
+     "action_id": "crewguide_open_commands",
+     "value": "commands"
+    }
+   ]
+  },
+  {
+   "type": "header",
+   "block_id": "cg_head_1",
+   "text": {
+    "type": "plain_text",
+    "text": ":bar_chart: Leaderboards",
+    "emoji": true
+   },
+   "level": 2
+  },
+  {
+   "type": "context",
+   "block_id": "cg_ctx_1",
+   "elements": [
+    {
+     "type": "mrkdwn",
+     "text": "Pick an activity: its board shows the current leader, this week's top 3 and the standings."
+    }
+   ]
+  },
+  {
+   "type": "section",
+   "block_id": "cg_sec_1",
+   "text": {
+    "type": "mrkdwn",
+    "text": "*:muscle: Strength*"
+   }
+  },
+  {
+   "type": "actions",
+   "block_id": "cg_act_4",
+   "elements": [
+    {
+     "type": "button",
+     "text": {
+      "type": "plain_text",
+      "text": ":plank-3: Pushup",
+      "emoji": true
+     },
+     "action_id": "crewguide_board_ipushup",
+     "value": "ipushup"
+    },
+    {
+     "type": "button",
+     "text": {
+      "type": "plain_text",
+      "text": ":muscle: Pullup",
+      "emoji": true
+     },
+     "action_id": "crewguide_board_ipullup",
+     "value": "ipullup"
+    },
+    {
+     "type": "button",
+     "text": {
+      "type": "plain_text",
+      "text": ":leg: Squat",
+      "emoji": true
+     },
+     "action_id": "crewguide_board_isquat",
+     "value": "isquat"
+    },
+    {
+     "type": "button",
+     "text": {
+      "type": "plain_text",
+      "text": ":weight_lifter: Workout",
+      "emoji": true
+     },
+     "action_id": "crewguide_board_iworkout",
+     "value": "iworkout"
+    },
+    {
+     "type": "button",
+     "text": {
+      "type": "plain_text",
+      "text": ":plank-4: Plank",
+      "emoji": true
+     },
+     "action_id": "crewguide_board_iplanked",
+     "value": "iplanked"
+    }
+   ]
+  },
+  {
+   "type": "section",
+   "block_id": "cg_sec_2",
+   "text": {
+    "type": "mrkdwn",
+    "text": "*:runner: Endurance*"
+   }
+  },
+  {
+   "type": "actions",
+   "block_id": "cg_act_5",
+   "elements": [
+    {
+     "type": "button",
+     "text": {
+      "type": "plain_text",
+      "text": ":runner: Run",
+      "emoji": true
+     },
+     "action_id": "crewguide_board_irun",
+     "value": "irun"
+    },
+    {
+     "type": "button",
+     "text": {
+      "type": "plain_text",
+      "text": ":swimmer: Swim",
+      "emoji": true
+     },
+     "action_id": "crewguide_board_iswam",
+     "value": "iswam"
+    },
+    {
+     "type": "button",
+     "text": {
+      "type": "plain_text",
+      "text": ":heartpulse: Cardio",
+      "emoji": true
+     },
+     "action_id": "crewguide_board_icardio",
+     "value": "icardio"
+    },
+    {
+     "type": "button",
+     "text": {
+      "type": "plain_text",
+      "text": ":bicyclist::skin-tone-4: Cycling",
+      "emoji": true
+     },
+     "action_id": "crewguide_board_icycle",
+     "value": "icycle"
+    }
+   ]
+  },
+  {
+   "type": "section",
+   "block_id": "cg_sec_3",
+   "text": {
+    "type": "mrkdwn",
+    "text": "*:athletic_shoe: Daily habits*"
+   }
+  },
+  {
+   "type": "actions",
+   "block_id": "cg_act_6",
+   "elements": [
+    {
+     "type": "button",
+     "text": {
+      "type": "plain_text",
+      "text": ":athletic_shoe: Steps",
+      "emoji": true
+     },
+     "action_id": "crewguide_board_isteps",
+     "value": "isteps"
+    },
+    {
+     "type": "button",
+     "text": {
+      "type": "plain_text",
+      "text": ":stairs: Stairs",
+      "emoji": true
+     },
+     "action_id": "crewguide_board_istairs",
+     "value": "istairs"
+    },
+    {
+     "type": "button",
+     "text": {
+      "type": "plain_text",
+      "text": ":dancer: Dance",
+      "emoji": true
+     },
+     "action_id": "crewguide_board_idance",
+     "value": "idance"
+    },
+    {
+     "type": "button",
+     "text": {
+      "type": "plain_text",
+      "text": ":books: Reading",
+      "emoji": true
+     },
+     "action_id": "crewguide_board_iread",
+     "value": "iread"
+    },
+    {
+     "type": "button",
+     "text": {
+      "type": "plain_text",
+      "text": ":droplet: Hydration",
+      "emoji": true
+     },
+     "action_id": "crewguide_board_ihydrate",
+     "value": "ihydrate"
+    },
+    {
+     "type": "button",
+     "text": {
+      "type": "plain_text",
+      "text": ":sleeping: Sleep",
+      "emoji": true
+     },
+     "action_id": "crewguide_board_isleep",
+     "value": "isleep"
+    },
+    {
+     "type": "button",
+     "text": {
+      "type": "plain_text",
+      "text": ":bulb: Learning",
+      "emoji": true
+     },
+     "action_id": "crewguide_board_ilearn",
+     "value": "ilearn"
+    },
+    {
+     "type": "button",
+     "text": {
+      "type": "plain_text",
+      "text": ":empty_battery: Fasting",
+      "emoji": true
+     },
+     "action_id": "crewguide_board_ifast",
+     "value": "ifast"
+    },
+    {
+     "type": "button",
+     "text": {
+      "type": "plain_text",
+      "text": ":cold_face: Cold Shower",
+      "emoji": true
+     },
+     "action_id": "crewguide_board_icoldshower",
+     "value": "icoldshower"
+    }
+   ]
+  },
+  {
+   "type": "section",
+   "block_id": "cg_sec_4",
+   "text": {
+    "type": "mrkdwn",
+    "text": "*:lotus: Stillness &amp; making*"
+   }
+  },
+  {
+   "type": "actions",
+   "block_id": "cg_act_7",
+   "elements": [
+    {
+     "type": "button",
+     "text": {
+      "type": "plain_text",
+      "text": ":person_in_lotus_position: Yoga",
+      "emoji": true
+     },
+     "action_id": "crewguide_board_iyoga",
+     "value": "iyoga"
+    },
+    {
+     "type": "button",
+     "text": {
+      "type": "plain_text",
+      "text": ":brain: Meditation",
+      "emoji": true
+     },
+     "action_id": "crewguide_board_imeditate",
+     "value": "imeditate"
+    },
+    {
+     "type": "button",
+     "text": {
+      "type": "plain_text",
+      "text": ":crescent_moon: Solitude",
+      "emoji": true
+     },
+     "action_id": "crewguide_board_isolitude",
+     "value": "isolitude"
+    },
+    {
+     "type": "button",
+     "text": {
+      "type": "plain_text",
+      "text": ":writing_hand: Journaling",
+      "emoji": true
+     },
+     "action_id": "crewguide_board_ijournal",
+     "value": "ijournal"
+    },
+    {
+     "type": "button",
+     "text": {
+      "type": "plain_text",
+      "text": ":lower_left_fountain_pen: Writing",
+      "emoji": true
+     },
+     "action_id": "crewguide_board_iwrite",
+     "value": "iwrite"
+    },
+    {
+     "type": "button",
+     "text": {
+      "type": "plain_text",
+      "text": ":wind_blowing_face: Pranayama",
+      "emoji": true
+     },
+     "action_id": "crewguide_board_iprayanam",
+     "value": "iprayanam"
+    },
+    {
+     "type": "button",
+     "text": {
+      "type": "plain_text",
+      "text": ":winter_singing: Chanting",
+      "emoji": true
+     },
+     "action_id": "crewguide_board_ichant",
+     "value": "ichant"
+    },
+    {
+     "type": "button",
+     "text": {
+      "type": "plain_text",
+      "text": ":eye: Eye Pushups",
+      "emoji": true
+     },
+     "action_id": "crewguide_board_eyepushups",
+     "value": "eyepushups"
+    },
+    {
+     "type": "button",
+     "text": {
+      "type": "plain_text",
+      "text": ":pencil2: Sketching",
+      "emoji": true
+     },
+     "action_id": "crewguide_board_isketch",
+     "value": "isketch"
+    },
+    {
+     "type": "button",
+     "text": {
+      "type": "plain_text",
+      "text": ":art: Painting",
+      "emoji": true
+     },
+     "action_id": "crewguide_board_ipaint",
+     "value": "ipaint"
+    }
+   ]
+  },
+  {
+   "type": "context",
+   "block_id": "cg_ctx_2",
+   "elements": [
+    {
+     "type": "mrkdwn",
+     "text": "A board starts once someone has logged 5 days. Totals are live. Anyone who opted out is left off."
+    }
+   ]
+  }
+ ]
+}

@@ -8,6 +8,11 @@ One Python step, one place to change it, two ways in.
 | **&lt;Name&gt; - SCH** | Scheduler, daily at a time in a timezone | try → call the function with **nothing** → catch → 44908641 |
 | **&lt;Name&gt; - Slack Click** | Workbot "New event" `block_actions:button`, condition: `action_id` starts with `<prefix>` | try → call the function with **payload = the whole trigger output (.to_json)** → catch → 44908641 |
 
+- **With a slash command** (`--command /name`, `--no-sch`): a fourth shape, `<Name> - Main`, a Workbot slash command whose
+  `context` (who, the text after it, trigger_id) goes to the function as `payload`. The pattern then reads "one function, one
+  slash command, one click recipe" (first use: iProfile, ids in `iprofile.ids.json`). `--command-domain/-name/-scope` set the
+  Workbot command words (defaults `plank channel profile`, the live /iprofile's).
+- **A Workbot command belongs to the recipe that defined it** (found 2026-12-17): a second recipe with the same App / Action / Data words and slash command is never sent the command, even when the first is stopped. So when a slash command already exists, do not build a new Main: `--adopt-main <recipe id>` keeps that recipe's trigger and replaces its steps with the call to the function (rollback: its version history).
 - The Python decides for itself: a payload means a Slack click, no payload means the scheduled run. Its button
   `action_id`s all start with the same prefix, so the click recipe's condition lets exactly those through.
 - The code and the token mappings live **only in the function**. A code change is one push to the function.
@@ -33,7 +38,7 @@ python3 build_three_recipes.py --name "My Thing" --folder <folder id> \
 python3 build_three_recipes.py --name "My Thing" --code ... --inputs ... --outputs ... --push-code   # later changes
 ```
 
-`--no-sch` / `--no-click` leave a part out. Token: `WORKATO_API_TOKEN` (environment or `~/.zshrc`), dev workspace.
+`--no-sch` / `--no-click` leave a part out. `--command /name` adds the Main recipe (see above). `--map` can carry project-property pills for the tokens, e.g. `{"slack_bot_token": "#{_dp('{\"pill_type\":\"project_property\",\"property_name\":\"slackbot-key\"}')}"}`. Token: `WORKATO_API_TOKEN` (environment or `~/.zshrc`), dev workspace.
 
 ## Files
 

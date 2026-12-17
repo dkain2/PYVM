@@ -1,0 +1,128 @@
+{
+  "type": "modal",
+  "callback_id": "iprofile",
+  "title": {
+    "type": "plain_text",
+    "text": "Pushup leaders"
+  },
+  "close": {
+    "type": "plain_text",
+    "text": "Close"
+  },
+  "blocks": [
+    {
+      "type": "actions",
+      "elements": [
+        {
+          "type": "button",
+          "text": {
+            "type": "plain_text",
+            "text": ":arrow_left: Overview",
+            "emoji": true
+          },
+          "action_id": "iprofile_go_home",
+          "value": "go|home"
+        },
+        {
+          "type": "button",
+          "text": {
+            "type": "plain_text",
+            "text": ":arrow_left: Pushup",
+            "emoji": true
+          },
+          "action_id": "iprofile_go_pushup",
+          "value": "go|pushup"
+        }
+      ],
+      "block_id": "ip_nav"
+    },
+    {
+      "type": "section",
+      "text": {
+        "type": "mrkdwn",
+        "text": ":plank-3:  *Pushup leaders*  \u00b7  by total"
+      },
+      "block_id": "ip_head"
+    },
+    {
+      "type": "section",
+      "text": {
+        "type": "mrkdwn",
+        "text": ":first_place_medal:  *Dheeraj Kain*  :point_left: you\n3,728 total \u00b7 best 135 \u00b7 106 logs"
+      },
+      "block_id": "ip_leader_1"
+    },
+    {
+      "type": "section",
+      "text": {
+        "type": "mrkdwn",
+        "text": ":second_place_medal:  *Teammate H*\n1,092 total \u00b7 best 45 \u00b7 79 logs"
+      },
+      "block_id": "ip_leader_2"
+    },
+    {
+      "type": "section",
+      "text": {
+        "type": "mrkdwn",
+        "text": ":third_place_medal:  *Teammate J1*\n865 total \u00b7 best 50 \u00b7 32 logs"
+      },
+      "block_id": "ip_leader_3"
+    },
+    {
+      "type": "section",
+      "text": {
+        "type": "mrkdwn",
+        "text": "`#4`  *Teammate N*\n705 total \u00b7 best 120 \u00b7 14 logs"
+      },
+      "block_id": "ip_leader_4"
+    },
+    {
+      "type": "section",
+      "text": {
+        "type": "mrkdwn",
+        "text": "`#5`  *Teammate I*\n545 total \u00b7 best 75 \u00b7 14 logs"
+      },
+      "block_id": "ip_leader_5"
+    },
+    {
+      "type": "section",
+      "text": {
+        "type": "mrkdwn",
+        "text": "`#6`  *Teammate D*\n463 total \u00b7 best 55 \u00b7 12 logs"
+      },
+      "block_id": "ip_leader_6"
+    },
+    {
+      "type": "section",
+      "text": {
+        "type": "mrkdwn",
+        "text": "`#7`  *Teammate E*\n318 total \u00b7 best 48 \u00b7 11 logs"
+      },
+      "block_id": "ip_leader_7"
+    },
+    {
+      "type": "section",
+      "text": {
+        "type": "mrkdwn",
+        "text": "`#8`  *Teammate G1*\n235 total \u00b7 best 60 \u00b7 7 logs"
+      },
+      "block_id": "ip_leader_8"
+    },
+    {
+      "type": "section",
+      "text": {
+        "type": "mrkdwn",
+        "text": "`#9`  *Teammate V*\n235 total \u00b7 best 30 \u00b7 12 logs"
+      },
+      "block_id": "ip_leader_9"
+    },
+    {
+      "type": "section",
+      "text": {
+        "type": "mrkdwn",
+        "text": "`#10`  *Teammate M*\n78 total \u00b7 best 24 \u00b7 7 logs"
+      },
+      "block_id": "ip_leader_10"
+    }
+  ]
+}

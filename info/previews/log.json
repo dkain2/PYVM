@@ -1,0 +1,197 @@
+{
+ "type": "modal",
+ "title": {
+  "type": "plain_text",
+  "text": "Crew Guide",
+  "emoji": true
+ },
+ "close": {
+  "type": "plain_text",
+  "text": "Close",
+  "emoji": true
+ },
+ "private_metadata": "{\"s\":\"log\",\"f\":\"all\",\"j\":\"\",\"b\":\"\",\"tz\":\"\",\"n\":\"\"}",
+ "blocks": [
+  {
+   "type": "actions",
+   "block_id": "cg_act_1",
+   "elements": [
+    {
+     "type": "button",
+     "text": {
+      "type": "plain_text",
+      "text": ":house: Home",
+      "emoji": true
+     },
+     "action_id": "crewguide_open_home",
+     "value": "home"
+    },
+    {
+     "type": "button",
+     "text": {
+      "type": "plain_text",
+      "text": ":rocket: Start here",
+      "emoji": true
+     },
+     "action_id": "crewguide_open_start",
+     "value": "start"
+    },
+    {
+     "type": "button",
+     "text": {
+      "type": "plain_text",
+      "text": ":muscle: What to log",
+      "emoji": true
+     },
+     "action_id": "crewguide_open_log",
+     "value": "log",
+     "style": "primary"
+    },
+    {
+     "type": "button",
+     "text": {
+      "type": "plain_text",
+      "text": ":fire: Scoring",
+      "emoji": true
+     },
+     "action_id": "crewguide_open_score",
+     "value": "score"
+    }
+   ]
+  },
+  {
+   "type": "actions",
+   "block_id": "cg_act_2",
+   "elements": [
+    {
+     "type": "button",
+     "text": {
+      "type": "plain_text",
+      "text": ":sparkles: Big moments",
+      "emoji": true
+     },
+     "action_id": "crewguide_open_moments",
+     "value": "moments"
+    },
+    {
+     "type": "button",
+     "text": {
+      "type": "plain_text",
+      "text": ":bar_chart: Leaderboard",
+      "emoji": true
+     },
+     "action_id": "crewguide_open_leaderboard",
+     "value": "leaderboard"
+    },
+    {
+     "type": "button",
+     "text": {
+      "type": "plain_text",
+      "text": ":trophy: Journeys",
+      "emoji": true
+     },
+     "action_id": "crewguide_open_journeys",
+     "value": "journeys"
+    },
+    {
+     "type": "button",
+     "text": {
+      "type": "plain_text",
+      "text": ":calendar: The week",
+      "emoji": true
+     },
+     "action_id": "crewguide_open_week",
+     "value": "week"
+    }
+   ]
+  },
+  {
+   "type": "actions",
+   "block_id": "cg_act_3",
+   "elements": [
+    {
+     "type": "button",
+     "text": {
+      "type": "plain_text",
+      "text": ":video_game: Games",
+      "emoji": true
+     },
+     "action_id": "crewguide_open_play",
+     "value": "play"
+    },
+    {
+     "type": "button",
+     "text": {
+      "type": "plain_text",
+      "text": ":keyboard: Commands",
+      "emoji": true
+     },
+     "action_id": "crewguide_open_commands",
+     "value": "commands"
+    }
+   ]
+  },
+  {
+   "type": "header",
+   "block_id": "cg_head_1",
+   "text": {
+    "type": "plain_text",
+    "text": ":muscle: What you can log",
+    "emoji": true
+   },
+   "level": 2
+  },
+  {
+   "type": "section",
+   "block_id": "cg_sec_1",
+   "text": {
+    "type": "mrkdwn",
+    "text": "*:muscle: Strength*\n:plank-3: `ipushup`   Pushup · reps\n:muscle: `ipullup`   Pullup · reps\n:leg: `isquat`   Squat · reps\n:weight_lifter: `iworkout`   Workout · minutes\n:plank-4: `iplanked`   Plank · seconds"
+   }
+  },
+  {
+   "type": "section",
+   "block_id": "cg_sec_2",
+   "text": {
+    "type": "mrkdwn",
+    "text": "*:runner: Endurance*\n:runner: `irun`   Run · minutes\n:swimmer: `iswam`   Swim · minutes\n:heartpulse: `icardio`   Cardio · minutes\n:bicyclist::skin-tone-4: `icycle`   Cycling · minutes"
+   }
+  },
+  {
+   "type": "section",
+   "block_id": "cg_sec_3",
+   "text": {
+    "type": "mrkdwn",
+    "text": "*:athletic_shoe: Daily habits*\n:athletic_shoe: `isteps`   Steps\n:stairs: `istairs`   Stairs · flights\n:dancer: `idance`   Dance · minutes\n:books: `iread`   Reading · pages\n:droplet: `ihydrate`   Hydration · glasses\n:sleeping: `isleep`   Sleep · hours\n:bulb: `ilearn`   Learning · minutes\n:empty_battery: `ifast`   Fasting · hours\n:cold_face: `icoldshower`   Cold Shower"
+   }
+  },
+  {
+   "type": "section",
+   "block_id": "cg_sec_4",
+   "text": {
+    "type": "mrkdwn",
+    "text": "*:lotus: Stillness &amp; making*\n:person_in_lotus_position: `iyoga`   Yoga · minutes\n:brain: `imeditate`   Meditation · minutes\n:crescent_moon: `isolitude`   Solitude · minutes\n:writing_hand: `ijournal`   Journaling · minutes\n:lower_left_fountain_pen: `iwrite`   Writing · pages\n:wind_blowing_face: `iprayanam`   Pranayama · minutes\n:winter_singing: `ichant`   Chanting · minutes\n:eye: `eyepushups`   Eye Pushups · minutes\n:pencil2: `isketch`   Sketching · minutes\n:art: `ipaint`   Painting · minutes"
+   }
+  },
+  {
+   "type": "context",
+   "block_id": "cg_ctx_1",
+   "elements": [
+    {
+     "type": "mrkdwn",
+     "text": "Also works: `ibootcamp` and `ipilates` (workout), `iplank` (plank), `iwalk` (steps)"
+    }
+   ]
+  },
+  {
+   "type": "context",
+   "block_id": "cg_ctx_2",
+   "elements": [
+    {
+     "type": "mrkdwn",
+     "text": "Cold shower: each post counts as one, no number needed.   No tier ladder, tracked but not ranked: hydration, learning, sleep and solitude."
+    }
+   ]
+  }
+ ]
+}

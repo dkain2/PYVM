@@ -1,0 +1,202 @@
+[
+  {
+    "control_type": "text-area",
+    "label": "Trigger output",
+    "name": "payload",
+    "type": "string",
+    "optional": true,
+    "hint": "The trigger's whole output (.to_json): the /info command, the button press or the message event. Nothing else is mapped from the trigger"
+  },
+  {
+    "control_type": "text",
+    "label": "Mode",
+    "name": "mode",
+    "type": "string",
+    "optional": true,
+    "hint": "Blank = worked out from the payload. click, slash, join or typed to force one"
+  },
+  {
+    "control_type": "password",
+    "label": "Slack bot token",
+    "name": "slack_bot_token",
+    "type": "string",
+    "optional": true,
+    "hint": "xoxb token of the Workbot app that owns /info and the buttons: views.open, views.update, chat.postMessage, users.info (users:read)"
+  },
+  {
+    "control_type": "password",
+    "label": "Workato API token",
+    "name": "workato_api_token",
+    "type": "string",
+    "optional": true,
+    "hint": "Reads the activity table (the personal parts). Blank = the guide has no personal part"
+  },
+  {
+    "control_type": "text",
+    "label": "Table id",
+    "name": "table_id",
+    "type": "string",
+    "optional": true,
+    "hint": "The activity table Spotter writes. Blank = Spotter's"
+  },
+  {
+    "control_type": "text",
+    "label": "Look",
+    "name": "look",
+    "type": "string",
+    "optional": true,
+    "hint": "new or old. old opens the guide this recipe used to open, unchanged. Blank = new"
+  },
+  {
+    "control_type": "text",
+    "label": "Navigation",
+    "name": "nav",
+    "type": "string",
+    "optional": true,
+    "hint": "buttons or scroll. scroll = every section on one long page, no buttons inside the modal. Blank = buttons"
+  },
+  {
+    "control_type": "text",
+    "label": "Newer blocks",
+    "name": "features",
+    "type": "string",
+    "optional": true,
+    "hint": "headers tiles charts. Blank = all; -tiles takes one away; none = the plain view. A view Slack refuses is sent again without the block it names"
+  },
+  {
+    "control_type": "text",
+    "label": "Personal parts",
+    "name": "personal",
+    "type": "string",
+    "optional": true,
+    "hint": "on or off. off reads no table. Blank = on"
+  },
+  {
+    "control_type": "text",
+    "label": "Welcome goes to",
+    "name": "welcome_where",
+    "type": "string",
+    "optional": true,
+    "hint": "dm (the new member's direct message), channel or off. Blank = dm"
+  },
+  {
+    "control_type": "text",
+    "label": "Welcome only in",
+    "name": "welcome_channels",
+    "type": "string",
+    "optional": true,
+    "hint": "Channel ids, comma separated. Blank = whichever channel the recipe watches"
+  },
+  {
+    "control_type": "text",
+    "label": "Skip people who already log",
+    "name": "welcome_skip_active",
+    "type": "string",
+    "optional": true,
+    "hint": "yes or no. yes = a member who already has logs is not welcomed again. Blank = yes"
+  },
+  {
+    "control_type": "text",
+    "label": "Typed welcome word",
+    "name": "welcome_word",
+    "type": "string",
+    "optional": true,
+    "hint": "The word that sends a welcome by hand: iwelcome @name. Blank = iwelcome"
+  },
+  {
+    "control_type": "text",
+    "label": "Who may send a welcome",
+    "name": "admin_ids",
+    "type": "string",
+    "optional": true,
+    "hint": "Slack ids, comma separated. Blank = anyone"
+  },
+  {
+    "control_type": "text",
+    "label": "Your numbers on the home page",
+    "name": "home_stats",
+    "type": "string",
+    "optional": true,
+    "hint": "yes shows the person's own streak, activities and badges on the first page (reads the table). Blank = no: the first page is the same for everyone"
+  },
+  {
+    "control_type": "text",
+    "label": "First section",
+    "name": "section",
+    "type": "string",
+    "optional": true,
+    "hint": "home start log score moments leaderboard journeys week play commands. Where /info opens, and what preview shows. Blank = home"
+  },
+  {
+    "control_type": "text",
+    "label": "People for a leaderboard",
+    "name": "board_min_people",
+    "type": "string",
+    "optional": true,
+    "hint": "A board is shown only once this many people are ranked on the activity (5 logged days each). Blank = 3"
+  },
+  {
+    "control_type": "text",
+    "label": "Days to be ranked",
+    "name": "board_min_days",
+    "type": "string",
+    "optional": true,
+    "hint": "Logged days a person needs to be on a leaderboard. Blank = 1: everyone who has logged is ranked, as in iprofile. 5 = the posted boards' rule"
+  },
+  {
+    "control_type": "text",
+    "label": "First leaderboard",
+    "name": "board",
+    "type": "string",
+    "optional": true,
+    "hint": "An activity word (isteps) to open the leaderboard on, with section = leaderboard. Blank = the menu of boards"
+  },
+  {
+    "control_type": "text-area",
+    "label": "Preview board snapshot",
+    "name": "snapshot_json",
+    "type": "string",
+    "optional": true,
+    "hint": "With preview: the saved runs of a board (the text of its <activity>_leaderboard row), to see the weekly top 3"
+  },
+  {
+    "control_type": "text",
+    "label": "Preview",
+    "name": "preview",
+    "type": "string",
+    "optional": true,
+    "hint": "yes = no Slack call and no table read; the view comes back in view_json"
+  },
+  {
+    "control_type": "text-area",
+    "label": "Preview rows",
+    "name": "rows_json",
+    "type": "string",
+    "optional": true,
+    "hint": "With preview: a person's activity rows as JSON, to see the personal parts"
+  },
+  {
+    "control_type": "text",
+    "label": "Return the view",
+    "name": "return_view",
+    "type": "string",
+    "optional": true,
+    "hint": "yes = view_json carries the view that was sent"
+  },
+  {
+    "control_type": "text",
+    "label": "Now (test)",
+    "name": "now",
+    "type": "string",
+    "optional": true,
+    "hint": "Epoch seconds, for a test. Blank = now"
+  },
+  {
+    "control_type": "text",
+    "label": "Time budget (s)",
+    "name": "time_budget",
+    "type": "string",
+    "optional": true,
+    "hint": "Default 60"
+  }
+]

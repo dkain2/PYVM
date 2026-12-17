@@ -141,7 +141,15 @@
     "name": "owner_email_domain",
     "type": "string",
     "optional": true,
-    "hint": "The owner is the author of the first version written by this domain. Default coursera.org. none = the author of version 1"
+    "hint": "Only authors whose email ends with this domain can be the owner. Default coursera.org. none = any author"
+  },
+  {
+    "control_type": "text",
+    "label": "Owner rule",
+    "name": "owner_rule",
+    "type": "string",
+    "optional": true,
+    "hint": "newest (default): the owner is the author of the newest version written by the owner email domain; the versions are read from the current one downward, skipping any other author. first = the old rule: the first such version, read from version 1 upward"
   },
   {
     "control_type": "text",
@@ -149,7 +157,7 @@
     "name": "show_last_updater",
     "type": "string",
     "optional": true,
-    "hint": "yes (default) or no: also name who last updated the recipe (the newest version by the owner email domain), when that is not the owner"
+    "hint": "yes (default) or no: also name who last updated the recipe (the newest version by the owner email domain), when that is not the owner. With owner_rule newest the owner is that person, so nothing more is shown"
   },
   {
     "control_type": "text",

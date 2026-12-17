@@ -1,0 +1,164 @@
+[
+  {
+    "name": "ok",
+    "label": "Ok",
+    "type": "boolean",
+    "optional": true
+  },
+  {
+    "name": "error",
+    "label": "Error",
+    "type": "string",
+    "optional": true
+  },
+  {
+    "name": "warnings",
+    "label": "Warnings",
+    "type": "string",
+    "optional": true
+  },
+  {
+    "name": "warning_count",
+    "label": "Warning count",
+    "type": "integer",
+    "optional": true
+  },
+  {
+    "name": "version",
+    "label": "Version",
+    "type": "string",
+    "optional": true
+  },
+  {
+    "name": "kind",
+    "label": "Kind",
+    "type": "string",
+    "optional": true
+  },
+  {
+    "name": "section",
+    "label": "Section",
+    "type": "string",
+    "optional": true
+  },
+  {
+    "name": "action",
+    "label": "Action",
+    "type": "string",
+    "optional": true
+  },
+  {
+    "name": "delivered",
+    "label": "Delivered",
+    "type": "boolean",
+    "optional": true
+  },
+  {
+    "name": "method",
+    "label": "Method",
+    "type": "string",
+    "optional": true
+  },
+  {
+    "name": "view_id",
+    "label": "View id",
+    "type": "string",
+    "optional": true
+  },
+  {
+    "name": "look_used",
+    "label": "Look used",
+    "type": "string",
+    "optional": true
+  },
+  {
+    "name": "blocks",
+    "label": "Blocks",
+    "type": "integer",
+    "optional": true
+  },
+  {
+    "name": "personal",
+    "label": "Personal",
+    "type": "string",
+    "optional": true
+  },
+  {
+    "name": "streak",
+    "label": "Streak",
+    "type": "integer",
+    "optional": true
+  },
+  {
+    "name": "explored",
+    "label": "Explored",
+    "type": "integer",
+    "optional": true
+  },
+  {
+    "name": "badges",
+    "label": "Badges",
+    "type": "integer",
+    "optional": true
+  },
+  {
+    "name": "journeys_done",
+    "label": "Journeys done",
+    "type": "integer",
+    "optional": true
+  },
+  {
+    "name": "board",
+    "label": "Board",
+    "type": "string",
+    "optional": true
+  },
+  {
+    "name": "board_people",
+    "label": "Board people",
+    "type": "integer",
+    "optional": true
+  },
+  {
+    "name": "welcome_to",
+    "label": "Welcome to",
+    "type": "string",
+    "optional": true
+  },
+  {
+    "name": "welcome_ts",
+    "label": "Welcome ts",
+    "type": "string",
+    "optional": true
+  },
+  {
+    "name": "welcome_where_used",
+    "label": "Welcome where used",
+    "type": "string",
+    "optional": true
+  },
+  {
+    "name": "fallback",
+    "label": "Fallback",
+    "type": "string",
+    "optional": true
+  },
+  {
+    "name": "skipped",
+    "label": "Skipped",
+    "type": "string",
+    "optional": true
+  },
+  {
+    "name": "view_json",
+    "label": "View json",
+    "type": "string",
+    "optional": true
+  },
+  {
+    "name": "elapsed_ms",
+    "label": "Elapsed ms",
+    "type": "integer",
+    "optional": true
+  }
+]

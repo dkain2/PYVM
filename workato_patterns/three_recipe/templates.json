@@ -1,5 +1,5 @@
 {
- "_about": "Step shapes copied on 2026-12-07 from working dev recipes: Workbot click trigger from 83980480, clock trigger + catch + error call (Notify Via Email - Callable v2, 44908641) from 73183348, Python step schema wrappers from 47138429. Used by build_three_recipes.py. No tokens or values in here. clock_weekly_trigger: from 73989108 (Workato Security Scanner), job report removed.",
+ "_about": "Step shapes copied on 2026-12-07 from working dev recipes: Workbot click trigger from 83980480, clock trigger + catch + error call (Notify Via Email - Callable v2, 44908641) from 73183348, Python step schema wrappers from 47138429. Used by build_three_recipes.py. No tokens or values in here. clock_weekly_trigger: from 73989108 (Workato Security Scanner), job report removed. workbot_command_trigger (2026-12-17) is the /iprofile slash-command trigger of recipe 76478328 with the job report column pointed at the trigger's own context.user_name.",
  "workbot_click_trigger": {
   "number": 0,
   "provider": "slack_bot",
@@ -1011,5 +1011,48 @@
   "unfinished": false,
   "title": null,
   "description": "<span class=\"provider\">Trigger</span> every 1 weeks at <span class=\"provider\">02:00:00 PM</span> on Monday"
+ },
+ "workbot_command_trigger": {
+  "number": 0,
+  "provider": "slack_bot",
+  "name": "bot_command_v2",
+  "as": "5d7c1f20",
+  "keyword": "trigger",
+  "toggleCfg": {
+   "domain": false,
+   "name": false,
+   "scope": false
+  },
+  "input": {
+   "allow_dialog": "true",
+   "domain": "plank",
+   "name": "channel",
+   "scope": "profile",
+   "slash_command": {
+    "enable": "true",
+    "name": "/iprofile"
+   }
+  },
+  "extended_output_schema": [
+   {
+    "label": "Parameters",
+    "name": "parameters",
+    "properties": [],
+    "type": "object"
+   }
+  ],
+  "comment": "The slash command: Workbot hands over who typed it, the text after it and the trigger_id.",
+  "job_report_schema": [
+   {
+    "name": "custom_column_0",
+    "label": "user"
+   }
+  ],
+  "job_report_config": {
+   "custom_column_0": "#{_dp('{\"pill_type\":\"output\",\"provider\":\"slack_bot\",\"line\":\"5d7c1f20\",\"path\":[\"context\",\"user_name\"]}')}"
+  },
+  "title": null,
+  "description": "New <span class=\"provider\">plank channel profile</span> command to <span class=\"provider\">Slack Workbot</span>",
+  "mask_data": false
  }
 }

@@ -177,7 +177,7 @@ try:
 except ImportError:  # Python < 3.9
     ZoneInfo = None
 
-VERSION = "2.2.4"
+VERSION = "2.2.5"
 
 # The model call goes to OpenAI's Responses API. The inputs keep their old Azure names (azure_api_key now carries the
 # OpenAI key, azure_url the endpoint) so no recipe has to change.
@@ -4232,7 +4232,7 @@ def sec_flow(ctx):
         failed = failing == name
         bg, border = (sev["soft"], sev["color"]) if failed else (SOFT, LINE)
         if small:
-            badge = ('<div style="margin-top:2px;font:800 10px/1.3 {};color:{};letter-spacing:.04em">✖ FAILED HERE</div>'
+            badge = ('<div style="margin-top:2px;font:800 10px/1.3 {};color:{};letter-spacing:.04em">&#10005;&#xFE0E; FAILED HERE</div>'
                      .format(FONT, "__FAILED_HERE__") if failed else "")
             return ('<td class="flowcell hv-cell" width="30%" valign="middle" bgcolor="{bg}" style="background:{bg};'
                     'border:{bw}px solid {bd};border-radius:10px;padding:5px 8px;text-align:center">'
@@ -4243,7 +4243,7 @@ def sec_flow(ctx):
                              title=esc(title or "—"), badge=badge,
                              sub='<div style="font:11px/1.3 {};color:{};word-break:break-word">{}</div>'.format(
                                  FONT, MUTED, esc(sub)) if sub else "")
-        badge = ('<div style="margin-top:6px;font:800 11px/1.3 {};color:{};letter-spacing:.04em">✖ FAILED HERE</div>'
+        badge = ('<div style="margin-top:6px;font:800 11px/1.3 {};color:{};letter-spacing:.04em">&#10005;&#xFE0E; FAILED HERE</div>'
                  .format(FONT, "__FAILED_HERE__") if failed else "")
         return ('<td class="flowcell hv-cell" width="30%" valign="middle" bgcolor="{bg}" style="background:{bg};'
                 'border:{bw}px solid {bd};border-radius:12px;padding:12px 10px;text-align:center">'

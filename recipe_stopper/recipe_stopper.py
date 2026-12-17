@@ -20,9 +20,12 @@ THE RUN (no payload)
        at all, its creation) is idle_days (7) or more ago. Workato's last-run date misses runs started by a Slack button or
        an event, so with check_jobs = yes (default) the newest job is read too and a recent one keeps the recipe running.
     4. Stops the most idle first, at most max_stops (25) a run; the rest wait for the next run.
-    5. Finds each owner: the author of the recipe's first version written by an owner_email_domain (coursera.org)
-       address, remembered in the records table (record_type recipe_owner, shared with health_check.py). Sends the owner
-       a direct message (dm_owner) with what happened and what they can do; no owner or not in Slack -> fallback_channel.
+    5. Finds each owner (owner_rule): by default the author of the NEWEST version written by an owner_email_domain
+       (coursera.org) address: the versions are read from the current one (say 68) downward, and the first author whose
+       email ends with the domain is the owner (contractors, service accounts and blank authors are skipped). owner_rule
+       = first keeps the old rule (the first such version, read from version 1 upward). Owners are remembered in the
+       records table. Sends the owner a direct message (dm_owner) with what happened and what they can do; no owner or
+       not in Slack -> fallback_channel.
     6. Keeps a row per stop (record_type recipe_stop) with the Slack message, so a click can update it.
     7. summary_channel (optional) gets one summary of the run. dry_run = yes stops nothing and messages no owner.
 
@@ -44,7 +47,10 @@ THE CLICK (payload = the Workbot trigger output, any shape: object, JSON, the {"
 THE RECORDS TABLE ("Workato Ops Records", 194515), one row each, record_id unique:
     recipe_stop_rule  record_id recipe_stop_rule:dev:<recipe id>          kind recipe_stop_rule
     recipe_stop       record_id recipe_stop:dev:<recipe id>:<YYYY-MM-DD>  kind recipe_stop
-    recipe_owner      record_id recipe_owner:dev:<YYYY-MM-DD>:<part>      kind recipe_owners (health_check.py's cache)
+    recipe_owner      record_id recipe_owner:dev:<YYYY-MM-DD>:<part>      kind recipe_owners (health_check.py's cache;
+                      used only with owner_rule = first, which is that cache's rule)
+    recipe_owner_newest  record_id recipe_owner_newest:dev:<YYYY-MM-DD>:<part>  kind recipe_owners_newest (this step's
+                      own cache for the newest-author rule, so health_check.py's owners are never changed)
     Columns used: record_type, record_id, snapshot_date, env, kind, part, parts, payload (long text, 10,000 characters
     at most: longer JSON is split into parts of 9,500), taken_at. Written by column name.
 
@@ -66,7 +72,7 @@ try:
 except ImportError:  # pragma: no cover
     ZoneInfo = None
 
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 RECORDS_TABLE = "5645ddef-70bc-47d4-8405-f8abcbf4afe0"      # Workato Ops Records (data table 194515, dev)
 FALLBACK_CHANNEL = "C02BT3TAWJY"                            # where the old recipe posted when the owner was unknown
 ENV = "dev"
@@ -77,8 +83,9 @@ A_PICK, A_ASK, A_BACK = PREFIX + "pick_date", PREFIX + "ask_reason", PREFIX + "b
 ASK = "rs_ask"                                              # block ids of the choices start with this
 OUTCOME = "rs_outcome"
 HEADER = "rs_header"
-RULE, STOP, OWNERS = "recipe_stop_rule", "recipe_stop", "recipe_owners"
-RECORD_TYPES = {RULE: "recipe_stop_rule", STOP: "recipe_stop", OWNERS: "recipe_owner"}
+RULE, STOP, OWNERS, OWNERS_NEWEST = "recipe_stop_rule", "recipe_stop", "recipe_owners", "recipe_owners_newest"
+RECORD_TYPES = {RULE: "recipe_stop_rule", STOP: "recipe_stop", OWNERS: "recipe_owner",
+                OWNERS_NEWEST: "recipe_owner_newest"}
 RECORD_ID_COLUMNS = ("record_id", "record_key")
 CELL = 9500                                                 # characters a payload part holds (long text: 10,000)
 WEEKDAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
@@ -103,6 +110,7 @@ SETTINGS = (
     ("check_jobs", "bool", True),
     ("stop_never_ran", "bool", False),
     ("owner_email_domain", "str", "coursera.org"),
+    ("owner_rule", "str", "newest"),
     ("show_last_updater", "bool", True),
     ("owner_calls", "int", 150, 0, 1000),
     ("dm_owner", "bool", True),
@@ -148,10 +156,14 @@ INPUT_HELP = {
                                             "Workato's last-run date misses runs started by a Slack button or an event"),
     "stop_never_ran": ("Stop recipes that never ran", "yes = a running recipe with no run at all counts as idle from "
                                                      "its creation. Default no (as before)"),
-    "owner_email_domain": ("Owner email domain", "The owner is the author of the first version written by this "
-                                                 "domain. Default coursera.org. none = the author of version 1"),
+    "owner_email_domain": ("Owner email domain", "Only authors whose email ends with this domain can be the owner. "
+                                                 "Default coursera.org. none = any author"),
+    "owner_rule": ("Owner rule", "newest (default): the owner is the author of the newest version written by the owner "
+                                 "email domain; the versions are read from the current one downward, skipping any other "
+                                 "author. first = the old rule: the first such version, read from version 1 upward"),
     "show_last_updater": ("Show last updater", "yes (default) or no: also name who last updated the recipe (the newest "
-                          "version by the owner email domain), when that is not the owner"),
+                          "version by the owner email domain), when that is not the owner. With owner_rule newest the "
+                          "owner is that person, so nothing more is shown"),
     "owner_calls": ("Owner lookups", "Most API calls spent finding owners not remembered yet. Default 150"),
     "dm_owner": ("Message the owner", "yes (default): a direct message to the owner; no = everything to "
                                       "fallback_channel"),
@@ -525,9 +537,10 @@ class Records:
                 out[rid] = payload
         return out
 
-    def owners(self):
-        """{"domain": ..., "o": {...}} of the newest owner cache (health_check.py's format), or {}."""
-        rows = self.query({"$and": [{"kind": {"$eq": OWNERS}}, {"env": {"$eq": ENV}}]}, cap=400)
+    def owners(self, kind=OWNERS):
+        """{"domain": ..., "o": {...}} of the newest owner cache of this kind (OWNERS is health_check.py's, same
+        format), or {}."""
+        rows = self.query({"$and": [{"kind": {"$eq": kind}}, {"env": {"$eq": ENV}}]}, cap=400)
         groups = {}
         for row in rows:
             groups.setdefault((text_of(row.get("snapshot_date")), text_of(row.get("taken_at"))), []).append(row)
@@ -541,14 +554,14 @@ class Records:
                 return data
         return {}
 
-    def save_owners(self, data):
+    def save_owners(self, data, kind=OWNERS):
         """Writes the owner cache in parts, then removes every older copy (one copy is kept)."""
-        old = self.query({"$and": [{"kind": {"$eq": OWNERS}}, {"env": {"$eq": ENV}}]}, cap=400)
+        old = self.query({"$and": [{"kind": {"$eq": kind}}, {"env": {"$eq": ENV}}]}, cap=400)
         text = json.dumps(data, separators=(",", ":"), ensure_ascii=True, default=str)
         chunks = [text[i:i + CELL] for i in range(0, len(text), CELL)] or [""]
         for n, chunk in enumerate(chunks, 1):
-            key = "{}:{}:{}:{}".format(RECORD_TYPES[OWNERS], ENV, iso_day(self.ctx.today), n)
-            self.insert(self.document(OWNERS, key, self.ctx.today, ENV, chunk, n, len(chunks)))
+            key = "{}:{}:{}:{}".format(RECORD_TYPES[kind], ENV, iso_day(self.ctx.today), n)
+            self.insert(self.document(kind, key, self.ctx.today, ENV, chunk, n, len(chunks)))
         for row in old:
             self.delete(row_id_of(row))
 
@@ -623,11 +636,55 @@ def owner_domain(ctx):
     return "" if domain in ("none", "any", "anyone", "*", "-") else domain
 
 
+def owner_rule(ctx):
+    """"newest" (default): the newest version written by an owner_email_domain address, read downward from the current
+    version. "first": the old rule, the first such version, read upward from version 1."""
+    rule = text_of(ctx.cfg.get("owner_rule")).strip().lower()
+    return "first" if rule in ("first", "oldest", "old", "v1") else "newest"
+
+
+def find_newest_owner(ctx, rec, budget, floor=0):
+    """(owner {name, email} or None, covered). user, 2026-12-16: the owner is the author of the NEWEST version whose
+    author email ends with owner_email_domain (coursera.org). The versions are read from the current one (e.g. 68) down
+    to floor + 1: if the author's email does not end with the domain (a contractor, a service account, no email), one
+    version down is read, until a coursera.org author is found. The current version's author comes free with the
+    recipe list; a missing version (404, a gap in the history) is skipped.
+    covered = the newest version the answer holds for (the current one): owner None with covered set means nobody in
+    the versions above `floor` qualifies. covered None = the walk was cut short (call limit or an error), so nothing
+    is known and nothing should be remembered."""
+    domain = owner_domain(ctx)
+    newest = to_int(rec.get("version_no"), 1) or 1
+    rid = text_of(rec.get("id"))
+    for version_no in range(newest, max(floor, 0), -1):
+        if version_no == newest and rec.get("version_author_email"):
+            name = text_of(rec.get("version_author_name")).strip()
+            email = text_of(rec.get("version_author_email")).strip().lower()
+        else:
+            with ctx.lock:
+                if budget["left"] <= 0:
+                    budget["short"] = True
+                    return None, None
+                budget["left"] -= 1
+            body, err, status = workato(ctx, "GET", "/recipes/{}".format(rid), {"exclude_code": "yes",
+                                                                               "version_no": version_no})
+            if err:
+                if status == 404:
+                    continue
+                return None, None
+            body = body if isinstance(body, dict) else {}
+            body = body["result"] if isinstance(body.get("result"), dict) else body
+            name = text_of(body.get("version_author_name")).strip()
+            email = text_of(body.get("version_author_email")).strip().lower()
+        if email and (not domain or email.endswith("@" + domain)):
+            return {"name": name, "email": email}, newest
+    return None, newest
+
+
 def find_owner(ctx, rec, budget, start=1):
-    """(owner {name, email} or None, checked). health_check.py's rule: the author of the recipe's FIRST version written
-    by an owner_email_domain (coursera.org) address. Versions are read from `start` (1, or where an earlier run stopped)
-    upward until one is found or the newest is reached; the newest version's author comes free with the recipe list; a
-    missing version (404) is skipped. checked = the newest version decided on (the newest one when nobody was found, the
+    """(owner {name, email} or None, checked). The old rule (owner_rule = first, health_check.py's): the author of the
+    recipe's FIRST version written by an owner_email_domain (coursera.org) address. Versions are read from `start` (1, or
+    where an earlier run stopped) upward until one is found or the newest is reached; the newest version's author comes
+    free with the recipe list; a missing version (404) is skipped. checked = the newest version decided on (the newest one when nobody was found, the
     last one read when the call limit or an error stopped the walk, so the next run carries on); None = nothing read."""
     domain = owner_domain(ctx)
     newest = to_int(rec.get("version_no"), 1) or 1
@@ -667,6 +724,8 @@ def other_updater(ctx, rec, owner_email):
     owner_email = text_of(owner_email).strip().lower()
     if not (ctx.cfg["show_last_updater"] and owner_email):
         return ""
+    if owner_rule(ctx) == "newest":      # the owner is already the newest domain author: nobody else to name
+        return ""
     domain = owner_domain(ctx)
     newest = to_int(rec.get("version_no"), 1) or 1
     for version_no in range(newest, max(newest - UPDATER_MAX_VERSIONS, 0), -1):
@@ -687,7 +746,9 @@ def other_updater(ctx, rec, owner_email):
 
 
 def resolve_owners(ctx, records, recs):
-    """{recipe id: {name, email}} for the given recipes, from the shared cache, looking up only what it lacks."""
+    """{recipe id: {name, email}} for the given recipes, from the cache, looking up only what it lacks."""
+    if owner_rule(ctx) == "newest":
+        return resolve_newest_owners(ctx, records, recs)
     domain = owner_domain(ctx)
     saved = records.owners() if records is not None else {}
     cache = {}
@@ -722,6 +783,53 @@ def resolve_owners(ctx, records, recs):
     if changed and records is not None and not ctx.cfg["dry_run"]:
         try:
             records.save_owners({"v": 1, "domain": domain, "o": cache})
+        except FetchError as exc:
+            ctx.warn("owners not remembered: " + clip(str(exc), 200))
+    return out
+
+
+def resolve_newest_owners(ctx, records, recs):
+    """owner_rule newest. Remembered in this step's own cache (kind recipe_owners_newest), {recipe id: [name, email,
+    version]}: the newest domain author among the versions up to `version`. A recipe whose current version is that one
+    costs nothing. A recipe with newer versions is read from its current version down to the remembered one: a domain
+    author found there is the new owner, none means the remembered owner stands. A recipe not remembered is read from
+    its current version downward until a domain author is found."""
+    domain = owner_domain(ctx)
+    saved = records.owners(OWNERS_NEWEST) if records is not None else {}
+    cache = {}
+    if saved and saved.get("domain", "") == domain:
+        cache = {text_of(k): v for k, v in (saved.get("o") or {}).items() if isinstance(v, list) and len(v) == 3}
+    out, todo = {}, []
+    for rec in recs:
+        rid = text_of(rec.get("id"))
+        entry = cache.get(rid)
+        newest = to_int(rec.get("version_no"), 1) or 1
+        if entry and to_int(entry[2], 0) >= newest:
+            out[rid] = {"name": entry[0], "email": entry[1]}
+        else:
+            todo.append(rec)
+    budget = {"left": ctx.cfg["owner_calls"], "short": False}
+
+    def one(rec):
+        entry = cache.get(text_of(rec.get("id")))
+        return find_newest_owner(ctx, rec, budget, to_int(entry[2], 0) if entry else 0)
+    with concurrent.futures.ThreadPoolExecutor(max_workers=ctx.cfg["parallel"]) as pool:
+        found = list(pool.map(one, todo))
+    changed = False
+    for rec, (owner, covered) in zip(todo, found):
+        rid = text_of(rec.get("id"))
+        entry = cache.get(rid)
+        if owner is None and covered is not None and entry:        # nobody newer qualifies: the remembered owner stands
+            owner = {"name": text_of(entry[0]), "email": text_of(entry[1])}
+        out[rid] = owner or {"name": "", "email": ""}
+        if covered is not None:
+            cache[rid] = [out[rid]["name"], out[rid]["email"], covered]
+            changed = True
+    if budget["short"]:
+        ctx.warn("the owner lookup limit ({}) was reached, so some owners are unknown".format(ctx.cfg["owner_calls"]))
+    if changed and records is not None and not ctx.cfg["dry_run"]:
+        try:
+            records.save_owners({"v": 1, "domain": domain, "o": cache}, OWNERS_NEWEST)
         except FetchError as exc:
             ctx.warn("owners not remembered: " + clip(str(exc), 200))
     return out

@@ -29,7 +29,14 @@ ONE PYTHON STEP, TWO CALLS PER QUESTION (plus one when someone rates the answer)
         message_ts / channel_type for the orchestrator, which then runs it as if the words were typed in the
         thread; the button is replaced by a note. integra_click_reprocess repeats the run's master job here (team
         only, Slack confirms first) and follows it in the thread; integra_click_check looks at it again (see
-        REPROCESS_ACTION). Any other button: skipped.
+        REPROCESS_ACTION). integra_click_jira (Create Jira) prepares a ticket: it returns jira_run = true and
+        jira_system / jira_summary / jira_description / jira_priority / jira_labels / jira_business_value /
+        jira_reporter_email / jira_assignee_email / jira_context for the Integra Jira function recipes (see JIRA_ACTION). Any other
+        button: skipped.
+    action = "jira_done"  (the Integra Jira function recipes, after they made the ticket or failed)
+        `jira_key` (made) or `jira_error` (failed) and `jira_context` as this step returned it with jira_run. The
+        status line in the thread becomes the ticket's link (or the reason it could not be made). The same
+        jira_run outputs also come from an "ask" (action ask) when someone types "create jira ..." to Integra.
 
 HOW A MESSAGE IS MATCHED (ask)
     1. Messages from bots, edits and deletes are skipped -- a genie's own reply
@@ -432,9 +439,10 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import uuid
 from collections import Counter
 from datetime import datetime, timezone
-from html import escape
+from html import escape, unescape as html_unescape
 
 # --------------------------------------------------------------------------
 # Endpoints and limits
@@ -677,6 +685,710 @@ REPROCESS_ASK = re.compile(r"^\s*(?:(?:please|pls|can you|could you|go ahead and
                            r"(?:\s+(?:it|this|that|the job|this job|that job|the run|again|now))*"
                            r"\s*(?:please|pls)?\s*[.!?]*\s*$", re.IGNORECASE)
 STARTED = {"at": 0.0}               # when this run of the step began (main), for REPROCESS_HARD
+
+# 2026-12-16, the user's ask: "when Integra is analysing any issue, problem or bug, a Create Jira button should come; clicking
+# it creates a Jira (Udemy: Udemy's Jira connection, Coursera: Coursera's)", and "when someone types @integra create jira, or
+# starts a message with create jira and then the error details, create a Jira". Python cannot use a Workato connection, so this
+# step only PREPARES the ticket: the click (or the typed words) returns jira_run = true with jira_system / jira_summary /
+# jira_description / jira_priority / jira_labels / jira_business_value / jira_reporter_email / jira_context, and the recipe that
+# called it (Integra Click, or the orchestrator) runs the function recipe of that workspace: "Integra Jira" (Coursera: board
+# DI, connection 22578874) or "Integra Jira - Udemy" (board ITBSYS, connection 22667776). That recipe calls this step again with
+# action = jira_done, jira_key / jira_error / jira_context, and the status line in the thread becomes the ticket's link.
+# The button shows under the same answers as Elaborate (an issue, problem, bug or error being analysed) once per thread; a
+# confirm pop-up asks first. Anyone may create one (Reprocess is the team's). Input `jira_button` = on | off, blank = on; off:
+# no button and "create jira" typed goes to the genie, as before.
+JIRA_ACTION = CLICK_PREFIX + "jira"
+JIRA_EMOJI = ":jira-new:"                       # Slack custom emoji: the button and every Jira line use it
+JIRA_LABEL = JIRA_EMOJI + " Create Jira"
+JIRA_BOARDS = {"coursera": {"name": "Coursera", "board": "DI", "host": "https://coursera.atlassian.net"},
+               "udemy": {"name": "Udemy", "board": "ITBSYS", "host": "https://udemy.atlassian.net"}}
+JIRA_CONFIRM = "Integra will create a ticket on {}'s Jira board {} from this thread: what was asked, what it found and the job."
+JIRA_PRIORITIES = ("Highest (P0)", "High (P1)", "Medium (P2)", "Low (P3)")     # Coursera's board; Udemy keeps Jira's default
+JIRA_PRIORITY_WORDS = ((re.compile(r"\b(?:p0|sev ?[01]|critical|outage|highest)\b", re.IGNORECASE), 0),
+                       (re.compile(r"\b(?:p1|urgent|high)\b", re.IGNORECASE), 1),
+                       (re.compile(r"\b(?:p3|minor|low(?:est)?)\b", re.IGNORECASE), 3))
+JIRA_ASK = re.compile(
+    r"^\s*(?:(?:please|pls|can you|could you|go ahead and|ok(?:ay)?,?)\s+)*(?:create|raise|open|file|log|make|add|cut)\s+"
+    r"(?:me\s+)?(?:(?:an?|the|new|one)\s+)*jira(?:\s+(?:ticket|issue|task|bug))?\b"
+    r"(?!\s+(?:boards?|dashboards?|filters?|projects?|workflows?|automations?|connections?|sites?|accounts?|quer(?:y|ies)|"
+    r"integrations?|apps?|plugins?|permissions?)\b)"
+    r"(?:\s+(?:for|about|on|with)\s+(?:this|it|that)\b)?(?:\s+(?:please|pls|now))?[\s:,.\-–—]*(?P<rest>.*)$",
+    re.IGNORECASE | re.DOTALL)
+JIRA_AGAIN = re.compile(r"\b(?:again|another|anyway|new one|second one)\b", re.IGNORECASE)
+JIRA_TOPIC = re.compile(r"\b(?:bugs?|defects?|incidents?|outages?|broken|crash\w*|exceptions?)\b", re.IGNORECASE)
+JIRA_FILLER = re.compile(r"^(?:(?:again|another(?: one)?|please|pls|now|asap|here|too|as well|also|thanks?|thank you|"
+                         r"(?:for|about|on|with|of) (?:this|it|that|the above|above|me|us|the same)|with (?:the )?details?)"
+                         r"(?:[\s,.!:;\-]+|$))+", re.IGNORECASE)
+JIRA_MAX_PER_THREAD = 5              # tickets one thread may make ("create jira again" is allowed up to this)
+JIRA_PENDING_SECONDS = 300           # a ticket asked for and not heard of again within this is tried again
+JIRA_SUMMARY_MAX = 200
+JIRA_DESCRIPTION_MAX = 12000
+JIRA_ANSWER_MAX = 5000
+JIRA_ALERT_MAX = 3000
+JIRA_EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+")
+JIRA_HEADING = re.compile(r"^(?:#+\s*)?[\W_]*(?:in plain words|business impact|what happened.*|root cause|how to fix it|"
+                          r"after the fix|evidence|the error|error details?)[\W_]*$", re.IGNORECASE)
+JIRA_BUSINESS = re.compile(r"business impact[^\n]*\n+(.+?)(?:\n\s*\n|\n#|\Z)", re.IGNORECASE | re.DOTALL)
+JIRA_CREATING = JIRA_EMOJI + "  Creating the Jira ticket\u2026 :hourglass-timer:"
+JIRA_ASKED_NOTE = JIRA_EMOJI + "  <@{}> asked for a Jira ticket."
+
+
+def jira_request(rest):
+    """What the person wrote after "create jira", without filler ("again", "please", "for this"): "" when nothing is left."""
+    rest = JIRA_FILLER.sub("", str(rest or "").strip()).strip()
+    return rest if re.search(r"\w{2,}", rest) else ""
+
+
+def jira_on(input):
+    return on_off((input or {}).get("jira_button")) == "on"
+
+
+ZERO_WIDTH = re.compile("[\u200b\u200c\u200d\u2060\ufeff]")
+
+
+def typed_plain(text):
+    """What someone typed, the way a command is matched: Slack's escapes undone (&amp; &lt; &gt;), zero-width characters out, and the
+    formatting marks Slack keeps around words (*bold*, _italic_, ~strike~, `code`) dropped. 2026-12-16 live: "create jira again" arrived
+    as "*create jira again*." and went to the genie; "reprocess it", "pause", "wake up", "udemy" typed in bold had the same blind spot.
+    Marks inside a word (Original_SO_ID__c) stay. Only for matching: what is passed on keeps the person's text."""
+    text = html_unescape(ZERO_WIDTH.sub("", str(text or "")))
+    return re.sub(r"(?<!\w)[*_~`]+|[*_~`]+(?!\w)", "", text)
+
+
+jira_plain = typed_plain
+
+
+# 2026-12-16, the user: "a property where I can pass Slack IDs, comma separated; only those people are allowed to create a Jira,
+# not others". Input `jira_user_ids` (a project property): blank = anyone (as before); otherwise only the Slack IDs in it, split on
+# commas or spaces. "all" (or blank) allows anyone. A value with no valid ID in it ("none") allows nobody: a typo must not open the
+# door, and it is the off switch. The inputs `jira_button` and `jira_ai` exist too (on | off, blank = on) but are NOT mapped to
+# project properties (2026-12-17: every unmapped-to-nothing property pill shows red in the editor until the property exists):
+# "none" in jira_user_ids is the off switch for creating, a blank jira_genie_handle the off switch for the genie. The button is only put under the
+# answer of an allowed person (Slack cannot hide a button from one viewer, so someone else in that thread can see it, but a click
+# or "create jira" from anyone not listed is refused with a private word).
+JIRA_PEOPLE = re.compile(r"[UW][A-Z0-9]{6,}", re.IGNORECASE)
+NO_JIRA_RIGHT = "Sorry, you do not have privilege to create a Jira ticket."
+
+
+# 2026-12-16, the user: "the same logic as error notifier v2: the recipe's last editor is the assignee, the person who clicked is the
+# reporter" (Udemy's function too). The reporter is the clicker's Slack email (jira_reporter_email); the assignee is the last
+# editor's email of the recipe the thread is about (jira_assignee_email, from the recipe's versions). The function recipes look both
+# up in Jira (find_user) and fall back to the connection owner's account when Jira does not know the email, as error notifier v2 does.
+JIRA_EDITOR_DOMAINS = {"coursera": None, "udemy": "udemy.com"}              # None = OWNER_EMAIL_DOMAIN
+
+
+def jira_assignee(input, system, run, state):
+    """The email of the last editor of the recipe the thread is about ("" when there is none to find). Never raises."""
+    try:
+        seen = (state or {}).get("job_seen") or []
+        recipe_id = (run or {}).get("r") or (seen[1] if len(seen) > 1 else None)
+        token = reprocess_token(input, {"s": system})
+        if not (recipe_id and token):
+            return ""
+        editor, _why = find_last_editor(token, recipe_id, domain=JIRA_EDITOR_DOMAINS.get(system))
+        return str((editor or {}).get("email") or "")
+    except Exception:                                    # noqa: BLE001 - the ticket is made without an assignee
+        return ""
+
+
+def jira_allowed(input, user):
+    """May this Slack user create a Jira ticket through Integra? (`jira_user_ids`, see above)"""
+    raw = str((input or {}).get("jira_user_ids") or "").strip()
+    if not raw or raw.lower() in ("*", "all", "everyone", "anyone"):      # blank or "all": anyone (a property may not be left empty)
+        return True
+    return str(user or "").strip().upper() in {i.upper() for i in JIRA_PEOPLE.findall(raw)}
+
+
+def jira_refuse(slack, result, channel, user, thread, trigger_id=""):
+    """Tell one person, privately, they may not create a Jira ticket (in a direct message: there, it is private anyway)."""
+    result.update(matched=True, call_genie=False, skipped="not allowed to create a Jira ticket")
+    jira_tell(slack, channel, user, thread, NO_JIRA_RIGHT, True, trigger_id)
+
+
+# 2026-12-17 dev, the user: one of two answers came as a JSON document ({"summary": ..., "status": {...}, "recipes": [...]}) after the
+# genie got a structured output. The `answer` hint now forbids it; this is the safety net: a genie text that is, as a whole, a JSON
+# object or list is turned into plain Slack-ready text (a lead sentence from summary / answer / message / text / description, then
+# one bullet per other key, nested bullets for nested data) and never shown as raw JSON. Any other text is returned unchanged.
+JSON_LEAD_KEYS = ("summary", "answer", "message", "text", "description")
+JSON_NAME_KEYS = ("name", "title", "role", "id", "key")
+JSON_DEPTH = 7
+
+
+def _json_scalar(value):
+    if isinstance(value, bool):
+        return "yes" if value else "no"
+    return "none" if value in (None, "") else str(value)
+
+
+def _json_words(key):
+    return str(key).replace("_", " ").strip().capitalize() or "Item"
+
+
+def _json_lines(value, depth=0):
+    pad = "  " * depth
+    lines = []
+    if depth >= JSON_DEPTH:
+        return [pad + "- " + json.dumps(value, ensure_ascii=False)[:400]]
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if isinstance(item, dict) and item:
+                lines.append("{}- **{}:**".format(pad, _json_words(key)))
+                lines += _json_lines(item, depth + 1)
+            elif isinstance(item, list) and item:
+                if all(not isinstance(x, (dict, list)) for x in item):
+                    lines.append("{}- **{}:** {}".format(pad, _json_words(key), ", ".join(_json_scalar(x) for x in item)))
+                else:
+                    lines.append("{}- **{}:**".format(pad, _json_words(key)))
+                    lines += _json_lines(item, depth + 1)
+            else:
+                lines.append("{}- **{}:** {}".format(pad, _json_words(key),
+                                                      "none" if isinstance(item, (dict, list)) else _json_scalar(item)))
+    elif isinstance(value, list):
+        for n, item in enumerate(value, 1):
+            if isinstance(item, dict):
+                head = next((str(item[k]) for k in JSON_NAME_KEYS if isinstance(item.get(k), (str, int)) and item.get(k) != ""), "")
+                rest = {k: v for k, v in item.items() if str(item.get(k)) != head or k not in JSON_NAME_KEYS}
+                lines.append("{}- **{}**".format(pad, head or "Item {}".format(n)))
+                lines += _json_lines(rest, depth + 1)
+            elif isinstance(item, list):
+                lines += _json_lines(item, depth + 1)
+            else:
+                lines.append("{}- {}".format(pad, _json_scalar(item)))
+    return lines
+
+
+def json_answer(answer):
+    """A genie text that is a JSON object or list as a whole, as readable text; any other text unchanged."""
+    text = str(answer or "").strip()
+    fenced = re.match(r"^```(?:json)?\s*(.*?)\s*```$", text, re.DOTALL | re.IGNORECASE)
+    body = fenced.group(1) if fenced else text
+    if not body.startswith(("{", "[")):
+        return answer
+    try:
+        data = json.loads(body)
+    except ValueError:
+        return answer
+    if not isinstance(data, (dict, list)) or not data:
+        return answer
+    lead = ""
+    if isinstance(data, dict):
+        key = next((k for k in JSON_LEAD_KEYS if isinstance(data.get(k), str) and data[k].strip()), "")
+        if key:
+            lead = data[key].strip()
+            data = {k: v for k, v in data.items() if k != key}
+    out = "\n".join(_json_lines(data))
+    return (lead + ("\n\n" if lead and out else "") + out).strip() or answer
+
+
+# 2026-12-17, the user: "can you explain me invoice sync flow in detail from netsuite to salesforce?" got a Create Jira button. Two
+# reasons, both mine: "in detail" (DETAIL_ASK, meant for the Elaborate click) counted as a sign of trouble, and a bare "why"
+# (ERROR_ASK) does too ("why does it use upsert?"). A ticket is offered only when a run was read in the thread, or the words name
+# trouble (error, failed, stuck, not syncing, bug, outage ...). "Explain it in detail" alone is never trouble.
+JIRA_TROUBLE = re.compile(r"\b(?:errors?|fail\w*|broke\w*|issue|problem|stuck|not (?:sync\w*|working|updat\w*|creat\w*|"
+                          r"going|coming|reach\w*)|did(?:n't|’t| not) (?:\w+ )?(?:sync|run|work|update|create|reach|go))",
+                          re.IGNORECASE)
+
+
+# 2026-12-17, the user: "use the genie's structured output to get the answer and its reading of the message, then decide on that".
+# The orchestrator's genie step returns four plain text fields (answer, topic_kind, needs_ticket, asks_back); the orchestrator hands
+# the answer on as genie_response, as before, and the other three as the inputs genie_kind, genie_ticket and genie_asks. Input
+# `genie_signals` = on uses them; blank or off = ignored, everything decided by the word rules, as before. Nothing is read from a
+# Udemy answer (Udemy's own genie has no schema), and a blank or odd value is "no signal", never a guess.
+GENIE_KINDS = ("issue", "explain", "howto", "lookup", "chat")
+
+
+def _yes_no(value):
+    word = (re.findall(r"[a-z]+", str(value or "").lower()) or [""])[0]
+    return True if word in ("yes", "y", "true") else False if word in ("no", "n", "false") else None
+
+
+def genie_signals(input):
+    """What the genie said about the message: {"kind": one of GENIE_KINDS or "", "ticket": True/False/None, "asks": True/False/None};
+    {} when the switch is off or the answer is Udemy's."""
+    input = input or {}
+    if str(input.get("genie_signals") or "").strip().lower() not in ("on", "yes", "true") or input.get("_udemy"):
+        return {}
+    kind = (re.findall(r"[a-z]+", str(input.get("genie_kind") or "").lower()) or [""])[0]
+    return {"kind": kind if kind in GENIE_KINDS else "", "ticket": _yes_no(input.get("genie_ticket")),
+            "asks": _yes_no(input.get("genie_asks"))}
+
+
+def jira_offered(state, question, signals=None):
+    """Is this thread about something that went wrong, so the answer gets a Create Jira button? The genie's own reading of the
+    message (needs_ticket, else topic_kind) decides when it is there; otherwise the thread's run and the words."""
+    signals = signals or {}
+    if signals.get("ticket") is not None:
+        return signals["ticket"]
+    if signals.get("kind"):
+        return signals["kind"] == "issue"
+    state = state or {}
+    return bool(state.get("analysis") or state.get("job_run")
+                or JIRA_TROUBLE.search(str(question or "")) or JIRA_TOPIC.search(str(question or "")))
+
+
+def jira_system(state, from_udemy=False, run=None):
+    """Whose Jira: Udemy's when the answer came from Udemy's Workato or the thread points there, else Coursera's."""
+    state = state or {}
+    if from_udemy or (run or {}).get("s") == "udemy" or state.get("workspace") == "udemy" or state.get("system") == "udemy":
+        return "udemy"
+    return "coursera"
+
+
+def jira_button(thread_ts, system):
+    board = JIRA_BOARDS.get(system) or JIRA_BOARDS["coursera"]
+    return {"type": "button", "action_id": JIRA_ACTION,
+            "value": json.dumps({"t": str(thread_ts or ""), "s": system}, separators=(",", ":")),
+            "text": {"type": "plain_text", "text": JIRA_LABEL, "emoji": True},
+            "confirm": {"title": {"type": "plain_text", "text": "Create a Jira ticket?"},
+                        "text": {"type": "mrkdwn", "text": JIRA_CONFIRM.format(board["name"], board["board"])},
+                        "confirm": {"type": "plain_text", "text": "Create"},
+                        "deny": {"type": "plain_text", "text": "Cancel"}}}
+
+
+def wiki_label(text):
+    """A link's text as Jira wiki takes it: [ ] | would end the link early ("[FIN] - SFDC ...", "SUB | Databricks | ...")."""
+    return re.sub(r"\s+", " ", str(text or "")).replace("[", "(").replace("]", ")").replace("|", "/").strip()
+
+
+MD_TABLE_RULE = re.compile(r"^\s*\|?\s*:?-{2,}:?\s*(?:\|\s*:?-{2,}:?\s*)*\|?\s*$")
+
+
+def wiki(text, genie=False):
+    """Slack / Markdown text as Jira wiki markup (what Jira's description box takes): links, bold, code, headings, bullets.
+    Slack mentions, emoji codes and email addresses are left out. `genie` = the text is already wiki markup written by the genie:
+    a line starting "# " is then a numbered list item (kept), only "## " and deeper are Markdown headings."""
+    # 2026-12-16 review: Slack's escapes (&amp; &lt; &gt;) are undone; in text Integra did not write as wiki markup, { } [ ] are
+    # escaped, because Jira reads {"error": ...} as an unknown macro and "[FIN] - ..." as a link; a link's own text is made safe
+    # (wiki_label). The genie writes real markup ({code}, [text|url]), so its text is left as it is.
+    out, fenced = [], False
+    for line in str(text or "").splitlines():
+        if line.strip().startswith("```"):
+            out.append("{code}")
+            fenced = not fenced
+            continue
+        if fenced:
+            out.append(html_unescape(line))
+            continue
+        links = []
+
+        def keep(markup):
+            links.append(markup)
+            return "\x00{}\x00".format(len(links) - 1)
+        line = re.sub(r"<(https?://[^|>\s]+)\|([^>]+)>", lambda m: keep("[{}|{}]".format(
+            wiki_label(html_unescape(m.group(2))), m.group(1))), line)                          # <url|label>
+        line = re.sub(r"<(https?://[^>\s]+)>", lambda m: keep("[{}]".format(m.group(1))), line)
+        line = re.sub(r"\[([^\]|]+)\]\((https?://[^)\s]+)\)", lambda m: keep("[{}|{}]".format(
+            wiki_label(m.group(1)), m.group(2))), line)                                       # [label](url)
+        line = re.sub(r"<#[A-Z0-9]+\|([^>]+)>", r"#\1", line)
+        line = re.sub(r"<!subteam\^[A-Z0-9]+\|([^>]+)>", r"\1", line)
+        line = re.sub(r"<!(?:here|channel|everyone)>", "", line)
+        line = re.sub(r"<@[A-Z0-9]+>", "someone", line)
+        line = re.sub(r"(?<![\w/]):[a-z0-9_+'-]+:", "", line)                             # :emoji:
+        line = html_unescape(line)
+        if not genie and MD_TABLE_RULE.match(line) and "|" in line:
+            continue                                                                       # a Markdown table's |---| row
+        heading = re.match(r"^\s*#{2,6}\s+(.*\S)\s*$" if genie else r"^\s*#{1,6}\s+(.*\S)\s*$", line)
+        if heading:
+            out.append("h4. " + heading.group(1).replace("**", "").strip())
+            continue
+        pieces = []
+        for piece in re.split(r"(`[^`\n]+`)", line):
+            if len(piece) > 2 and piece.startswith("`") and piece.endswith("`"):
+                inner = piece[1:-1]
+                pieces.append("{{" + inner + "}}" if not re.search(r"[{}]", inner) else
+                              inner.replace("{", "\\{").replace("}", "\\}"))
+            elif genie:
+                pieces.append(piece)
+            else:
+                pieces.append(re.sub(r"([{}\[\]])", r"\\\1", piece))
+        line = "".join(pieces)
+        line = re.sub("\x00(\\d+)\x00", lambda m: links[int(m.group(1))], line)
+        line = re.sub(r"\*\*([^*\n]+)\*\*", r"*\1*", line)
+        line = re.sub(r"^\s*[•◦\-]\s+", "* ", line)
+        out.append(line.rstrip())
+    if fenced:
+        out.append("{code}")
+    return JIRA_EMAIL.sub("[email]", "\n".join(out)).strip()
+
+
+def plain_line(text):
+    """One readable line from Slack / Markdown text: no markup, links as their label."""
+    text = re.sub(r"<(https?://[^|>\s]+)\|([^>]+)>", r"\2", str(text or ""))
+    text = re.sub(r"\[([^\]]+)\]\((https?://[^)\s]+)\)", r"\1", text)
+    text = re.sub(r"<@[A-Z0-9]+>|<![^>]*>", "", text)
+    text = re.sub(r"(?<![\w/]):[a-z0-9_+'-]+:", "", text)
+    text = re.sub(r"(?<!\w)[*_`#>]+|[*`#>]+", "", html_unescape(text))
+    return JIRA_EMAIL.sub("[email]", " ".join(text.split())).strip(" -:•")
+
+
+def first_sentence(text, limit=160):
+    """The first line of the text that says something (not a section heading), cut at its first full stop."""
+    for line in str(text or "").splitlines():
+        words = plain_line(line)
+        if len(words) < 12 or JIRA_HEADING.match(words) or JIRA_HEADING.match(line.strip()):
+            continue
+        cut = re.match(r"(.{12,}?[.!?])(?:\s|$)", words)
+        return _one_line(cut.group(1) if cut else words, limit)
+    return ""
+
+
+def jira_draft(system, typed, answer, alert, run, who, link):
+    """The ticket as the function recipe takes it: {summary, description, priority, labels, business_value}. `typed` is what
+    the person wrote after "create jira", `answer` Integra's analysis, `alert` the thread's first message, `run` the job read
+    (job_run_of), `who` the person's name, `link` the thread's permalink."""
+    board = JIRA_BOARDS.get(system) or JIRA_BOARDS["coursera"]
+    asked = str(typed or "").strip()
+    seed = first_sentence(asked) or (plain_line(asked.splitlines()[0])[:JIRA_SUMMARY_MAX]
+                                     if asked and len(asked.split()) >= 3 else "")
+    said = seed or first_sentence(answer) or first_sentence(alert)
+    name = str((run or {}).get("n") or "").strip()
+    if name and name.lower() not in said.lower():
+        said = "{}: {}".format(name, said) if said else "{} failed".format(name)
+    summary = _one_line(said or "Issue raised from Integra", JIRA_SUMMARY_MAX)
+    lines = []
+    if str(answer or "").strip():
+        lines += ["h3. What Integra found", wiki(answer)[:JIRA_ANSWER_MAX], ""]
+    if str(typed or "").strip():
+        lines += ["h3. What was asked", wiki(typed)[:JIRA_ANSWER_MAX], ""]
+    if str(alert or "").strip():
+        lines += ["h3. The alert in the thread", "{quote}", wiki(alert)[:JIRA_ALERT_MAX], "{quote}", ""]
+    details = ["h3. Details", "* Workspace: {}".format(board["name"])]
+    if run and run.get("r"):
+        recipe = "[{}|https://app.workato.com/recipes/{}] ({})".format(wiki_label(run.get("n") or "recipe"), run["r"], run["r"])
+        details.append("* Recipe: " + recipe)
+        if run.get("j"):
+            details.append("* Job: [{}|https://app.workato.com/recipes/{}/jobs/{}]".format(run["j"], run["r"], run["j"]))
+    if link:
+        details.append("* Slack thread: [Open in Slack|{}]".format(link))
+    details.append("* Requested by: {}".format(who or "someone in Slack"))
+    details.append("* Created by Integra (Create Jira)")
+    details = "\n".join(details)
+    description = "\n".join(lines + [details])[:JIRA_DESCRIPTION_MAX]
+    impact = JIRA_BUSINESS.search(str(answer or ""))
+    business = plain_line(impact.group(1))[:600] if impact else ""
+    if not business:
+        business = ("Integra looked into an issue in {}. Fixing it keeps the data flow that {} runs on working.".format(
+            name or "a Workato recipe", name or "it"))
+    priority = ""
+    if system == "coursera":
+        priority = JIRA_PRIORITIES[2]
+        for pattern, rank in JIRA_PRIORITY_WORDS:
+            if pattern.search(str(typed or "")):
+                priority = JIRA_PRIORITIES[rank]
+                break
+    return {"summary": summary, "description": description, "priority": priority, "labels": "integra",
+            "business_value": business, "details": details}
+
+
+# 2026-12-16, the user: "the description in the Jira ticket was a direct paste from chat: ask the genie to format it and give a well formatted
+# output I can use for the different fields". The function recipe asks a genie (project property `jira_genie_handle`: the "Integra Jira
+# Writer" genie, no skills) with the task jira_ai_task() builds, then calls this step with action = jira_write and the genie's answer.
+# jira_write() reads the JSON (summary, description in Jira wiki markup, business_value, severity, labels), cleans it, and falls back to
+# the plain draft (jira_draft) for anything missing or unreadable, so a ticket is always made. The Details block (recipe, job, thread
+# links, who asked) is always added by this step, never written by the genie. Input `jira_ai` = on | off, blank = on; off: no task is built,
+# so the function recipe skips the genie and the ticket is the plain draft.
+JIRA_AI_RULES = """TASK: write the fields of one Jira ticket
+
+RULES
+- Answer with ONE JSON object and nothing else: {"summary": "...", "description": "...", "business_value": "...", "severity": "p2", "labels": ["..."]}
+- summary: one line, at most 110 characters, specific: what fails and where (the recipe or system). No emoji, no "Integra", no "Issue:" prefix.
+- description: Jira wiki markup only (h3. headings, "* " bullets, {{inline code}}, {code}...{code} blocks, [text|url] links). No Markdown, no Slack
+  formatting. Use these sections in this order, each opened with an h3. heading, and leave a section out when the INPUT has nothing for it:
+  h3. Problem (what is wrong, in plain words, 1-3 short sentences) / h3. Business impact (who or what is affected, what does not happen) /
+  h3. Root cause (the technical cause, the failing step or field) / h3. Proposed fix (numbered steps with "# ", who should do what) /
+  h3. Evidence (the exact error text in a {code} block, the failing step, anything that proves it). Short sentences. Plain words first.
+  Do NOT write a Details section: the recipe adds the links, the job and who asked.
+- business_value: one or two plain sentences on who or what is affected if this stays broken.
+- severity: p0 outage or data loss right now, p1 a main flow keeps failing, p2 a failing run or a bug that has a workaround (use p2 when unsure), p3 minor or cosmetic.
+- labels: up to 3 lowercase words (letters, digits, hyphens) that name the system or the kind of problem; an empty list when unsure.
+- Use only what INPUT says. Never invent a name, number, ID, link, date or cause. Never copy chat wording: greetings, offers of more help,
+  button names such as Elaborate or Reprocess, emoji codes, Slack mentions. Never write an email address, password, token or key: write [email].
+- If typed_by_person holds the person's own description, keep their point and wording, tidied, at the heart of Problem."""
+JIRA_AI_FIELDS_MAX = {"integra_analysis": JIRA_ANSWER_MAX, "original_alert": JIRA_ALERT_MAX, "typed_by_person": JIRA_ANSWER_MAX}
+JIRA_SEVERITY = re.compile(r"\bp?([0-3])\b", re.IGNORECASE)
+
+
+def jira_ai_task(system, typed, answer, alert, run, who, link):
+    """The genie's task: RULES, then INPUT (the person's words, Integra's analysis, the alert, the job facts)."""
+    board = JIRA_BOARDS.get(system) or JIRA_BOARDS["coursera"]
+    facts = ["workspace: {}".format(board["name"]), "board: {}".format(board["board"]),
+             "requested_by: {}".format(who or "someone in Slack")]
+    if run and run.get("r"):
+        facts.append("recipe: {} (id {})".format(run.get("n") or "unnamed", run["r"]))
+        if run.get("j"):
+            facts.append("job: {}".format(run["j"]))
+    if link:
+        facts.append("slack_thread: " + link)
+    parts = ["INPUT", "\n".join(facts)]
+    for name, text in (("typed_by_person", typed), ("integra_analysis", answer), ("original_alert", alert)):
+        text = JIRA_EMAIL.sub("[email]", html_unescape(str(text or ""))).strip()
+        if text:
+            parts.append("{}:\n{}".format(name, text[:JIRA_AI_FIELDS_MAX[name]]))
+    return JIRA_AI_RULES + "\n\n" + "\n\n".join(parts)
+
+
+def jira_ai_ticket(text):
+    """{summary, description, business_value, severity, labels} from the genie's answer ({} when it holds no JSON object). Reads past a
+    code fence or a line of chat around the object."""
+    text = str(text or "").strip()
+    if not text:
+        return {}
+    candidates = [text]
+    first, last = text.find("{"), text.rfind("}")
+    if 0 <= first < last:
+        candidates.append(text[first:last + 1])
+    for candidate in candidates + [re.sub(r",\s*([}\]])", r"\1", c) for c in candidates]:      # a trailing comma is forgiven
+        try:
+            data = json.loads(candidate)
+        except ValueError:
+            continue
+        if isinstance(data, dict):
+            return data
+    return {}
+
+
+def ai_line(text, limit):
+    """One plain line from the genie (no emoji codes, emails masked)."""
+    text = re.sub(r"(?<![\w/]):[a-z0-9_+'-]+:", "", str(text or ""))
+    return _one_line(JIRA_EMAIL.sub("[email]", " ".join(text.split())), limit)
+
+
+def jira_write(input, result):
+    """action = jira_write: the genie's answer (jira_ai_response) and the plain draft (in jira_context) become the final fields
+    (jira_summary, jira_description, jira_priority, jira_labels, jira_business_value; jira_ai = yes when the genie's text was used)."""
+    try:
+        context = json.loads(str(input.get("jira_context") or "{}"))
+    except ValueError:
+        context = {}
+    context = context if isinstance(context, dict) else {}
+    draft = context.get("d") if isinstance(context.get("d"), dict) else {}
+    system = context.get("s") if context.get("s") in JIRA_BOARDS else "coursera"
+    final = {"summary": str(draft.get("summary") or context.get("n") or "Issue raised from Integra"),
+             "description": str(draft.get("description") or ""), "priority": str(draft.get("priority") or ""),
+             "labels": str(draft.get("labels") or "integra"), "business_value": str(draft.get("business_value") or "")}
+    used = False
+    try:
+        ai = jira_ai_ticket(input.get("jira_ai_response"))
+        scrub = make_scrubber(input, result)
+        summary = ai_line(scrub(str(ai.get("summary") or "")), JIRA_SUMMARY_MAX)
+        body = wiki(scrub(str(ai.get("description") or "")), genie=True)
+        for macro in ("code", "noformat", "quote", "panel"):                     # a block the genie left open is closed
+            if len(re.findall(r"\{%s(?::[^}]*)?\}" % macro, body)) % 2:
+                body += "\n{%s}" % macro
+        if len(summary) >= 8 and len(body) >= 40:                  # a ticket with no real summary or body is not worth taking
+            used = True
+            final["summary"] = summary
+            final["description"] = (body[:JIRA_DESCRIPTION_MAX - len(draft.get("details") or "") - 4] + "\n\n"
+                                    + str(draft.get("details") or "")).strip()
+            value = ai_line(scrub(str(ai.get("business_value") or "")), 600)
+            if value:
+                final["business_value"] = value
+            if system == "coursera":                                  # Udemy's priority names are not known here: its recipe sets it
+                found = JIRA_SEVERITY.search(str(ai.get("severity") or ""))
+                if found:
+                    final["priority"] = JIRA_PRIORITIES[int(found.group(1))]
+            labels = ["integra"]
+            for label in ai.get("labels") if isinstance(ai.get("labels"), list) else []:
+                label = re.sub(r"[^a-z0-9-]+", "-", str(label).strip().lower()).strip("-")[:30]
+                if len(label) >= 2 and label not in labels and len(labels) < 4:
+                    labels.append(label)
+            final["labels"] = ",".join(labels)
+    except Exception as error:                                       # noqa: BLE001 - the plain draft is still a ticket
+        result["warnings"].append("the genie's ticket text was not used: {}: {}".format(type(error).__name__, _one_line(str(error), 160)))
+    result.update(matched=True, jira_summary=final["summary"], jira_description=final["description"],
+                  jira_priority=final["priority"], jira_labels=final["labels"], jira_business_value=final["business_value"],
+                  jira_ai="yes" if used else "no")
+
+
+def thread_facts(slack, channel, thread, bot, skip_ts=""):
+    """{alert, answer}: the thread's first message (when it is not Integra's own) and Integra's newest real answer, as text.
+    Quiet: "" for what Slack will not give (a missing history scope)."""
+    facts = {"alert": "", "answer": ""}
+    if not (channel and thread):
+        return facts
+    try:
+        before = len(slack.errors)
+        body = slack._get("conversations.replies", {"channel": channel, "ts": thread, "limit": THREAD_READ_MAX})
+        if body is None:
+            del slack.errors[before:]
+            return facts
+        messages = [m for m in body.get("messages") or [] if isinstance(m, dict) and m.get("ts") != skip_ts]
+        if messages and not (bot and messages[0].get("user") == bot):
+            facts["alert"] = message_words(messages[0])
+        for m in reversed(messages[1:] if len(messages) > 1 else []):
+            if bot and m.get("user") == bot:
+                words = message_words(m)
+                if len(words) >= 120 and not words.lstrip().startswith(JIRA_EMOJI):
+                    facts["answer"] = words
+                    break
+    except Exception:                                    # noqa: BLE001 - the ticket is made without it
+        pass
+    return facts
+
+
+def jira_pending(done):
+    """A ticket of this thread asked for and not heard of again within JIRA_PENDING_SECONDS (the older flat form too)."""
+    asked = done.get("pending") if isinstance(done.get("pending"), dict) else (done if not done.get("key") else {})
+    return bool(asked.get("at")) and time.time() - float(asked.get("at") or 0) < JIRA_PENDING_SECONDS
+
+
+def jira_count(done):
+    """How many tickets this thread has made."""
+    return int(done.get("count") or (1 if done.get("key") else 0))
+
+
+def jira_tell(slack, channel, user, thread, text, private=False, trigger_id=""):
+    """Say something about a ticket: only to the person after a click in a channel (a pop-up or a private note), in the thread
+    otherwise (typed words get a typed answer; in a direct message there is nobody else to hide it from)."""
+    if private and not str(channel or "").startswith("D"):
+        _tell_person(slack, channel, user, thread, text, trigger_id, "Create Jira")
+    else:
+        slack.post_blocks(channel, thread, [_section(text)])
+
+
+def jira_start(input, table, slack, result, user, channel, thread, row, state, system, typed, answer, alert, run, again=False,
+               private=False, trigger_id=""):
+    """Prepare the ticket and hand it back to the recipe (jira_run). False when it was not started (one is being made, one is made
+    and "again" was not said, or the thread has JIRA_MAX_PER_THREAD already: said to the person)."""
+    done = dict((state or {}).get("jira") or {})
+    board = JIRA_BOARDS.get(done.get("s")) or JIRA_BOARDS.get(system) or JIRA_BOARDS["coursera"]
+    link = "<{}/browse/{}|{}>".format(board["host"], done.get("key"), done.get("key")) if done.get("key") else ""
+    words = ""
+    if jira_pending(done):
+        words = "A Jira ticket is already being created for this thread. Its link will show here in a moment."
+    elif done.get("key") and not again:
+        words = "There is already a Jira ticket for this thread: {}. Say *create jira again* for another.".format(link)
+    elif jira_count(done) >= JIRA_MAX_PER_THREAD:
+        words = "This thread already has {} Jira tickets (the latest is {}). Add to that one instead.".format(jira_count(done), link)
+    if words:
+        jira_tell(slack, channel, user, thread, JIRA_EMOJI + "  " + words, private, trigger_id)
+        result.update(matched=True, skipped="a ticket was already asked for", posted=True, call_genie=False)
+        return False
+    scrub = make_scrubber(input, result)
+    person = slack.user(user) if user else {}
+    link = slack.permalink(channel, thread)
+    draft = jira_draft(system, scrub(typed), scrub(answer), scrub(alert), run, person.get("name") or "", link)
+    ack = slack.post_blocks(channel, thread, [_context(JIRA_CREATING)])
+    assignee = jira_assignee(input, system, run, state)
+    if row is not None:
+        asked = dict(done, pending={"by": user, "at": time.time(), "s": system})
+        error = table.save_whole(row, {"forge_state": json.dumps(dict(state, jira=asked), ensure_ascii=False, separators=(",", ":"))})
+        if error:
+            record_issue(result, "could not note the Jira ticket: " + error)
+    context = {"c": channel, "t": thread, "u": user, "m": ack, "s": system, "n": draft["summary"][:160], "d": draft}
+    task = (jira_ai_task(system, scrub(typed), scrub(answer), scrub(alert), run, person.get("name") or "", link)
+            if on_off(input.get("jira_ai")) == "on" else "")
+    result.update(matched=True, posted=True, message_ts=ack or "", jira_run=True, jira_system=system,
+                  jira_summary=draft["summary"], jira_description=draft["description"], jira_priority=draft["priority"],
+                  jira_labels=draft["labels"], jira_business_value=draft["business_value"],
+                  jira_reporter_email=person.get("email") or "", jira_assignee_email=assignee, jira_ai_task=task,
+                  jira_context=json.dumps(context, separators=(",", ":")))
+    return True
+
+
+def message_words(message):
+    """What a message of Integra's says, without its button rows (their labels are not part of the answer)."""
+    def kept(blocks):
+        return [b for b in blocks or [] if isinstance(b, dict) and b.get("type") not in ("actions", "context_actions")]
+    cleaned = dict(message, blocks=kept(message.get("blocks")))
+    cleaned["attachments"] = [dict(card, blocks=kept(card.get("blocks"))) if isinstance(card, dict) else card
+                              for card in message.get("attachments") or []]
+    return slack_message_text(cleaned)
+
+
+def jira_click(input, table, slack, result, user, channel, thread, value, found, message):
+    """The Create Jira button: the ticket is prepared from the clicked answer and the thread, the button becomes a note."""
+    result["matched"] = True
+    row, error = _direct_row(table, direct_key(channel, thread))
+    if error:
+        record_issue(result, "could not read the thread: " + error)
+    state = genie_state(row or {})
+    system = value.get("s") if value.get("s") in JIRA_BOARDS else jira_system(state, run=state.get("job_run"))
+    facts = thread_facts(slack, channel, thread, slack.bot_user_id())
+    started = jira_start(input, table, slack, result, user, channel, thread, row, state, system, "",
+                         message_words(message) or facts["answer"], facts["alert"], state.get("job_run"), private=True,
+                         trigger_id=found.get("trigger_id") or "")
+    if started:
+        note_on_message(slack, channel, message, JIRA_ACTION, _context(JIRA_ASKED_NOTE.format(user)))
+
+
+def jira_typed(input, table, slack, result, user, channel, thread, conversation, key, state, pin, rest, bot, message_ts,
+               last_turn=None):
+    """"create jira ..." typed to Integra: the words after it, the thread's alert and Integra's last analysis make the ticket.
+    `last_turn` is Integra's last answer to this person (a direct message's new line has no thread to read).
+    True when this message was dealt with (a ticket started, or the person told what is missing)."""
+    if not jira_allowed(input, user):
+        drop_early(slack, result)
+        jira_refuse(slack, result, channel, user, thread)
+        return True
+    facts = thread_facts(slack, channel, thread, bot, skip_ts=message_ts) if thread and thread != message_ts else {
+        "alert": "", "answer": ""}
+    if not (facts["alert"] or facts["answer"]) and (last_turn or {}).get("answer"):
+        facts["answer"] = str(last_turn["answer"])
+    again = bool(JIRA_AGAIN.search(str(rest or "")))
+    rest = jira_request(rest)
+    drop_early(slack, result)
+    if not (rest or facts["alert"] or facts["answer"]):
+        ts = slack.post_blocks(channel, thread, [_section(
+            JIRA_EMOJI + "  Tell me what the Jira is about: *create jira* and then the details, or ask me in the thread under the alert.")])
+        result.update(posted=bool(ts), message_ts=ts or "", call_genie=False, matched=True)
+        return True
+    run = (state or {}).get("job_run")
+    system = pin if pin in JIRA_BOARDS else jira_system(state, run=run)
+    started = jira_start(input, table, slack, result, user, channel, thread, conversation, state or {}, system, rest,
+                         facts["answer"], facts["alert"], run, again=again)
+    result["call_genie"] = False
+    if started and not conversation:                     # a thread Integra has not answered in: it is known from now on
+        table.save(None, {"record_type": DIRECT_CONVERSATION_TYPE, "record_key": key, "id": "", "status": STATUS_ACTIVE,
+                          "channel": channel, "setup_thread_ts": thread, "invoke_keyword": DIRECT_KEYWORD,
+                          "genie_name": DIRECT_NAME, "creator_id": user, "created_at": now_iso(), "updated_at": now_iso(),
+                          "forge_state": json.dumps(dict(state or {}, jira={"pending": {"by": user, "at": time.time(), "s": system}}),
+                                                    ensure_ascii=False, separators=(",", ":"))})
+    return True
+
+
+def jira_done(input, table, slack, result):
+    """The function recipe made the ticket (jira_key) or could not (jira_error): the status line in the thread says which."""
+    try:
+        context = json.loads(str(input.get("jira_context") or "{}"))
+    except ValueError:
+        context = {}
+    context = context if isinstance(context, dict) else {}
+    channel, thread, ack = (str(context.get(k) or "") for k in ("c", "t", "m"))
+    if not (channel and thread):
+        raise RuntimeError("jira_done needs jira_context (channel and thread)")
+    key, error = str(input.get("jira_key") or "").strip(), str(input.get("jira_error") or "").strip()
+    system = context.get("s") if context.get("s") in JIRA_BOARDS else "coursera"
+    board = JIRA_BOARDS[system]
+    result.update(matched=True, channel=channel, reply_thread_ts=thread, user_id=str(context.get("u") or ""))
+    row, _error = _direct_row(table, direct_key(channel, thread))
+    if row:
+        state = dict(genie_state(row))
+        done = dict(state.get("jira") or {})
+        made = jira_count(done) if done.get("key") or done.get("count") else 0
+        done = {k: v for k, v in done.items() if k in ("key", "s", "by", "at", "count")} if done.get("key") else {}
+        if key:
+            done = {"key": key, "s": system, "by": context.get("u"), "at": time.time(), "count": made + 1}
+        if done:
+            state["jira"] = done                             # the last ticket; nothing pending, so another can be asked for
+        else:
+            state.pop("jira", None)                         # so the button (or the typed words) can try again
+        problem = table.save_whole(row, {"forge_state": json.dumps(state, ensure_ascii=False, separators=(",", ":"))})
+        if problem:
+            record_issue(result, "could not note the Jira ticket: " + problem)
+    if key:
+        scrub = make_scrubber(input, result)
+        words = JIRA_EMOJI + "  *<{}/browse/{}|{}>* created on {}'s Jira board {}{}".format(
+            board["host"], key, key, board["name"], board["board"],
+            " for <@{}>".format(context["u"]) if context.get("u") else "")
+        title = str(input.get("jira_title") or context.get("n") or "")
+        blocks = [_section(words)] + ([_context(_one_line(scrub(title), 200))] if title else [])
+        result["jira_key"] = key
+    else:
+        blocks = [_section("{}  *The Jira ticket could not be created*\n{}".format(ERROR_ICON, _one_line(error or "Jira gave no reason", 400))),
+                  _context("Click Create Jira again, or type *create jira again*.")]
+    ts = ack if ack and slack.update_blocks(channel, ack, blocks) else slack.post_blocks(channel, thread, blocks)
+    result.update(posted=bool(ts), message_ts=ts or "")
 
 # The look of the cards. "new" uses more of Slack's Block Kit: a header block for the answer's
 # title, markdown blocks for the body (real headings, quotes, nested lists, code with its language)
@@ -1723,6 +2435,23 @@ def row_cells(row):
     return [cell.strip() for cell in cells]
 
 
+# 2026-12-17 dev, the user: Udemy's answer had a table "Field | Mapping" whose rows were whole sentences in one cell, so the Mapping column was
+# empty all the way down. Generic, for every answer: a column (not the first) that is empty in every data row is dropped; a table left
+# with one column is not a table, so it is written as a list (its header as a bold line, unless it is a bare label such as "Field").
+BARE_HEADERS = ("field", "item", "items", "name", "value", "values", "mapping", "detail", "details", "description", "notes", "column")
+
+
+def tidy_table(rows):
+    """Rows of cells without the columns that have nothing in them below the header."""
+    if len(rows) < 2:
+        return rows
+    width = max(len(row) for row in rows)
+    keep = [i for i in range(width) if i == 0 or any(i < len(row) and row[i].strip() for row in rows[1:])]
+    if len(keep) == width:
+        return rows
+    return [[row[i] if i < len(row) else "" for i in keep] for row in rows]
+
+
 def to_mrkdwn(markdown, tables=None, keep_markdown=False, slack_bold=False):
     """What a model writes -> what Slack renders. Code blocks are left alone.
     A markdown table becomes a native Slack table: its block is appended to `tables` and a
@@ -1748,6 +2477,16 @@ def to_mrkdwn(markdown, tables=None, keep_markdown=False, slack_bold=False):
             return
         if slack_bold:
             rows = [[slack_bold_to_markdown(cell) for cell in row] for row in rows]
+        written = max(len(row) for row in rows)
+        rows = tidy_table(rows)
+        if len(rows) > 1 and written > 1 and max(len(row) for row in rows) == 1:   # emptied down to one column: a list, not a table
+            head = rows[0][0].strip()
+            if head and head.lower() not in BARE_HEADERS:
+                out.append("**{}**".format(head.replace("**", "")) if keep_markdown else "*{}*".format(head.replace("*", "")))
+            for row in rows[1:]:
+                if row[0].strip():
+                    out.append("- " + row[0].strip() if keep_markdown else _inline("\u2022 " + row[0].strip()))
+            return
         columns = min(max(len(row) for row in rows), NATIVE_TABLE_COLUMNS)
         kept = rows[:NATIVE_TABLE_ROWS]
         while len(kept) > 1 and sum(len(cell) for row in kept for cell in row) > NATIVE_TABLE_CHARS:
@@ -2183,7 +2922,7 @@ def feedback_block():
                             "value": FEEDBACK_VALUES[1]}}]}
 
 
-def elaborate_block(thread_ts="", elaborate=True, run=None, pause=False):
+def elaborate_block(thread_ts="", elaborate=True, run=None, pause=False, jira=""):
     """The buttons under an error answer (see CLICK_PREFIX), white (no style) with an emoji each (the user, 2026-12-13):
     Elaborate, and Reprocess when `run` (job_run_of) may be repeated. Reprocess asks first (Slack's confirm pop-up)."""
     elements = []
@@ -2203,6 +2942,8 @@ def elaborate_block(thread_ts="", elaborate=True, run=None, pause=False):
                             + (" (Udemy's Workato)" if run.get("s") == "udemy" else ""))[:300]},
                         "confirm": {"type": "plain_text", "text": "Reprocess"},
                         "deny": {"type": "plain_text", "text": "Cancel"}}})
+    if jira:                                 # Create Jira (see JIRA_ACTION): jira = "coursera" | "udemy"
+        elements.append(jira_button(thread_ts, jira))
     if pause:
         elements.append(pause_button(thread_ts))
     return {"type": "actions", "block_id": ELABORATE_BLOCK, "elements": elements}
@@ -6564,21 +7305,22 @@ def udemy_choice(udemy, topic, question, new=False):
     new (fresh_topics on): "check in udemy" counts as picking Udemy, and "check in coursera" after a Udemy answer is
     ("recheck", the thread's last question): Coursera is asked it again."""
     udemy_pick, coursera_pick = (UDEMY_PICK_IN, COURSERA_PICK_IN) if new else (UDEMY_PICK, COURSERA_PICK)
-    if new and udemy.get("on") and COURSERA_PICK_IN.match(question) and RECHECK.search(question):
+    said = typed_plain(question)                     # matched without Slack's formatting; `question` itself is what is passed on
+    if new and udemy.get("on") and COURSERA_PICK_IN.match(said) and RECHECK.search(said):
         last = str(udemy.get("last") or (topic[-1] if topic else ""))
         if last:
             return "recheck", last
-    bare = BARE_SWITCH.match(question)
+    bare = BARE_SWITCH.match(said)
     if bare:
         return "switch", bare.group(1).lower()
     offer = udemy.get("offer") or {}
-    if offer and (udemy_pick.match(question) or (offer.get("yes") and UDEMY_YES.match(question))):
+    if offer and (udemy_pick.match(said) or (offer.get("yes") and UDEMY_YES.match(said))):
         return "ask", str(offer.get("q") or "")
-    if offer.get("yes") and UDEMY_NO.match(question):
+    if offer.get("yes") and UDEMY_NO.match(said):
         return "stay", ""
-    if (udemy.get("on") or offer) and coursera_pick.match(question):
+    if (udemy.get("on") or offer) and coursera_pick.match(said):
         return "back", ""
-    if udemy_pick.match(question):
+    if udemy_pick.match(said):
         return "ask", str(udemy.get("last") or (topic[-1] if topic else ""))
     return ("ask", question) if udemy.get("on") else ("", "")
 
@@ -6847,8 +7589,15 @@ def udemy_fit(url, instruction, conversation_id=""):
     return head + mark + question + "\n</question>" if mark else question
 
 
-def udemy_call(input, instruction, conversation_id=""):
-    """(answer, conversation_id, error) from Udemy's API endpoint."""
+def udemy_call(input, instruction, conversation_id="", resumable=False):
+    """(answer, conversation_id, error) from Udemy's API endpoint. resumable (post mode): when the genie is still working at
+    the end of this step's time, UdemyPending is raised for a caller whose recipe runs the step again; otherwise that is
+    an error."""
+    if udemy_mode(input) == "post":
+        try:
+            return udemy_post_call(input, instruction, conversation_id, resumable=resumable)
+        except UdemyPostRefused:
+            input.pop("_udemy_rid", None)               # no row to remove; the old endpoint answers
     url = str(input.get("udemy_api_url") or "").strip() or UDEMY_API_URL
     if not url.startswith("https://"):
         return "", conversation_id, "udemy_api_url must start with https://"
@@ -6878,6 +7627,204 @@ def udemy_call(input, instruction, conversation_id=""):
     if not answer:
         return "", conversation_id, "the endpoint returned no response"
     return answer, str(body.get("conversation_id") or conversation_id), ""
+
+
+# 2026-12-16, prod: "Udemy's endpoint failed: timeout: The read operation timed out". The GET endpoint holds the connection while
+# Udemy's genie works (and its URL cannot carry more than ~10k characters). The user's design: a POST endpoint that writes the
+# request as a row in Udemy's `Integra` data table (row_type integra_request, status pending), starts a worker recipe
+# asynchronously and answers at once; the worker runs the genie and writes the answer into the row (status completed, or
+# failed with the error). Here the row is read (with `udemy_workato_key`, read-only) every UDEMY_POLL_EVERY seconds. The row's
+# id is made here from the Slack message, so a run that starts again for the same message finds its row and polls it instead
+# of asking twice. Past UDEMY_POLL_HARD seconds into the step (Python is cut at 90) the step ends with `udemy_pending` and the
+# recipe loops, running it again: `udemy_resume` polls on from the marker row kept in Coursera's table.
+# Input `udemy_mode` = get | post, blank = get (the old endpoint). post needs `udemy_api_key` and `udemy_workato_key`.
+# `udemy_post_url`, `udemy_table_id` override the two constants. Columns of Udemy's table: row_type, record_key (the
+# conversation), instructions (the question), payload (the answer, or the error), id (the row's id), status.
+UDEMY_POST_URL = "https://apim.workato.com/businesss387/integra-v1/integra-pst-v1"
+UDEMY_TABLE_ID = "1c2bf355-54be-4337-b17f-4d55692b211b"            # Udemy's `Integra` data table (199018)
+# Udemy has more than one Workato account (dev, prod): the account is the first path segment of the endpoint's URL. The POST
+# endpoint is the GET one's twin in the same collection (integra-api -> integra-pst-v1), the request table is the account's own.
+UDEMY_POST_NAME = "integra-pst-v1"
+UDEMY_TABLES = {"businesss387": "1c2bf355-54be-4337-b17f-4d55692b211b",          # account slug -> Integra data table (UUID)
+                "udemy-bsys-prod": "e5ec37be-b9bf-4cec-9e09-863aed179631"}       # prod: table 199131
+UDEMY_MODES = ("get", "post")
+UDEMY_SYNC_WAIT = 62                # seconds the first POST waits for the answer in the same response (udemy_post_wait)
+UDEMY_POLL_EVERY = 5                # seconds between two reads of the row
+UDEMY_POLL_HARD = 72                # seconds after the step started by which this step stops waiting (Python is cut at 90)
+UDEMY_GIVE_UP = 900                 # seconds after the row was made: Udemy is then called not answering
+UDEMY_POLL_ERRORS = 3               # reads of the row that failed in a row before the poll gives up
+# A large-text cell of Udemy's table holds 10,000 characters: the answer is written in pieces of UDEMY_CELL across these columns, in
+# this order (the ones the table has). A last piece that is full means the answer was longer than the table holds.
+UDEMY_PAYLOAD_COLUMNS = ("payload", "payload2", "payload3")
+UDEMY_CELL = 9800
+UDEMY_CUT_NOTE = "\n\n_The rest of this answer did not fit in Udemy's request table and was cut._"
+UDEMY_WAIT_KEY = "udemy_wait:"      # the marker row's record_key, + the request id
+
+
+class UdemyPostRefused(Exception):
+    """The POST made no request row (the endpoint refused it, e.g. a text longer than the table holds, or could not be reached):
+    the question can still be asked the old way (the GET endpoint)."""
+
+
+class UdemyPending(Exception):
+    """Udemy's genie is still working at the end of this step's time: the recipe runs the step again."""
+
+    def __init__(self, rid):
+        Exception.__init__(self, "Udemy's genie is still working on " + str(rid))
+        self.rid = rid
+
+
+def udemy_post_endpoint(input):
+    """The POST endpoint: `udemy_post_url`, else the GET endpoint's twin (udemy_api_url with its last part changed), else the
+    built-in one."""
+    own = str(input.get("udemy_post_url") or "").strip()
+    if own:
+        return own
+    base = str(input.get("udemy_api_url") or "").strip()
+    if base.startswith("https://") and base.rstrip("/").rsplit("/", 1)[-1] != UDEMY_POST_NAME and base.count("/") >= 4:
+        return base.rstrip("/").rsplit("/", 1)[0] + "/" + UDEMY_POST_NAME
+    return UDEMY_POST_URL
+
+
+def udemy_table_for(input):
+    """The UUID of the request table: `udemy_table_id`, else the one of the account the endpoint belongs to."""
+    own = str(input.get("udemy_table_id") or "").strip()
+    if own:
+        return own
+    parts = udemy_post_endpoint(input).split("/")
+    return UDEMY_TABLES.get(parts[3] if len(parts) > 3 else "", "")
+
+
+def udemy_mode(input):
+    """"post" when asked for and possible (the keys for it are set), else "get"."""
+    mode = str(input.get("udemy_mode") or "").strip().lower()
+    return "post" if mode == "post" and udemy_key(input) and udemy_workato_token(input) else "get"
+
+
+def udemy_request_id(input):
+    """The id of this message's request row: the same for the same Slack message, so a repeat finds it."""
+    seed = "|".join(str(input.get(name) or "").strip() for name in ("action", "channel", "message_ts", "thread_ts", "text"))
+    if not (str(input.get("message_ts") or "").strip() and str(input.get("text") or "").strip()):
+        return "cs-" + uuid.uuid4().hex[:24]                         # nothing to tell a repeat by
+    return "cs-" + hashlib.sha1(seed.encode("utf-8")).hexdigest()[:24]
+
+
+def udemy_table_row(input, rid):
+    """(row or None, error): the row with this id in Udemy's table."""
+    table_id = udemy_table_for(input)
+    if not table_id:
+        return None, "no request table is known for this Udemy account: set udemy_table_id"
+    body, error = _request(TABLE_QUERY_URL.format(table_id), _api_headers(udemy_workato_token(input)),
+                           {"where": {"id": {"$eq": rid}}, "limit": 1}, "POST")
+    if error or not isinstance(body, dict):
+        return None, error or "no answer"
+    names = [f.get("name") for group in body.get("schema") or [] for f in group]
+    rows = [dict(zip(names, [v for group in row for v in group])) for row in body.get("data") or []]
+    return (rows[0] if rows else None), ""
+
+
+def udemy_payload(row):
+    """The answer (or the error) of a request row: its payload columns, joined. A last piece that is full: it was cut."""
+    present = [name for name in UDEMY_PAYLOAD_COLUMNS if name in row]
+    pieces = [str(row.get(name) or "") for name in present]
+    text = "".join(pieces).strip()
+    if text and pieces and len(pieces[-1]) >= UDEMY_CELL - 5:
+        text += UDEMY_CUT_NOTE
+    return text
+
+
+def udemy_post_request(input, rid, instruction, conversation_id, wait=0):
+    """(body, error): the POST that makes the request row. wait (seconds): the endpoint is told to hold the response until the
+    genie has answered, and is waited for that long; 0: it answers 202 at once."""
+    url = udemy_post_endpoint(input)
+    if not url.startswith("https://"):
+        return {}, "udemy_post_url must start with https://"
+    fields = {"instruction": instruction, "request_id": rid, "caller": "coursera-" + env_mode(input.get("env"))}
+    if conversation_id:
+        fields["conversation_id"] = conversation_id
+    if wait:
+        fields["wait"] = "true"
+    body, error = _request(url, {"api-token": udemy_key(input), "Accept": "application/json",
+                                 "Content-Type": "application/json"}, fields, "POST", timeout=wait or None)
+    return (body if isinstance(body, dict) else {}), error or ""
+
+
+UDEMY_PURGE_TIMEOUT = 20            # seconds the removal of a request row is waited for
+
+
+def udemy_purge(input, result, rid=""):
+    """The answer is in Slack: Udemy's request row has done its work, so it is removed (through the endpoint with purge = true:
+    the read key cannot delete). udemy_purge = off keeps the row. A failure is only noted, not an alert: the daily purge of
+    Udemy's table takes what is left."""
+    rid = rid or str(input.get("_udemy_rid") or "")
+    input.pop("_udemy_rid", None)
+    if (not rid or udemy_mode(input) != "post" or on_off(input.get("udemy_purge")) == "off"
+            or str(input.get("dry_run") or "").lower() in ("true", "1", "yes")):
+        return
+    url = udemy_post_endpoint(input)
+    _body, error = _request(url, {"api-token": udemy_key(input), "Accept": "application/json",
+                                  "Content-Type": "application/json"}, {"request_id": rid, "purge": "true"}, "POST",
+                            timeout=UDEMY_PURGE_TIMEOUT)
+    if error:
+        result["warnings"].append("Udemy's request row was not removed: " + _one_line(error, 200))
+
+
+def udemy_wait_first(input):
+    """Whether the first POST waits for the answer in its own response: the smart way (udemy_post_wait blank or on), a quick
+    question needs no reading of the row at all. off: the POST answers at once and the row is read."""
+    return on_off(input.get("udemy_post_wait"), "on") == "on"
+
+
+def udemy_post_call(input, instruction, conversation_id="", rid="", resumable=False):
+    """(answer, conversation_id, error) from Udemy's request row. The row is made (once) unless it is there already, then
+    read until it says completed or failed. When this step's time is used up: UdemyPending is raised if resumable, else
+    it is an error."""
+    rid = rid or udemy_request_id(input)
+    input["_udemy_rid"] = rid                               # for udemy_purge, once the answer is in Slack
+    hard = (STARTED["at"] or time.time()) + UDEMY_POLL_HARD
+    row, error = udemy_table_row(input, rid)
+    if error:
+        return "", conversation_id, "reading Udemy's table: " + error
+    if not row:
+        if not instruction:
+            return "", conversation_id, "Udemy's request row {} is gone".format(rid)
+        wait = int(max(10, min(UDEMY_SYNC_WAIT, hard - time.time() - 6))) if udemy_wait_first(input) else 0
+        body, error = udemy_post_request(input, rid, instruction, conversation_id, wait)
+        if wait and not error:
+            said = str(body.get("response") or "").strip()
+            if str(body.get("status") or "") == "completed" and said:      # answered in the same response
+                return said, str(body.get("conversation_id") or conversation_id), ""
+            if str(body.get("status") or "") == "failed":
+                return "", conversation_id, "Udemy's genie failed: " + (str(body.get("error") or "")[:300] or "no reason given")
+        elif error:
+            if not wait or error.startswith(("HTTP 400", "HTTP 401", "HTTP 403", "HTTP 404", "HTTP 405", "HTTP 414")):
+                raise UdemyPostRefused(error)
+            # it took longer than the response could wait (or the line broke): the row was made first, so read it
+            row, _read = udemy_table_row(input, rid)
+            if not row:
+                raise UdemyPostRefused(error)
+    failed = 0
+    while True:
+        row, error = udemy_table_row(input, rid)
+        failed = failed + 1 if error else 0
+        if failed >= UDEMY_POLL_ERRORS:
+            return "", conversation_id, "reading Udemy's table: " + error
+        status = str((row or {}).get("status") or "").strip().lower()
+        text = udemy_payload(row or {})
+        if status == "completed":
+            if not text:
+                return "", conversation_id, "the endpoint returned no response"
+            return text, str(row.get("record_key") or conversation_id), ""
+        if status == "failed":
+            return "", conversation_id, "Udemy's genie failed: " + (text[:300] or "no reason given")
+        made = _when((row or {}).get("$created_at"))
+        if made and time.time() - made > UDEMY_GIVE_UP:
+            return "", conversation_id, "Udemy did not answer within {} minutes".format(UDEMY_GIVE_UP // 60)
+        if time.time() + UDEMY_POLL_EVERY > hard:
+            if resumable:
+                raise UdemyPending(rid)
+            return "", conversation_id, "Udemy's genie is still working; it took longer than this step can wait"
+        time.sleep(UDEMY_POLL_EVERY)
 
 
 # 2026-12-13, the user's ask: a question for Udemy's Workato gets what a Coursera one gets. The same workspace search runs
@@ -7127,18 +8074,37 @@ def ask_udemy(input, table, slack, result, udemy, topic, question, is_dm, role, 
         say = udemy_progress(input, slack, channel, result["thinking_ts"])
         found = udemy_find(input, question, result["warnings"], say)
         say(udemy_asking(found))
-    with udemy_wait(input, slack, channel, result["thinking_ts"]):
-        answer, cid, error = udemy_call(input, udemy_instruction(
-            question, earlier, is_dm, role, job, found, plain_first_on(input),
-            "" if job and job.get("evidence") and is_detail_ask(question)      # job_note has the sections
-            else udemy_detail(question, topic, job_analysis(input.get("job_detail"))),
-            on_off(input.get("follow_up")) == "on", thread_msgs), cid)
+    try:
+        with udemy_wait(input, slack, channel, result["thinking_ts"]):
+            answer, cid, error = udemy_call(input, udemy_instruction(
+                question, earlier, is_dm, role, job, found, plain_first_on(input),
+                "" if job and job.get("evidence") and is_detail_ask(question)      # job_note has the sections
+                else udemy_detail(question, topic, job_analysis(input.get("job_detail"))),
+                on_off(input.get("follow_up")) == "on", thread_msgs), cid, resumable=True)
+    except UdemyPending as pending:
+        return udemy_hold(table, result, udemy, topic, question, coursera_id, cid, pending.rid)
+    return udemy_finish(input, table, slack, result, udemy, topic, question, coursera_id, answer, cid, error)
+
+
+def udemy_finish(input, table, slack, result, udemy, topic, question, coursera_id, answer, cid, error, rid="", fallback=True):
+    """_udemy_finish, then the request row is removed (what was said is in Slack by now)."""
+    done = _udemy_finish(input, table, slack, result, udemy, topic, question, coursera_id, answer, cid, error, rid, fallback)
+    udemy_purge(input, result, rid)
+    return done
+
+
+def _udemy_finish(input, table, slack, result, udemy, topic, question, coursera_id, answer, cid, error, rid="", fallback=True):
+    """What Udemy's answer (or its failure) leads to: posted in the thread, True; or Coursera's turn, False (never when
+    `fallback` is off: a run that waited for Udemy's answer posts it, as the recipe has nothing to go on with)."""
+    channel, thread = result["channel"], result["reply_thread_ts"]
     state = {"on": True, "asked": True, "cid": cid, "last": question[:QUESTION_KEEP_MAX],
              "pinned": bool(udemy.get("pinned"))}
+    if rid:
+        udemy_marker(table, result, rid, {"done": True})
     if error:
         record_issue(result, "Udemy's endpoint failed: " + make_scrubber(input, result, count=False)(error))
         _udemy_say(slack, result, UDEMY_DOWN)
-    elif (NOT_HERE.search(answer) or udemy_strict(input) and udemy_has_nothing(answer, True)) and not (
+    elif fallback and (NOT_HERE.search(answer) or udemy_strict(input) and udemy_has_nothing(answer, True)) and not (
             udemy.get("pinned") or UDEMY_PICK_IN.search(question) or named_system(question) == "udemy"):
         # 2026-12-14 prod: a thread on Udemy kept asking Udemy, which found nothing, though Coursera had it
         udemy.update(on=False, tried=True, cid=cid)
@@ -7149,6 +8115,63 @@ def ask_udemy(input, table, slack, result, udemy, topic, question, is_dm, role, 
                    genie_error="", question=question, thinking_ts=result["thinking_ts"], reply_thread_ts=thread,
                    conversation_id=coursera_id, _udemy=True), table, slack, result)
     udemy_keep(table, result, channel, thread, state, topic, coursera_id)
+    return True
+
+
+# The marker row (Coursera's table, record_key udemy_wait:<request id>) keeps what the run needs to go on when the step is
+# run again for the same message: where the waiting line is, the question, the thread's Udemy conversation.
+def udemy_marker(table, result, rid, fields):
+    """Make the marker row, or add `fields` to its state. Returns an error or None."""
+    row, error = _direct_row(table, UDEMY_WAIT_KEY + rid)
+    if error:
+        return error
+    state = dict(genie_state(row or {}), **fields)
+    saved = {"record_type": DIRECT_CONVERSATION_TYPE, "record_key": UDEMY_WAIT_KEY + rid, "id": "", "status": STATUS_ACTIVE,
+             "channel": result["channel"], "setup_thread_ts": result["reply_thread_ts"], "updated_at": now_iso(),
+             "forge_state": json.dumps(state, ensure_ascii=False, separators=(",", ":"))}
+    if not row:
+        saved["created_at"] = now_iso()
+    return table.save(row, saved)
+
+
+def udemy_hold(table, result, udemy, topic, question, coursera_id, cid, rid):
+    """Udemy is still working at the end of this step: keep what the next run needs, leave the waiting line up, and say
+    so in the output (`udemy_pending`: the recipe runs the step again)."""
+    error = udemy_marker(table, result, rid, {
+        "rid": rid, "thinking_ts": result["thinking_ts"], "thread": result["reply_thread_ts"], "question": question,
+        "cid": cid, "coursera_id": coursera_id, "pinned": bool(udemy.get("pinned")), "done": False,
+        "topic": [str(t)[:600] for t in topic[-12:]]})
+    if error:
+        record_issue(result, "could not keep the Udemy request: " + error)
+    result.pop("_early", None)          # the line stays up for the next run: drop_early would delete it (nothing is posted yet)
+    result.update(udemy_pending=True, matched=True)
+    return True
+
+
+def udemy_resume(input, table, slack, result):
+    """The step run again for a message whose Udemy request is still waiting: poll it, post the answer (whatever it says:
+    the run that went on to Coursera's genie is over, the recipe has nothing to take it up). False when this message has no
+    waiting request (the step then runs as usual)."""
+    if udemy_mode(input) != "post":
+        return False
+    rid = udemy_request_id(input)
+    row, error = _direct_row(table, UDEMY_WAIT_KEY + rid)
+    marker = genie_state(row or {}) if row and not error else {}
+    if not marker.get("rid") or marker.get("done"):
+        return False
+    channel = str(input.get("channel") or "").strip()
+    result.update(channel=channel, reply_thread_ts=marker.get("thread") or result["reply_thread_ts"],
+                  thinking_ts=str(marker.get("thinking_ts") or ""), matched=True, question=marker.get("question") or "")
+    cid, topic = str(marker.get("cid") or ""), list(marker.get("topic") or [])
+    udemy = {"on": True, "asked": True, "cid": cid, "pinned": bool(marker.get("pinned"))}
+    try:
+        with udemy_wait(input, slack, channel, result["thinking_ts"]):
+            answer, cid, error = udemy_post_call(input, "", cid, rid, resumable=True)
+    except UdemyPending:
+        result["udemy_pending"] = True
+        return True
+    udemy_finish(input, table, slack, result, udemy, topic, str(marker.get("question") or ""),
+                 str(marker.get("coursera_id") or ""), answer, cid, error, rid, fallback=False)
     return True
 
 
@@ -7184,6 +8207,7 @@ def check_udemy(input, table, slack, result, udemy, topic, question):
         answer, cid, error = udemy_call(input, instruction, cid)
     if error:
         result["warnings"].append("Udemy's endpoint failed: " + _one_line(make_scrubber(input, result, count=False)(error), 300))
+        udemy_purge(input, result)
         if str(input.get("udemy_unreached") or "").strip().lower() == "say":
             record_issue(result, "Udemy's endpoint failed: " + make_scrubber(input, result, count=False)(error))
             return UDEMY_UNREACHED
@@ -7191,11 +8215,13 @@ def check_udemy(input, table, slack, result, udemy, topic, question):
     if udemy_has_nothing(answer, udemy_strict(input)):
         # kept in the job's output: without it there is no telling what Udemy actually said
         result["warnings"].append("Udemy had nothing: " + _one_line(make_scrubber(input, result, count=False)(answer), 400))
+        udemy_purge(input, result)
         return UDEMY_NOTHING
     coursera_id = str(input.get("conversation_id") or "").strip()
     reply(dict(input, genie_response=answer, genie_error="", question=question, _udemy=True), table, slack, result)
     udemy_keep(table, result, channel, thread,
                {"on": True, "asked": True, "cid": cid, "last": question[:QUESTION_KEEP_MAX]}, topic, coursera_id)
+    udemy_purge(input, result)
     return ""
 
 
@@ -8461,7 +9487,8 @@ def agent_status_end(input, slack, result, action):
     channel, thread_ts = result["channel"], ""
     if action == "reply" and str(input.get("keyword") or "").strip() == DIRECT_KEYWORD:
         thread_ts = result["reply_thread_ts"]
-    elif action == "ask" and getattr(slack, "status_thread", "") and (result["posted"] or not result["call_genie"]):
+    elif action == "ask" and getattr(slack, "status_thread", "") and (result["posted"] or not result["call_genie"]) \
+            and not result.get("udemy_pending"):            # Udemy's genie still works: the status stays up
         thread_ts = slack.status_thread
     if not (channel and thread_ts):
         return
@@ -8759,7 +9786,7 @@ def ask_direct(input, table, slack, result):
     if paused and not mentioned and not is_dm:
         result["skipped"] = "Integra is paused in this thread"
         return
-    if conversation and not mentioned and thread_pause_on(input) and CHITCHAT.match(text or ""):
+    if conversation and not mentioned and thread_pause_on(input) and CHITCHAT.match(typed_plain(text)):
         result["skipped"] = "chit-chat, not a question"
         return
     resume_from = (str(paused.get("at") or "") if paused       # woken by a mention: what was said since
@@ -8775,16 +9802,17 @@ def ask_direct(input, table, slack, result):
         result["skipped"] = "the same mention, answered from its other event"
         return
     said = re.sub(r"<@[^>]+>", " ", direct_question(text, bot)).strip()
-    if mentioned and not is_dm and thread_pause_on(input) and (PAUSE_ASK.match(said) or (paused and WAKE_ASK.match(said))):
+    if mentioned and not is_dm and thread_pause_on(input) and (PAUSE_ASK.match(typed_plain(said))
+                                                               or (paused and WAKE_ASK.match(typed_plain(said)))):
         pause_by_words(table, slack, result, conversation, direct_key(channel, thread_ts or message_ts), channel,
-                       thread_ts or message_ts, user_id, message_ts, bool(PAUSE_ASK.match(said)))
+                       thread_ts or message_ts, user_id, message_ts, bool(PAUSE_ASK.match(typed_plain(said))))
         return
     person = slack.user(user_id)
     if person.get("is_bot"):
         result["skipped"] = "not a message from a person"
         return
     early = direct_question(text, bot)
-    if not GREETING.match(re.sub(r"<@[^>]+>", "", early).strip()):        # a greeting gets the hello, not a wait
+    if not GREETING.match(typed_plain(re.sub(r"<@[^>]+>", "", early)).strip()):        # a greeting gets the hello, not a wait
         side = genie_state(conversation or {})
         side = side.get("workspace") or ("udemy" if (side.get("udemy") or {}).get("on") else "coursera")
         early_line(input, slack, result, channel, thread_ts or message_ts, early, side if udemy_key(input) else "coursera")
@@ -8804,7 +9832,7 @@ def ask_direct(input, table, slack, result):
     if not question and not text.strip():
         result["skipped"] = "no text or no channel"        # a file or picture with nothing said
         return
-    if GREETING.match(re.sub(r"<@[^>]+>", "", question).strip()):          # "hi @Integra" is a greeting too
+    if GREETING.match(typed_plain(re.sub(r"<@[^>]+>", "", question)).strip()):          # "hi @Integra" is a greeting too
         question = ""
     bare_thread = bool(not question and thread_context_on(input) and thread_ts and thread_ts != message_ts)
     if bare_thread:                                 # a bare mention in a thread: look at the thread (THREAD_ASK)
@@ -8815,7 +9843,7 @@ def ask_direct(input, table, slack, result):
                   conversation_key=key, record_key=key, question=question, empty_question=not question)
 
     rerun = genie_state(conversation or {}).get("job_run")
-    if (conversation and rerun and REPROCESS_ASK.match(question) and on_off(input.get("reprocess_button")) == "on"
+    if (conversation and rerun and REPROCESS_ASK.match(typed_plain(question)) and on_off(input.get("reprocess_button")) == "on"
             and typed_rerun_ok(input, rerun)):
         result["posted"] = False
         drop_early(slack, result)
@@ -8875,14 +9903,14 @@ def ask_direct(input, table, slack, result):
     pin_kept = bool(udemy.get("pinned") and udemy.get("on")) and not (
         fresh_topics and not before.get("follow") and not udemy.get("switched"))
     if (not conversation and udemy and not before.get("follow") and not pin_kept
-            and not (UDEMY_PICK.match(question) or COURSERA_PICK.match(question))):
+            and not (UDEMY_PICK.match(typed_plain(question)) or COURSERA_PICK.match(typed_plain(question)))):
         udemy = {"offer": udemy["offer"]} if udemy.get("offer") else {}
     choice, to_udemy, pin = "", "", ""
     # 2026-12-14, the user: "no auto fallback after an explicit workspace selection". A picked thread (WORKSPACE_ASK) moves
     # only on a bare switch ("coursera", "udemy", "switch to udemy"); words in a question ("check in coursera", a pasted
     # text naming the other workspace) never move it.
     workspace = str(genie_state(conversation or {}).get("workspace") or "") if udemy_key(input) else ""
-    strict = bool(workspace) and not BARE_SWITCH.match(question or "")
+    strict = bool(workspace) and not BARE_SWITCH.match(typed_plain(question))
     if question and udemy_key(input) and not strict:
         choice, to_udemy = udemy_choice(udemy, topic or before.get("topic", []), question, new=fresh_topics)
         if choice == "recheck":                 # "check in coursera" under a Udemy answer: Coursera gets the question
@@ -8892,7 +9920,7 @@ def ask_direct(input, table, slack, result):
             pin, topic, conversation_id = to_udemy, [], ""          # a fresh start on that side
             for old in ("cid", "last", "offer"):
                 udemy.pop(old, None)
-        elif choice and (choice != "ask" or to_udemy != question or UDEMY_PICK.match(question)):
+        elif choice and (choice != "ask" or to_udemy != question or UDEMY_PICK.match(typed_plain(question))):
             pin = "udemy" if choice == "ask" else "coursera"           # "yes", "udemy", "coursera", "no"
         else:
             pin = named_system(question)
@@ -8932,6 +9960,10 @@ def ask_direct(input, table, slack, result):
     if workspace_ask_due(input, conversation, before, question, choice, pin):
         ask_workspace(table, slack, result, key, conversation_id, channel, user_id, question, state)
         return
+    typed_jira = JIRA_ASK.match(jira_plain(question)) if jira_on(input) else None          # "create jira ..." (see JIRA_ACTION)
+    if typed_jira and jira_typed(input, table, slack, result, user_id, channel, result["reply_thread_ts"], conversation, key,
+                                 state, pin, typed_jira.group("rest"), bot, message_ts, published or earlier or {}):
+        return
     thread_said = []
     if (thread_context_on(input) and question and thread_ts and thread_ts != message_ts
             and (resume_from or not genie_state(conversation or {}).get("published_turn"))):   # new to it, or woken up
@@ -8950,7 +9982,7 @@ def ask_direct(input, table, slack, result):
     if thread_rids:                                 # the thread's recipes come first for what is asked of it
         remembered = thread_rids + [i for i in remembered if i not in thread_rids]
         state["recipes"] = remembered
-    if (thread_said and REPROCESS_ASK.match(question) and on_off(input.get("reprocess_button")) == "on"
+    if (thread_said and REPROCESS_ASK.match(typed_plain(question)) and on_off(input.get("reprocess_button")) == "on"
             and not genie_state(conversation or {}).get("job_run")):
 
         def save(**more):
@@ -9612,10 +10644,12 @@ def _when(text):
         return 0.0
 
 
-def find_last_editor(token, recipe_id, budget=None):
+def find_last_editor(token, recipe_id, budget=None, domain=None):
     """({name, email, version_no, at}, error): the newest version of the recipe written by an OWNER_EMAIL_DOMAIN
     address, counting down from the current version (a contractor's or a service account's version is skipped).
-    One call lists every version; if that is refused, the versions are read one by one, newest first."""
+    One call lists every version; if that is refused, the versions are read one by one, newest first. `domain` (default
+    OWNER_EMAIL_DOMAIN) is the address domain that counts as a person: Udemy's recipes are edited by @udemy.com."""
+    domain = domain or OWNER_EMAIL_DOMAIN
     budget = budget if budget is not None else [OWNER_MAX_REQUESTS]
     headers = {"Authorization": "Bearer {}".format(token), "Content-Type": "application/json"}
     budget[0] -= 1
@@ -9625,7 +10659,7 @@ def find_last_editor(token, recipe_id, budget=None):
         versions.sort(key=lambda v: int(v.get("version_no") or 0), reverse=True)
         for version in versions[:OWNER_MAX_VERSIONS * 4]:
             email = str(version.get("author_email") or version.get("version_author_email") or "").strip().lower()
-            if email.endswith("@" + OWNER_EMAIL_DOMAIN):
+            if email.endswith("@" + domain):
                 return {"name": str(version.get("author_name") or version.get("version_author_name") or "").strip(),
                         "email": email, "version_no": version.get("version_no"),
                         "at": version.get("created_at") or version.get("updated_at") or ""}, None
@@ -9648,7 +10682,7 @@ def find_last_editor(token, recipe_id, budget=None):
             if error:
                 return None, "recipe {} version {} {}".format(recipe_id, version_no, error)
         email = str((recipe or {}).get("version_author_email") or "").strip().lower()
-        if email.endswith("@" + OWNER_EMAIL_DOMAIN):
+        if email.endswith("@" + domain):
             return {"name": str(recipe.get("version_author_name") or "").strip(), "email": email,
                     "version_no": version_no, "at": recipe.get("updated_at") or ""}, None
     return None, None
@@ -11498,7 +12532,7 @@ def reply(input, table, slack, result):
     answer_scrub = make_scrubber(input, result,
                                  keep_links=file_links_mode(input.get("file_links")) == "allow")
     answer = FIRST_ANSWER_REVIEW.sub("", answer_scrub(code_out_of_tables(unwrapped(
-        without_review_failure(input.get("genie_response")))))).strip()
+        without_review_failure(json_answer(input.get("genie_response"))))))).strip()      # never raw JSON in Slack (see json_answer)
     answer = without_summary(BLUE_DIAMOND.sub("", half_links(ESCAPED_BRACKET.sub(r"\1", answer))))
     answer = re.sub(r"`?\bverified_evidence\b`?", "what I could read", answer)          # the app's own word for it
     if SCOPE["strict"] and str(input.get("keyword") or "").strip() == DIRECT_KEYWORD and not is_detail_ask(asked_question(input)):
@@ -11509,7 +12543,8 @@ def reply(input, table, slack, result):
     bold = bold_mode(input.get("bold")) == "on"
     direct = str(input.get("keyword") or "").strip() == DIRECT_KEYWORD    # someone talking to the app itself
     turning = (direct and getattr(slack, "animated", False) and not (input.get("_still") or input.get("_udemy")))
-    asked_marker = direct and bool(CLARIFY.search(answer))
+    signals = genie_signals(input)                       # the genie's own reading of the message (structured output), or {}
+    asked_marker = direct and (bool(CLARIFY.search(answer)) or signals.get("asks") is True)
     first_draft = answer
     answer = said_once(CLARIFY.sub("", answer).strip() if direct else answer)
     if direct:
@@ -11524,10 +12559,13 @@ def reply(input, table, slack, result):
             if schedules:                       # it asked which recipe: the schedulers were already read
                 answer, asked_marker, first_draft = schedule_answer(schedules), False, schedule_answer(schedules)
 
-    elaborate, rerun = False, None          # an error answer: Elaborate / Reprocess under it (see CLICK_PREFIX)
+    elaborate, rerun, ticket = False, None, ""          # an error answer: Elaborate / Reprocess / Create Jira under it
     if direct and thread_ts and not asked_marker:
         row, _error = _direct_row(table, direct_key(channel, thread_ts))
         state, detail = genie_state(row or {}), is_detail_ask(question)
+        if (jira_on(input) and jira_allowed(input, input.get("user_id")) and not (state.get("jira") or {}).get("key")
+                and jira_offered(state, question, signals)):
+            ticket = jira_system(state, bool(input.get("_udemy")), state.get("job_run"))
         if ((state.get("analysis") or detail) and on_off(input.get("reprocess_button")) == "on"
                 and reprocessable(state.get("job_run"), answer, bool(udemy_workato_token(input)))):    # before it is cut
             rerun = state["job_run"]
@@ -11667,8 +12705,8 @@ def reply(input, table, slack, result):
         bottom = [_context(line)] if line and index == len(chunks) - 1 else []
         cards = with_notes(build_one(look, index, feedback, flat, emoji), top, bottom)
         pause = bool(direct and thread_ts and not is_direct_channel(channel, None) and thread_pause_on(input))
-        if (elaborate or rerun or pause) and not blocked and index == len(chunks) - 1:
-            cards = with_button(cards, elaborate_block(thread_ts, elaborate, rerun, pause))
+        if (elaborate or rerun or pause or ticket) and not blocked and index == len(chunks) - 1:
+            cards = with_button(cards, elaborate_block(thread_ts, elaborate, rerun, pause, ticket))
         return cards
 
     def build_one(look, index, feedback, flat, emoji):
@@ -12099,7 +13137,7 @@ def click(input, table, slack, result):
         result["skipped"] = "not an Integra button"
         return
     if action_id not in CLICK_TEXTS and action_id not in (REPROCESS_ACTION, CHECK_ACTION, WORKSPACE_COURSERA, WORKSPACE_UDEMY,
-                                                          PAUSE_ACTION, WAKE_ACTION):
+                                                          PAUSE_ACTION, WAKE_ACTION, JIRA_ACTION):
         result["skipped"] = "a button with nothing to do yet: " + action_id
         return
     user, channel = str(found["user_id"] or "").strip(), str(found["channel"] or "").strip()
@@ -12133,6 +13171,15 @@ def click(input, table, slack, result):
             raise RuntimeError("could not save the thread: " + error)
         result["paused"] = action_id == PAUSE_ACTION
         show_pause(slack, channel, message, thread, action_id == PAUSE_ACTION, user)
+        return
+    if action_id == JIRA_ACTION:
+        if not jira_on(input):
+            result["skipped"] = "the Create Jira button is off"
+            return
+        if not jira_allowed(input, user):
+            jira_refuse(slack, result, channel, user, thread, found.get("trigger_id"))
+            return
+        jira_click(input, table, slack, result, user, channel, thread, value, found, message)
         return
     if action_id == REPROCESS_ACTION:
         run = {"r": value.get("r"), "j": value.get("j"), "s": value.get("s") or "coursera"}
@@ -12257,10 +13304,10 @@ def repeat_job(token, recipe_id, master):
     return out
 
 
-def _tell_person(slack, channel, user, thread, text, trigger_id=""):
+def _tell_person(slack, channel, user, thread, text, trigger_id="", title="Reprocess"):
     """A private word to one person: a pop-up when the click's trigger_id allows, else a message only they see."""
     if trigger_id and slack._call("views.open", {"trigger_id": trigger_id, "view": {
-            "type": "modal", "title": {"type": "plain_text", "text": "Reprocess"},
+            "type": "modal", "title": {"type": "plain_text", "text": title},
             "close": {"type": "plain_text", "text": "Okay"},
             "blocks": [{"type": "section", "text": {"type": "mrkdwn", "text": text}}]}}):
         return
@@ -14481,6 +15528,8 @@ def _main(input):
         dict: dictionary with keys matching the output schema
     """
     action = str(input.get("action") or "ask").strip().lower()
+    if action == "review_prepare" and input.get("genie_response"):
+        input = dict(input, genie_response=json_answer(input.get("genie_response")))     # never raw JSON in Slack (reply does its own)
     if action == "review_prepare":
         return dict(_prepare_genie_review(input), action=action, ok=True, error="")
     if action == "review_advance":
@@ -14509,7 +15558,10 @@ def _main(input):
               "feedback_saved": False, "feedback_value": "", "redacted_count": 0, "clarification": False,
               "maintenance": False, "maintenance_posted": False, "developer_notified": False,
               "slack_payload_json": "",
-              "click_run": False, "text": "", "user_id": "", "thread_ts": "", "channel_type": ""}
+              "click_run": False, "text": "", "user_id": "", "thread_ts": "", "channel_type": "", "udemy_pending": False,
+              "jira_run": False, "jira_system": "", "jira_summary": "", "jira_description": "", "jira_priority": "",
+              "jira_labels": "", "jira_business_value": "", "jira_reporter_email": "", "jira_assignee_email": "",
+              "jira_context": "", "jira_ai_task": "", "jira_ai": ""}
 
     token = input.get("workato_api_token") or ""
     table = Table(token, dry_run, resolve_table_id(input))
@@ -14531,7 +15583,8 @@ def _main(input):
             reply(input, table, slack, result)
         elif action == "ask" and str(input.get("direct_genie_handle") or "").strip():
             try:
-                ask_direct(input, table, slack, result)
+                if not udemy_resume(input, table, slack, result):       # a Udemy request of this message still waiting?
+                    ask_direct(input, table, slack, result)
             finally:
                 drop_early(slack, result)
         elif action == "ask":
@@ -14540,8 +15593,12 @@ def _main(input):
             feedback(fb, table, result)
         elif action == "click":
             click(input, table, slack, result)
+        elif action == "jira_done":
+            jira_done(input, table, slack, result)
+        elif action == "jira_write":
+            jira_write(input, result)
         else:
-            raise RuntimeError("action must be ask, reply, feedback, click, review_prepare or review_advance, not "
+            raise RuntimeError("action must be ask, reply, feedback, click, jira_write, jira_done, review_prepare or review_advance, not "
                                "{!r}".format(action))
         result["ok"] = True
     except Exception as exc:

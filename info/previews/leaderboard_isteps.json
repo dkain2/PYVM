@@ -1,0 +1,382 @@
+{
+ "type": "modal",
+ "title": {
+  "type": "plain_text",
+  "text": "Crew Guide",
+  "emoji": true
+ },
+ "close": {
+  "type": "plain_text",
+  "text": "Close",
+  "emoji": true
+ },
+ "private_metadata": "{\"s\":\"leaderboard\",\"f\":\"all\",\"j\":\"\",\"b\":\"ISTEPS\",\"tz\":\"\",\"n\":\"\"}",
+ "blocks": [
+  {
+   "type": "actions",
+   "block_id": "cg_act_1",
+   "elements": [
+    {
+     "type": "button",
+     "text": {
+      "type": "plain_text",
+      "text": ":house: Home",
+      "emoji": true
+     },
+     "action_id": "crewguide_open_home",
+     "value": "home"
+    },
+    {
+     "type": "button",
+     "text": {
+      "type": "plain_text",
+      "text": ":rocket: Start here",
+      "emoji": true
+     },
+     "action_id": "crewguide_open_start",
+     "value": "start"
+    },
+    {
+     "type": "button",
+     "text": {
+      "type": "plain_text",
+      "text": ":muscle: What to log",
+      "emoji": true
+     },
+     "action_id": "crewguide_open_log",
+     "value": "log"
+    },
+    {
+     "type": "button",
+     "text": {
+      "type": "plain_text",
+      "text": ":fire: Scoring",
+      "emoji": true
+     },
+     "action_id": "crewguide_open_score",
+     "value": "score"
+    }
+   ]
+  },
+  {
+   "type": "actions",
+   "block_id": "cg_act_2",
+   "elements": [
+    {
+     "type": "button",
+     "text": {
+      "type": "plain_text",
+      "text": ":sparkles: Big moments",
+      "emoji": true
+     },
+     "action_id": "crewguide_open_moments",
+     "value": "moments"
+    },
+    {
+     "type": "button",
+     "text": {
+      "type": "plain_text",
+      "text": ":bar_chart: Leaderboard",
+      "emoji": true
+     },
+     "action_id": "crewguide_open_leaderboard",
+     "value": "leaderboard",
+     "style": "primary"
+    },
+    {
+     "type": "button",
+     "text": {
+      "type": "plain_text",
+      "text": ":trophy: Journeys",
+      "emoji": true
+     },
+     "action_id": "crewguide_open_journeys",
+     "value": "journeys"
+    },
+    {
+     "type": "button",
+     "text": {
+      "type": "plain_text",
+      "text": ":calendar: The week",
+      "emoji": true
+     },
+     "action_id": "crewguide_open_week",
+     "value": "week"
+    }
+   ]
+  },
+  {
+   "type": "actions",
+   "block_id": "cg_act_3",
+   "elements": [
+    {
+     "type": "button",
+     "text": {
+      "type": "plain_text",
+      "text": ":video_game: Games",
+      "emoji": true
+     },
+     "action_id": "crewguide_open_play",
+     "value": "play"
+    },
+    {
+     "type": "button",
+     "text": {
+      "type": "plain_text",
+      "text": ":keyboard: Commands",
+      "emoji": true
+     },
+     "action_id": "crewguide_open_commands",
+     "value": "commands"
+    }
+   ]
+  },
+  {
+   "type": "header",
+   "block_id": "cg_head_1",
+   "text": {
+    "type": "plain_text",
+    "text": ":athletic_shoe: Steps leaderboard",
+    "emoji": true
+   },
+   "level": 2
+  },
+  {
+   "type": "section",
+   "block_id": "cg_sec_1",
+   "text": {
+    "type": "mrkdwn",
+    "text": ":crown: *CURRENT LEADER*\n*Priya Raman*   391,422 steps\n30 days logged  ·  13,047 steps a day  ·  best day 17,793 steps\n_23,620 steps ahead of Jack Moran_\n:sparkles: Lakh Club"
+   }
+  },
+  {
+   "type": "section",
+   "block_id": "cg_sec_2",
+   "text": {
+    "type": "mrkdwn",
+    "text": ":trophy: *THIS WEEK'S TOP 3*   _this week_"
+   }
+  },
+  {
+   "type": "layout",
+   "block_id": "cg_tiles_1",
+   "label": "This week's top 3",
+   "is_label_visible": false,
+   "grid_lines": "outer",
+   "rows": [
+    {
+     "items": [
+      {
+       "block": {
+        "type": "section",
+        "block_id": "cg_tile_1",
+        "text": {
+         "type": "mrkdwn",
+         "text": "*:first_place_medal: Priya Raman*\n+77,111 steps\n_5 of 7 days · #1 overall · new best day_"
+        }
+       },
+       "width": "standard",
+       "horizontal_alignment": "center"
+      },
+      {
+       "block": {
+        "type": "section",
+        "block_id": "cg_tile_2",
+        "text": {
+         "type": "mrkdwn",
+         "text": "*:second_place_medal: Mei Tanaka*\n+69,937 steps\n_5 of 7 days · #4 overall_"
+        }
+       },
+       "width": "standard",
+       "horizontal_alignment": "center"
+      },
+      {
+       "block": {
+        "type": "section",
+        "block_id": "cg_tile_3",
+        "text": {
+         "type": "mrkdwn",
+         "text": "*:third_place_medal: Jack Moran*\n+67,699 steps\n_5 of 7 days · #2 overall_"
+        }
+       },
+       "width": "standard",
+       "horizontal_alignment": "center"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "type": "context",
+   "block_id": "cg_ctx_1",
+   "elements": [
+    {
+     "type": "mrkdwn",
+     "text": "The crew added *765,998 steps* this week.  :rocket: Biggest climb: *Ana Souza* (up 1)."
+    }
+   ]
+  },
+  {
+   "type": "section",
+   "block_id": "cg_sec_3",
+   "text": {
+    "type": "mrkdwn",
+    "text": ":bar_chart: *THE TOP 10*"
+   }
+  },
+  {
+   "type": "section",
+   "block_id": "cg_sec_4",
+   "text": {
+    "type": "mrkdwn",
+    "text": ":first_place_medal:  *Priya Raman*\n▰▰▰▰▰▰▰▰▰▰  391,422 steps  ·  30 d"
+   }
+  },
+  {
+   "type": "section",
+   "block_id": "cg_sec_5",
+   "text": {
+    "type": "mrkdwn",
+    "text": ":second_place_medal:  *Jack Moran*\n▰▰▰▰▰▰▰▰▰▱  367,802 steps  ·  28 d"
+   }
+  },
+  {
+   "type": "section",
+   "block_id": "cg_sec_6",
+   "text": {
+    "type": "mrkdwn",
+    "text": ":third_place_medal:  *Sam Okafor*\n▰▰▰▰▰▰▰▰▰▱  346,477 steps  ·  26 d"
+   }
+  },
+  {
+   "type": "section",
+   "block_id": "cg_sec_7",
+   "text": {
+    "type": "mrkdwn",
+    "text": "`#4`  *Mei Tanaka*\n▰▰▰▰▰▰▰▰▱▱  309,267 steps  ·  24 d"
+   }
+  },
+  {
+   "type": "section",
+   "block_id": "cg_sec_8",
+   "text": {
+    "type": "mrkdwn",
+    "text": "`#5`  *Luca Bianchi*\n▰▰▰▰▰▰▰▱▱▱  257,831 steps  ·  22 d"
+   }
+  },
+  {
+   "type": "section",
+   "block_id": "cg_sec_9",
+   "text": {
+    "type": "mrkdwn",
+    "text": "`#6`  *Ana Souza*\n▰▰▰▰▰▰▱▱▱▱  231,476 steps  ·  18 d"
+   }
+  },
+  {
+   "type": "section",
+   "block_id": "cg_sec_10",
+   "text": {
+    "type": "mrkdwn",
+    "text": "`#7`  *Dheeraj Kain*\n▰▰▰▰▰▰▱▱▱▱  219,245 steps  ·  20 d"
+   }
+  },
+  {
+   "type": "section",
+   "block_id": "cg_sec_11",
+   "text": {
+    "type": "mrkdwn",
+    "text": "`#8`  *Tomás Reyes*\n▰▰▰▰▱▱▱▱▱▱  158,114 steps  ·  16 d"
+   }
+  },
+  {
+   "type": "section",
+   "block_id": "cg_sec_12",
+   "text": {
+    "type": "mrkdwn",
+    "text": "`#9`  *Nora Hansen*\n▰▰▰▰▱▱▱▱▱▱  146,051 steps  ·  14 d"
+   }
+  },
+  {
+   "type": "section",
+   "block_id": "cg_sec_13",
+   "text": {
+    "type": "mrkdwn",
+    "text": "`#10`  *Ravi Menon*\n▰▰▰▱▱▱▱▱▱▱  128,877 steps  ·  12 d"
+   }
+  },
+  {
+   "type": "context",
+   "block_id": "cg_ctx_2",
+   "elements": [
+    {
+     "type": "mrkdwn",
+     "text": "and 4 more ranked"
+    }
+   ]
+  },
+  {
+   "type": "section",
+   "block_id": "cg_sec_14",
+   "text": {
+    "type": "mrkdwn",
+    "text": ":wave: *You*   not on this board yet. Log `isteps` to join it."
+   }
+  },
+  {
+   "type": "context",
+   "block_id": "cg_ctx_3",
+   "elements": [
+    {
+     "type": "mrkdwn",
+     "text": "14 people  ·  2,840,757 steps all together"
+    }
+   ]
+  },
+  {
+   "type": "actions",
+   "block_id": "cg_act_4",
+   "elements": [
+    {
+     "type": "button",
+     "text": {
+      "type": "plain_text",
+      "text": "← All boards",
+      "emoji": true
+     },
+     "action_id": "crewguide_open_leaderboard",
+     "value": "leaderboard"
+    },
+    {
+     "type": "button",
+     "text": {
+      "type": "plain_text",
+      "text": "‹ Cycling",
+      "emoji": true
+     },
+     "action_id": "crewguide_board_icycle",
+     "value": "icycle"
+    },
+    {
+     "type": "button",
+     "text": {
+      "type": "plain_text",
+      "text": "Stairs ›",
+      "emoji": true
+     },
+     "action_id": "crewguide_board_istairs",
+     "value": "istairs"
+    },
+    {
+     "type": "button",
+     "text": {
+      "type": "plain_text",
+      "text": "Refresh",
+      "emoji": true
+     },
+     "action_id": "crewguide_board_isteps",
+     "value": "isteps"
+    }
+   ]
+  }
+ ]
+}

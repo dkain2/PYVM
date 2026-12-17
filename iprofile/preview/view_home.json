@@ -1,0 +1,370 @@
+{
+  "type": "modal",
+  "callback_id": "iprofile",
+  "title": {
+    "type": "plain_text",
+    "text": "Your profile"
+  },
+  "close": {
+    "type": "plain_text",
+    "text": "Close"
+  },
+  "blocks": [
+    {
+      "type": "section",
+      "text": {
+        "type": "mrkdwn",
+        "text": ":sports_medal: *Dheeraj Kain*\n14 activities \u00b7 497 logs \u00b7 *#1* most active of 38 members"
+      },
+      "block_id": "ip_head"
+    },
+    {
+      "type": "section",
+      "fields": [
+        {
+          "type": "mrkdwn",
+          "text": ":fire: *Live streak*\n*4 days* \u00b7 Meditation"
+        },
+        {
+          "type": "mrkdwn",
+          "text": ":trophy: *Team records*\n*21 held*"
+        },
+        {
+          "type": "mrkdwn",
+          "text": ":calendar: *Going since*\n3 Aug 2026 \u00b7 *137 days*"
+        },
+        {
+          "type": "mrkdwn",
+          "text": ":medal: *Badges*\n*21 earned*"
+        }
+      ],
+      "block_id": "ip_tiles"
+    },
+    {
+      "type": "divider"
+    },
+    {
+      "type": "section",
+      "text": {
+        "type": "mrkdwn",
+        "text": "*Your activities*"
+      },
+      "block_id": "ip_heading"
+    },
+    {
+      "type": "section",
+      "text": {
+        "type": "mrkdwn",
+        "text": ":athletic_shoe:  *Steps*   :second_place_medal: `#2 of 28`"
+      },
+      "block_id": "ip_card_step",
+      "accessory": {
+        "type": "button",
+        "text": {
+          "type": "plain_text",
+          "text": "Details",
+          "emoji": true
+        },
+        "action_id": "iprofile_go_step",
+        "value": "go|step"
+      }
+    },
+    {
+      "type": "context",
+      "elements": [
+        {
+          "type": "mrkdwn",
+          "text": "`\u2585\u2584\u2585\u2586\u2583\u2585\u2586\u2586\u2584\u2581\u2584\u2585\u2588\u2583` \u00b7 best *14,046* \u00b7 121 logs"
+        }
+      ],
+      "block_id": "ip_sub_step"
+    },
+    {
+      "type": "section",
+      "text": {
+        "type": "mrkdwn",
+        "text": ":plank-3:  *Pushup*   :first_place_medal: `#1 of 17`   :fire: 2-day streak"
+      },
+      "block_id": "ip_card_pushup",
+      "accessory": {
+        "type": "button",
+        "text": {
+          "type": "plain_text",
+          "text": "Details",
+          "emoji": true
+        },
+        "action_id": "iprofile_go_pushup",
+        "value": "go|pushup"
+      }
+    },
+    {
+      "type": "context",
+      "elements": [
+        {
+          "type": "mrkdwn",
+          "text": "`\u2588\u2583\u2581\u2583\u2583\u2581\u2583\u2581\u2581\u2582\u2581\u2583\u2581\u2581` \u00b7 best *135* \u00b7 106 logs"
+        }
+      ],
+      "block_id": "ip_sub_pushup"
+    },
+    {
+      "type": "section",
+      "text": {
+        "type": "mrkdwn",
+        "text": ":plank-4:  *Plank*   :first_place_medal: `#1 of 22`"
+      },
+      "block_id": "ip_card_plank",
+      "accessory": {
+        "type": "button",
+        "text": {
+          "type": "plain_text",
+          "text": "Details",
+          "emoji": true
+        },
+        "action_id": "iprofile_go_plank",
+        "value": "go|plank"
+      }
+    },
+    {
+      "type": "context",
+      "elements": [
+        {
+          "type": "mrkdwn",
+          "text": "`\u2582\u2583\u2588\u2582\u2581\u2584\u2583\u2583\u2582\u2582\u2583\u2583\u2583\u2582` \u00b7 best *5m* \u00b7 100 logs"
+        }
+      ],
+      "block_id": "ip_sub_plank"
+    },
+    {
+      "type": "section",
+      "text": {
+        "type": "mrkdwn",
+        "text": ":brain:  *Meditation*   :second_place_medal: `#2 of 7`   :fire: 4-day streak"
+      },
+      "block_id": "ip_card_meditate",
+      "accessory": {
+        "type": "button",
+        "text": {
+          "type": "plain_text",
+          "text": "Details",
+          "emoji": true
+        },
+        "action_id": "iprofile_go_meditate",
+        "value": "go|meditate"
+      }
+    },
+    {
+      "type": "context",
+      "elements": [
+        {
+          "type": "mrkdwn",
+          "text": "`\u2588\u2587\u2588\u2586\u2581\u2581\u2588\u2581\u2581\u2581\u2581\u2581\u2583\u2581` \u00b7 best *36m* \u00b7 87 logs"
+        }
+      ],
+      "block_id": "ip_sub_meditate"
+    },
+    {
+      "type": "section",
+      "text": {
+        "type": "mrkdwn",
+        "text": ":books:  *Reading*   :first_place_medal: `#1 of 8`   :fire: 4-day streak"
+      },
+      "block_id": "ip_card_read",
+      "accessory": {
+        "type": "button",
+        "text": {
+          "type": "plain_text",
+          "text": "Details",
+          "emoji": true
+        },
+        "action_id": "iprofile_go_read",
+        "value": "go|read"
+      }
+    },
+    {
+      "type": "context",
+      "elements": [
+        {
+          "type": "mrkdwn",
+          "text": "`\u2581\u2582\u2581\u2582\u2581\u2582\u2588\u2582\u2582\u2582\u2581\u2582\u2581\u2581` \u00b7 best *20* \u00b7 45 logs"
+        }
+      ],
+      "block_id": "ip_sub_read"
+    },
+    {
+      "type": "section",
+      "text": {
+        "type": "mrkdwn",
+        "text": ":wind_blowing_face:  *Pranayama*   :second_place_medal: `#2 of 3`"
+      },
+      "block_id": "ip_card_breathe",
+      "accessory": {
+        "type": "button",
+        "text": {
+          "type": "plain_text",
+          "text": "Details",
+          "emoji": true
+        },
+        "action_id": "iprofile_go_breathe",
+        "value": "go|breathe"
+      }
+    },
+    {
+      "type": "context",
+      "elements": [
+        {
+          "type": "mrkdwn",
+          "text": "`\u2581\u2588\u2588\u2581\u2588\u2588\u2588` \u00b7 best *3m* \u00b7 7 logs \u00b7 last 15 days ago"
+        }
+      ],
+      "block_id": "ip_sub_breathe"
+    },
+    {
+      "type": "context",
+      "elements": [
+        {
+          "type": "mrkdwn",
+          "text": "*Quiet lately* \u00b7 tap to open"
+        }
+      ]
+    },
+    {
+      "type": "actions",
+      "elements": [
+        {
+          "type": "button",
+          "text": {
+            "type": "plain_text",
+            "text": ":weight_lifter: Workout",
+            "emoji": true
+          },
+          "action_id": "iprofile_go_workout",
+          "value": "go|workout"
+        },
+        {
+          "type": "button",
+          "text": {
+            "type": "plain_text",
+            "text": ":person_in_lotus_position: Yoga",
+            "emoji": true
+          },
+          "action_id": "iprofile_go_yoga",
+          "value": "go|yoga"
+        },
+        {
+          "type": "button",
+          "text": {
+            "type": "plain_text",
+            "text": ":crescent_moon: Solitude",
+            "emoji": true
+          },
+          "action_id": "iprofile_go_solitude",
+          "value": "go|solitude"
+        },
+        {
+          "type": "button",
+          "text": {
+            "type": "plain_text",
+            "text": ":heartpulse: Cardio",
+            "emoji": true
+          },
+          "action_id": "iprofile_go_cardio",
+          "value": "go|cardio"
+        },
+        {
+          "type": "button",
+          "text": {
+            "type": "plain_text",
+            "text": "Fasting",
+            "emoji": true
+          },
+          "action_id": "iprofile_go_fast",
+          "value": "go|fast"
+        }
+      ],
+      "block_id": "ip_chips_0"
+    },
+    {
+      "type": "actions",
+      "elements": [
+        {
+          "type": "button",
+          "text": {
+            "type": "plain_text",
+            "text": ":pray: Gratitude",
+            "emoji": true
+          },
+          "action_id": "iprofile_go_gratitude",
+          "value": "go|gratitude"
+        },
+        {
+          "type": "button",
+          "text": {
+            "type": "plain_text",
+            "text": ":leg: Squat",
+            "emoji": true
+          },
+          "action_id": "iprofile_go_squat",
+          "value": "go|squat"
+        },
+        {
+          "type": "button",
+          "text": {
+            "type": "plain_text",
+            "text": "Painting",
+            "emoji": true
+          },
+          "action_id": "iprofile_go_paint",
+          "value": "go|paint"
+        }
+      ],
+      "block_id": "ip_chips_1"
+    },
+    {
+      "type": "divider"
+    },
+    {
+      "type": "section",
+      "text": {
+        "type": "mrkdwn",
+        "text": ":dart: *Next up*\n:compass: *Trailblazer* \u00b7 1 more activity to try\n:large_green_square::large_green_square::large_green_square::large_green_square::large_green_square::large_green_square::large_green_square::large_green_square::large_green_square::white_large_square:  14/15\n\n:repeat: *Half-Year Regular* \u00b7 6 more weeks in a row\n:large_green_square::large_green_square::large_green_square::large_green_square::large_green_square::large_green_square::large_green_square::white_large_square::white_large_square::white_large_square:  20/26\n\n:checkered_flag: *250 pages* total in Reading \u00b7 1 to go\n:large_green_square::large_green_square::large_green_square::large_green_square::large_green_square::large_green_square::large_green_square::large_green_square::large_green_square::white_large_square:  99%"
+      },
+      "block_id": "ip_next"
+    },
+    {
+      "type": "actions",
+      "elements": [
+        {
+          "type": "button",
+          "text": {
+            "type": "plain_text",
+            "text": ":medal: Badges",
+            "emoji": true
+          },
+          "action_id": "iprofile_go_badges",
+          "value": "go|badges"
+        },
+        {
+          "type": "button",
+          "text": {
+            "type": "plain_text",
+            "text": ":arrows_counterclockwise: Refresh",
+            "emoji": true
+          },
+          "action_id": "iprofile_refresh",
+          "value": "go|home"
+        }
+      ],
+      "block_id": "ip_nav"
+    },
+    {
+      "type": "context",
+      "elements": [
+        {
+          "type": "mrkdwn",
+          "text": "Tap *Details* on an activity for its full numbers."
+        }
+      ]
+    }
+  ]
+}

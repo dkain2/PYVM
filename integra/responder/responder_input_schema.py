@@ -9,7 +9,7 @@
     "details": {
       "real_name": "action"
     },
-    "hint": "ask (default) matches the Slack message. reply sends the final answer. feedback handles Good / Bad. review_prepare accepts the first answer. review_advance processes one review response."
+    "hint": "ask (default) matches the Slack message. reply sends the final answer. feedback handles Good / Bad. click handles an Integra button. jira_done posts the Jira ticket's link once the function recipe made it. review_prepare accepts the first answer. review_advance processes one review response."
   },
   {
     "control_type": "text",
@@ -994,5 +994,209 @@
       "real_name": "system_icons"
     },
     "hint": "Optional. line (the default; blank = line) or top. line: no row of system logos at the top of an answer; a system's logo (Salesforce, NetSuite :netsuite3:, Amazon S3 :s3:, Databricks...) is in front of the first sentence that names it. top: the old row of logos under the title. Reply call."
+  },
+  {
+    "control_type": "text",
+    "label": "udemy_mode",
+    "type": "string",
+    "name": "udemy_mode",
+    "optional": true,
+    "extends_schema": false,
+    "details": {
+      "real_name": "udemy_mode"
+    },
+    "hint": "Optional. get (the default; blank = get) or post. post: a question for Udemy goes by POST to the request endpoint (no limit on its size), which writes a row in Udemy's Integra data table and runs a worker. By default (see udemy_post_wait) the POST waits for the answer in its own response; if that takes longer than a step can wait, the row is read every 5 seconds, and past that udemy_pending is true and the recipe runs the step again. Needs udemy_api_key and udemy_workato_key. get: the old GET endpoint. Ask call."
+  },
+  {
+    "control_type": "text",
+    "label": "udemy_post_url",
+    "type": "string",
+    "name": "udemy_post_url",
+    "optional": true,
+    "extends_schema": false,
+    "details": {
+      "real_name": "udemy_post_url"
+    },
+    "hint": "Optional. The POST request endpoint of Udemy's API collection. Blank = the built-in default (.../integra-v1/integra-pst-v1). Ask call."
+  },
+  {
+    "control_type": "text",
+    "label": "udemy_table_id",
+    "type": "string",
+    "name": "udemy_table_id",
+    "optional": true,
+    "extends_schema": false,
+    "details": {
+      "real_name": "udemy_table_id"
+    },
+    "hint": "Optional. The UUID of Udemy's Integra data table, which the request rows are read from. Blank = the built-in default. Ask call."
+  },
+  {
+    "control_type": "text",
+    "label": "udemy_post_wait",
+    "type": "string",
+    "name": "udemy_post_wait",
+    "optional": true,
+    "extends_schema": false,
+    "details": {
+      "real_name": "udemy_post_wait"
+    },
+    "hint": "Optional. on (the default; blank = on) or off. on: with udemy_mode = post, the POST waits for Udemy's answer in its own response (about a minute), so a quick question needs no reading of the row. off: the POST answers at once and the row is read every 5 seconds. Ask call."
+  },
+  {
+    "control_type": "text",
+    "label": "udemy_purge",
+    "type": "string",
+    "name": "udemy_purge",
+    "optional": true,
+    "extends_schema": false,
+    "details": {
+      "real_name": "udemy_purge"
+    },
+    "hint": "Optional. on (the default; blank = on) or off. on: with udemy_mode = post, Udemy's request row is deleted (through the endpoint) once the answer is in Slack. off: the row stays (Udemy's daily purge removes it later). Ask call."
+  },
+  {
+    "control_type": "text",
+    "label": "jira_button",
+    "type": "string",
+    "name": "jira_button",
+    "optional": true,
+    "extends_schema": false,
+    "details": {
+      "real_name": "jira_button"
+    },
+    "hint": "Optional. on (the default; blank = on) or off. on: a Create Jira button under an answer that analyses an issue, problem or bug, and \"create jira ...\" typed to Integra prepares a ticket (jira_run and the jira_* outputs). off: no button, and the typed words go to the genie as before. Ask, reply and click calls."
+  },
+  {
+    "control_type": "text",
+    "label": "jira_key",
+    "type": "string",
+    "name": "jira_key",
+    "optional": true,
+    "extends_schema": false,
+    "details": {
+      "real_name": "jira_key"
+    },
+    "hint": "jira_done call: the key of the Jira ticket the function recipe made (for example DI-335). Leave blank when it failed."
+  },
+  {
+    "control_type": "text",
+    "label": "jira_error",
+    "type": "string",
+    "name": "jira_error",
+    "optional": true,
+    "extends_schema": false,
+    "details": {
+      "real_name": "jira_error"
+    },
+    "hint": "jira_done call: why the Jira ticket could not be made. Leave blank when it was made."
+  },
+  {
+    "control_type": "text-area",
+    "label": "jira_context",
+    "type": "string",
+    "name": "jira_context",
+    "optional": true,
+    "extends_schema": false,
+    "details": {
+      "real_name": "jira_context"
+    },
+    "hint": "jira_done call: the jira_context this step returned with jira_run (channel, thread, the status line, the person), passed back unchanged by the function recipe."
+  },
+  {
+    "control_type": "text",
+    "label": "jira_user_ids",
+    "type": "string",
+    "name": "jira_user_ids",
+    "optional": true,
+    "extends_schema": false,
+    "details": {
+      "real_name": "jira_user_ids"
+    },
+    "hint": "Optional. Slack member IDs (like U029BCDA22K), separated by commas or spaces: only they may create a Jira ticket through Integra (the Create Jira button is put under their answers only; a click or a typed create jira from anyone else is refused). Blank = anyone. A value with no valid ID allows nobody. Ask and click calls."
+  },
+  {
+    "control_type": "text-area",
+    "label": "jira_ai_response",
+    "type": "string",
+    "name": "jira_ai_response",
+    "optional": true,
+    "extends_schema": false,
+    "details": {
+      "real_name": "jira_ai_response"
+    },
+    "hint": "jira_write call: the genie's answer (the ticket as a JSON object: summary, description in Jira wiki markup, business_value, severity, labels). Blank = the plain draft."
+  },
+  {
+    "control_type": "text",
+    "label": "jira_title",
+    "type": "string",
+    "name": "jira_title",
+    "optional": true,
+    "extends_schema": false,
+    "details": {
+      "real_name": "jira_title"
+    },
+    "hint": "jira_done call: the ticket's final summary, shown under its link."
+  },
+  {
+    "control_type": "text",
+    "label": "jira_ai",
+    "type": "string",
+    "name": "jira_ai",
+    "optional": true,
+    "extends_schema": false,
+    "details": {
+      "real_name": "jira_ai"
+    },
+    "hint": "Optional. on (the default; blank = on) or off. on: the Create Jira click builds a task for the Integra Jira Writer genie (jira_ai_task); off: no task, so the ticket is the plain draft. Ask and click calls."
+  },
+  {
+    "control_type": "text",
+    "label": "genie_kind",
+    "type": "string",
+    "name": "genie_kind",
+    "optional": true,
+    "extends_schema": false,
+    "details": {
+      "real_name": "genie_kind"
+    },
+    "hint": "reply call: the genie's topic_kind (structured output): issue, explain, howto, lookup or chat. Used only when genie_signals is on."
+  },
+  {
+    "control_type": "text",
+    "label": "genie_ticket",
+    "type": "string",
+    "name": "genie_ticket",
+    "optional": true,
+    "extends_schema": false,
+    "details": {
+      "real_name": "genie_ticket"
+    },
+    "hint": "reply call: the genie's needs_ticket (structured output): yes or no. yes = the message is about something broken that a person must fix, so the answer gets the Create Jira button. Used only when genie_signals is on."
+  },
+  {
+    "control_type": "text",
+    "label": "genie_asks",
+    "type": "string",
+    "name": "genie_asks",
+    "optional": true,
+    "extends_schema": false,
+    "details": {
+      "real_name": "genie_asks"
+    },
+    "hint": "reply call: the genie's asks_back (structured output): yes if the answer is a question back to the person. Used only when genie_signals is on."
+  },
+  {
+    "control_type": "text",
+    "label": "genie_signals",
+    "type": "string",
+    "name": "genie_signals",
+    "optional": true,
+    "extends_schema": false,
+    "details": {
+      "real_name": "genie_signals"
+    },
+    "hint": "Optional. on = use genie_kind, genie_ticket and genie_asks (the genie's own reading of the message) to decide the Create Jira button and whether the answer is a clarifying question; blank or off = ignore them, the word rules decide (the default). Ask and reply calls."
   }
 ]

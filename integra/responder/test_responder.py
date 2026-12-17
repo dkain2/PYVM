@@ -8207,7 +8207,7 @@ class UdemySearch(unittest.TestCase):
 
     def test_the_line_moves_in_a_real_run_when_thinking_rotate_is_still(self):
         with patch.object(r, "THINKING_EVERY", 0.01), patch.object(r, "udemy_call",
-                                                                   lambda *a: time.sleep(0.08) or ("Nightly.", "u-1", "")):
+                                                                   lambda *a, **k: time.sleep(0.08) or ("Nightly.", "u-1", "")):
             _out, api, _instruction = self.ask(udemy_workato_key="udemy-t", thinking_rotate="still")
         self.assertTrue(any("Udemy's genie is on it" in l for l in self.lines(api)), self.lines(api))
 
@@ -10168,6 +10168,1095 @@ class IdentifiersHeadingsAndDigestTest(unittest.TestCase):
             self.assertNotIn("at least one product", r.udemy_fit(r.UDEMY_API_URL, text, ""))
         finally:
             r.UDEMY_DIGEST["on"] = True
+
+
+class UdemyByPost(unittest.TestCase):
+    """2026-12-16, prod: "Udemy's endpoint failed: timeout". The POST endpoint writes the request as a row in Udemy's
+    Integra table and answers at once; a worker fills the row; here it is read every few seconds (udemy_mode = post)."""
+
+    KEYS = {"udemy_api_key": "tok", "udemy_workato_key": "udemy-read", "udemy_mode": "post", "udemy_search": "off",
+            "usage_answers": "off", "udemy_post_wait": "off"}                  # the POST answers at once, the row is read
+    COLUMNS = ["$record_id", "$created_at", "$updated_at", "row_type", "record_key", "payload", "id", "status", "instructions"]
+    PIECES = ["payload2", "payload3", "payload4"]
+
+    class API(Udemy.API):
+        """Udemy's side: POST makes the row (pending); each read of it counts down `pending_reads` (-1: never done), then
+        the worker has finished: completed with the answer, or failed with the error."""
+
+        def __init__(self, pending_reads=0, final="completed", answer="Udemy syncs quotes hourly.", read_errors=0, sync="answer",
+                     purge_fails=False):
+            Udemy.API.__init__(self, answer=answer)
+            self.pending_reads, self.final, self.rows, self.posts, self.reads = pending_reads, final, {}, [], 0
+            self.read_errors, self.sync = read_errors, sync     # sync: what a POST with wait = true does (answer, timeout, lost)
+            self.purge_fails, self.purges = purge_fails, []
+
+        def table(self, row):
+            cols = UdemyByPost.COLUMNS
+            return {"schema": [[{"name": c} for c in cols]], "data": [[[row.get(c, "") for c in cols]]] if row else []}
+
+        def __call__(self, url, headers, payload=None, method="GET", timeout=None):
+            if url.endswith("/integra-pst-v1") and (payload or {}).get("purge") == "true":
+                self.purges = getattr(self, "purges", []) + [(payload["request_id"], len(self.calls))]
+                if self.purge_fails:
+                    return None, "HTTP 500 POST apim.workato.com: boom"
+                self.rows.pop(payload["request_id"], None)
+                return {"id": payload["request_id"], "status": "deleted"}, None
+            if url.endswith("/integra-pst-v1"):
+                self.posts.append((method, headers.get("api-token"), payload))
+                row = self.rows[payload["request_id"]] = {
+                    "id": payload["request_id"], "status": "pending", "record_key": payload.get("conversation_id", ""),
+                    "instructions": payload["instruction"], "payload": "", "row_type": "integra_request",
+                    "$created_at": datetime.now(timezone.utc).isoformat()}
+                if payload.get("wait") == "true":
+                    self.timeouts = getattr(self, "timeouts", []) + [timeout]
+                    if self.sync == "lost":
+                        del self.rows[payload["request_id"]]
+                        return None, "timeout: The read operation timed out"
+                    if self.sync == "timeout":
+                        return None, "timeout: The read operation timed out"
+                    if self.sync == "http500":
+                        return None, "HTTP 500 POST apim.workato.com: boom"
+                    done = self.final == "completed"
+                    row.update(status=self.final, payload=self.answer if done else "the genie broke",
+                               record_key="u-9" if done else row["record_key"])
+                    return {"id": row["id"], "status": self.final, "response": self.answer if done else "",
+                            "conversation_id": "u-9" if done else "", "error": "" if done else "the genie broke"}, None
+                return {"id": payload["request_id"], "status": "pending"}, None
+            if r.UDEMY_TABLE_ID in url:
+                self.reads += 1
+                if self.read_errors:
+                    return None, "HTTP 500 POST data-tables.workato.com: down"
+                row = self.rows.get(payload["where"]["id"]["$eq"])
+                if row and row["status"] == "pending":
+                    if self.pending_reads == 0:
+                        row.update(status=self.final, payload=self.answer if self.final == "completed" else "the genie broke",
+                                   record_key="u-9" if self.final == "completed" else row["record_key"])
+                    elif self.pending_reads > 0:
+                        self.pending_reads -= 1
+                return self.table(row), None
+            return Udemy.API.__call__(self, url, headers, payload, method, timeout)
+
+    def setUp(self):
+        self.patches = [patch.object(r, "UDEMY_POLL_EVERY", 0)]
+        for item in self.patches:
+            item.start()
+        r.STARTED["at"] = 0.0
+
+    def tearDown(self):
+        for item in self.patches:
+            item.stop()
+
+    def call(self, api, instruction="the question", cid="", resumable=True, **extra):
+        inputs = dict(self.KEYS, action="ask", channel="D1", message_ts="2.0", thread_ts="1.0", text="yes", **extra)
+        with patch.object(r, "_request", side_effect=api):
+            return r.udemy_call(inputs, instruction, cid, resumable=resumable)
+
+    def test_the_mode_needs_the_keys_and_blank_is_the_old_endpoint(self):
+        self.assertEqual(r.udemy_mode(dict(self.KEYS)), "post")
+        self.assertEqual(r.udemy_mode(dict(self.KEYS, udemy_mode="")), "get")
+        self.assertEqual(r.udemy_mode(dict(self.KEYS, udemy_mode="GET")), "get")
+        self.assertEqual(r.udemy_mode(dict(self.KEYS, udemy_workato_key="")), "get")       # nothing to read the row with
+        self.assertEqual(r.udemy_mode(dict(self.KEYS, udemy_api_key="")), "get")
+
+    def test_the_request_id_is_the_same_for_the_same_message_only(self):
+        message = {"action": "ask", "channel": "D1", "message_ts": "2.0", "thread_ts": "1.0", "text": "why?"}
+        self.assertEqual(r.udemy_request_id(message), r.udemy_request_id(dict(message)))
+        self.assertNotEqual(r.udemy_request_id(message), r.udemy_request_id(dict(message, message_ts="3.0")))
+        self.assertNotEqual(r.udemy_request_id(message), r.udemy_request_id(dict(message, action="reply")))
+        self.assertNotEqual(r.udemy_request_id({"text": "why?"}), r.udemy_request_id({"text": "why?"}))   # nothing to match on
+
+    def test_the_question_is_posted_whole_and_the_answer_read_from_the_row(self):
+        api = self.API(pending_reads=2)
+        long_ = "evidence " * 4000                                       # far past what a URL could carry
+        answer, cid, error = self.call(api, long_, "c-1")
+        self.assertEqual((answer, cid, error), ("Udemy syncs quotes hourly.", "u-9", ""))
+        (method, token, body), = api.posts
+        self.assertEqual((method, token, body["instruction"], body["conversation_id"]), ("POST", "tok", long_, "c-1"))
+        self.assertTrue(body["request_id"].startswith("cs-"))
+        self.assertEqual(body["caller"], "coursera-dev")
+        self.assertEqual(api.reads, 4)                                   # one before the post, then until it said completed
+
+    def test_a_failed_row_is_an_error_with_the_workers_text(self):
+        answer, _cid, error = self.call(self.API(final="failed"))
+        self.assertEqual(answer, "")
+        self.assertEqual(error, "Udemy's genie failed: the genie broke")
+
+    def test_the_same_message_finds_its_row_and_does_not_post_twice(self):
+        api = self.API(pending_reads=0)
+        self.call(api)
+        self.call(api)
+        self.assertEqual(len(api.posts), 1)
+
+    def test_a_table_that_cannot_be_read_is_given_up_after_three_tries(self):
+        api = self.API(read_errors=1)
+        _answer, _cid, error = self.call(api)
+        self.assertTrue(error.startswith("reading Udemy's table: HTTP 500"), error)
+        self.assertEqual(api.posts, [])
+
+    def test_when_the_steps_time_is_used_up_it_is_pending_not_failed(self):
+        api = self.API(pending_reads=-1)
+        with patch.object(r, "UDEMY_POLL_HARD", -1):
+            with self.assertRaises(r.UdemyPending) as raised:
+                self.call(api)
+        self.assertTrue(raised.exception.rid.startswith("cs-"))
+        with patch.object(r, "UDEMY_POLL_HARD", -1):                     # a caller that cannot go on later gets an error
+            _answer, _cid, error = self.call(api, resumable=False)
+        self.assertIn("still working", error)
+        with patch.object(r, "UDEMY_GIVE_UP", -1):                       # a row older than the limit is an error instead
+            _answer, _cid, error = self.call(api)
+        self.assertIn("did not answer within", error)
+
+    def test_a_thread_on_udemy_waits_then_goes_on_in_the_next_run(self):
+        store = DirectMessages.Store()
+        Udemy().coursera_answers(store)
+        inputs = dict(self.KEYS, text="yes", thread_ts="1.0", message_ts="2.0")
+        api = self.API(pending_reads=-1)
+        with patch.object(r, "UDEMY_POLL_HARD", -1):
+            out, api = DirectMessages().run_main(store, api=api, **inputs)
+        self.assertEqual((out["ok"], out["udemy_pending"], out["call_genie"]), (True, True, False))
+        marker, = [x for x in store.rows if str(x.get("record_key")).startswith(r.UDEMY_WAIT_KEY)]
+        state = json.loads(marker["forge_state"])
+        self.assertEqual((state["done"], state["question"], state["thread"]), (False, "how do quotes sync?", "1.0"))
+        shown = json.dumps([p for _m, p in api.sent() if p.get("blocks")])
+        self.assertNotIn("Udemy syncs quotes hourly", shown)
+        self.assertEqual(len(api.posts), 1)
+        # the recipe runs the step again, with the same inputs: the same row is read, nothing is posted again
+        api.pending_reads = 0
+        out, api = DirectMessages().run_main(store, api=api, **inputs)
+        self.assertEqual((out["ok"], out["udemy_pending"], out["error"]), (True, False, ""))
+        self.assertEqual(len(api.posts), 1)
+        shown = json.dumps([p for _m, p in api.sent() if p.get("blocks")])
+        self.assertIn("Udemy syncs quotes hourly", shown)
+        self.assertTrue(json.loads(store.row(marker["record_key"])["forge_state"])["done"])
+        self.assertEqual(json.loads(store.row("direct:D1:1.0")["forge_state"])["system"], "udemy")
+        # and a third run has nothing waiting: it is the ordinary answer path again
+        out, api = DirectMessages().run_main(store, api=api, **inputs)
+        self.assertFalse(out["udemy_pending"])
+
+    # -- the smart way: the POST waits for the answer in its own response, the row is read only when that runs out --
+    def test_a_quick_question_is_answered_in_the_post_itself(self):
+        api = self.API()
+        answer, cid, error = self.call(api, "the question", "c-1", udemy_post_wait="")
+        self.assertEqual((answer, cid, error), ("Udemy syncs quotes hourly.", "u-9", ""))
+        (_method, _token, body), = api.posts
+        self.assertEqual(body["wait"], "true")
+        self.assertEqual(api.reads, 1)                       # only the look for an earlier row, none while waiting
+        self.assertTrue(10 <= api.timeouts[0] <= r.UDEMY_SYNC_WAIT)
+
+    def test_a_failure_in_the_post_response_is_the_error(self):
+        _answer, _cid, error = self.call(self.API(final="failed"), udemy_post_wait="")
+        self.assertEqual(error, "Udemy's genie failed: the genie broke")
+
+    def test_when_the_post_runs_out_of_time_the_row_is_read(self):
+        api = self.API(sync="timeout", pending_reads=1)
+        answer, cid, error = self.call(api, udemy_post_wait="")
+        self.assertEqual((answer, cid, error), ("Udemy syncs quotes hourly.", "u-9", ""))
+        self.assertEqual(len(api.posts), 1)                  # not asked twice
+        # and when the genie is still working after that too, the step is pending (the recipe loops)
+        api = self.API(sync="timeout", pending_reads=-1)
+        with patch.object(r, "UDEMY_POLL_HARD", -1):
+            with self.assertRaises(r.UdemyPending):
+                self.call(api, udemy_post_wait="")
+
+    def test_a_post_that_never_arrived_is_asked_the_old_way(self):
+        api = self.API(sync="lost")
+        answer, _cid, error = self.call(api, udemy_post_wait="")
+        self.assertEqual((answer, error), ("Udemy syncs quotes hourly.", ""))
+        self.assertEqual([m for m, *_rest in api.udemy], ["GET"])            # the GET endpoint answered
+        # if that fails too, the error is the old endpoint's
+        down = self.API(sync="lost", answer="")
+        down.fail = "down"
+        _answer, _cid, error = self.call(down, udemy_post_wait="")
+        self.assertTrue(error.startswith("HTTP 500 GET"), error)
+
+    def test_a_refusal_is_not_waited_for(self):
+        class Refused(self.API):
+            def __call__(self, url, headers, payload=None, method="GET", timeout=None):
+                if url.endswith("/integra-pst-v1"):
+                    return None, "HTTP 401 POST apim.workato.com: no"
+                return UdemyByPost.API.__call__(self, url, headers, payload, method, timeout)
+        api = Refused()
+        answer, _cid, error = self.call(api, udemy_post_wait="")
+        self.assertEqual((answer, error), ("Udemy syncs quotes hourly.", ""))   # no waiting: the old endpoint answers at once
+        self.assertEqual(api.reads, 1)
+        self.assertEqual([m for m, *_rest in api.udemy], ["GET"])
+
+    def test_a_text_the_table_refuses_is_asked_the_old_way_and_nothing_is_purged(self):
+        class TooLong(self.API):
+            def __call__(self, url, headers, payload=None, method="GET", timeout=None):
+                if url.endswith("/integra-pst-v1") and not (payload or {}).get("purge"):
+                    return None, 'HTTP 500 POST apim.workato.com: {"error_message":"text is too long (11815 characters, max allowed: 10000)"}'
+                return UdemyByPost.API.__call__(self, url, headers, payload, method, timeout)
+        store = DirectMessages.Store()
+        Udemy().coursera_answers(store)
+        out, api = DirectMessages().run_main(store, api=TooLong(), **dict(
+            self.KEYS, udemy_post_wait="", text="yes", thread_ts="1.0", message_ts="2.0"))
+        self.assertEqual((out["ok"], out["error"]), (True, ""))
+        self.assertIn("Udemy syncs quotes hourly", json.dumps([p for _m, p in api.sent() if p.get("blocks")]))
+        self.assertEqual(api.purges, [])                                       # there was no row to remove
+
+    def test_a_server_error_with_a_row_behind_it_is_read_on(self):
+        api = self.API(sync="http500", pending_reads=0)
+        answer, _cid, error = self.call(api, udemy_post_wait="")
+        self.assertEqual((answer, error), ("Udemy syncs quotes hourly.", ""))
+
+    def test_a_quick_question_in_a_thread_is_answered_without_a_marker_or_a_loop(self):
+        store = DirectMessages.Store()
+        Udemy().coursera_answers(store)
+        inputs = dict(self.KEYS, udemy_post_wait="", text="yes", thread_ts="1.0", message_ts="2.0")
+        out, api = DirectMessages().run_main(store, api=self.API(), **inputs)
+        self.assertEqual((out["ok"], out["udemy_pending"], out["error"]), (True, False, ""))
+        self.assertIn("Udemy syncs quotes hourly", json.dumps([p for _m, p in api.sent() if p.get("blocks")]))
+        self.assertEqual([x for x in store.rows if str(x.get("record_key")).startswith(r.UDEMY_WAIT_KEY)], [])
+        self.assertEqual(len(api.posts), 1)
+
+    def test_the_waiting_line_survives_a_pending_run_and_the_next_run_uses_it(self):
+        """2026-12-16, dev: message_not_found. The early waiting line is deleted at the end of a run that posted nothing; a
+        pending run posts nothing, so the run that went on found its line gone."""
+        store = DirectMessages.Store()
+        Udemy().coursera_answers(store)
+        inputs = dict(self.KEYS, text="yes", thread_ts="1.0", message_ts="2.0", early_thinking="on")
+        api = self.API(pending_reads=-1)
+        with patch.object(r, "UDEMY_POLL_HARD", -1):
+            out, api = DirectMessages().run_main(store, api=api, **inputs)
+        self.assertTrue(out["udemy_pending"])
+        self.assertNotIn("chat.delete", [m for m, _p in api.sent()])
+        marker, = [x for x in store.rows if str(x.get("record_key")).startswith(r.UDEMY_WAIT_KEY)]
+        line = json.loads(marker["forge_state"])["thinking_ts"]
+        self.assertTrue(line)
+        api.pending_reads = 0
+        out, api = DirectMessages().run_main(store, api=api, **inputs)
+        self.assertEqual((out["udemy_pending"], out["warnings"]), (False, []))
+        self.assertIn(line, json.dumps(api.calls))                          # the waiting line is the one worked on
+
+    # -- the request row is removed once the answer is in Slack --
+    def posted_at(self, api):
+        """Index (in api.calls) of the call that put Udemy's answer in Slack."""
+        return next(n for n, (url, payload) in enumerate(api.calls) if "slack.com" in url and payload
+                    and "Udemy syncs quotes hourly" in json.dumps(payload))
+
+    def test_the_row_is_removed_after_the_answer_is_in_slack(self):
+        store = DirectMessages.Store()
+        Udemy().coursera_answers(store)
+        inputs = dict(self.KEYS, udemy_post_wait="", text="yes", thread_ts="1.0", message_ts="2.0")
+        api = self.API()
+        out, api = DirectMessages().run_main(store, api=api, **inputs)
+        self.assertEqual((out["ok"], out["warnings"]), (True, []))
+        (rid, after), = api.purges
+        self.assertTrue(rid.startswith("cs-"))
+        self.assertEqual(api.rows, {})                                      # nothing is left behind
+        self.assertGreater(after, self.posted_at(api))                      # and it went after the answer was posted
+
+    def test_a_slow_answer_keeps_its_row_until_the_next_run_has_posted_it(self):
+        store = DirectMessages.Store()
+        Udemy().coursera_answers(store)
+        inputs = dict(self.KEYS, text="yes", thread_ts="1.0", message_ts="2.0")
+        api = self.API(pending_reads=-1)
+        with patch.object(r, "UDEMY_POLL_HARD", -1):
+            out, api = DirectMessages().run_main(store, api=api, **inputs)
+        self.assertTrue(out["udemy_pending"])
+        self.assertEqual((len(api.rows), api.purges), (1, []))              # still waiting: the row is needed
+        api.pending_reads = 0
+        out, api = DirectMessages().run_main(store, api=api, **inputs)
+        self.assertEqual((out["udemy_pending"], out["warnings"]), (False, []))
+        self.assertEqual((api.rows, len(api.purges)), ({}, 1))
+
+    def test_udemy_purge_off_keeps_the_row(self):
+        store = DirectMessages.Store()
+        Udemy().coursera_answers(store)
+        out, api = DirectMessages().run_main(store, api=self.API(), **dict(
+            self.KEYS, udemy_post_wait="", udemy_purge="off", text="yes", thread_ts="1.0", message_ts="2.0"))
+        self.assertEqual((len(api.rows), api.purges), (1, []))
+
+    def test_a_row_that_cannot_be_removed_is_a_note_not_an_alert(self):
+        store = DirectMessages.Store()
+        Udemy().coursera_answers(store)
+        out, api = DirectMessages().run_main(store, api=self.API(purge_fails=True), **dict(
+            self.KEYS, udemy_post_wait="", text="yes", thread_ts="1.0", message_ts="2.0"))
+        self.assertTrue(out["ok"])
+        self.assertTrue(any("request row was not removed" in w for w in out["warnings"]), out["warnings"])
+        self.assertFalse(any("Integra responder issue" in json.dumps(p) for _m, p in api.sent()))
+
+    def test_the_old_endpoint_removes_nothing(self):
+        store = DirectMessages.Store()
+        Udemy().coursera_answers(store)
+        out, api = DirectMessages().run_main(store, api=self.API(), **dict(
+            self.KEYS, udemy_mode="", text="yes", thread_ts="1.0", message_ts="2.0"))
+        self.assertEqual(api.purges, [])
+
+    def test_the_endpoint_and_table_follow_the_udemy_account_of_the_get_url(self):
+        dev = "https://apim.workato.com/businesss387/integra-v1/integra-api"
+        prod = "https://apim.workato.com/udemy-bsys-prod/integra-v1/integra-api"
+        self.assertEqual(r.udemy_post_endpoint({}), r.UDEMY_POST_URL)
+        self.assertEqual(r.udemy_post_endpoint({"udemy_api_url": dev}), r.UDEMY_POST_URL)
+        self.assertEqual(r.udemy_post_endpoint({"udemy_api_url": prod}),
+                         "https://apim.workato.com/udemy-bsys-prod/integra-v1/integra-pst-v1")
+        self.assertEqual(r.udemy_post_endpoint({"udemy_api_url": prod, "udemy_post_url": "https://x.io/a/b/c"}), "https://x.io/a/b/c")
+        self.assertEqual(r.udemy_table_for({"udemy_api_url": dev}), r.UDEMY_TABLE_ID)
+        self.assertEqual(r.udemy_table_for({"udemy_api_url": prod}), "e5ec37be-b9bf-4cec-9e09-863aed179631")
+        self.assertEqual(r.udemy_table_for({"udemy_api_url": dev, "udemy_table_id": "own"}), "own")
+        # an account whose table is not known says so, instead of reading another account's table
+        row, error = r.udemy_table_row({"udemy_api_url": "https://apim.workato.com/someone-else/integra-v1/integra-api"}, "cs-1")
+        self.assertEqual(row, None)
+        self.assertIn("udemy_table_id", error)
+
+    def test_an_answer_is_read_from_all_its_payload_columns(self):
+        cell = "x" * r.UDEMY_CELL
+        self.assertEqual(r.udemy_payload({"payload": "short answer"}), "short answer")
+        whole = r.udemy_payload({"payload": cell, "payload2": "b" * 5000, "payload3": "", "payload4": ""})
+        self.assertEqual(whole, cell + "b" * 5000)                                    # joined in order, nothing added
+        self.assertEqual(r.udemy_payload({"payload": "a", "payload2": "b", "payload3": "c"}), "abc")
+        # the last piece full: the answer was longer than the table holds
+        cut = r.udemy_payload({"payload": cell, "payload2": cell, "payload3": cell})
+        self.assertTrue(cut.endswith(r.UDEMY_CUT_NOTE.strip()) and len(cut) > 3 * r.UDEMY_CELL)
+        # a table with only `payload` (not split yet): a full cell is a cut answer too, a short one is not
+        self.assertTrue(r.udemy_payload({"payload": cell}).endswith(r.UDEMY_CUT_NOTE.strip()))
+        self.assertEqual(r.udemy_payload({"row_type": "x"}), "")
+
+    def test_a_split_answer_comes_back_whole_through_the_poll(self):
+        pieces = {"payload": "A" * r.UDEMY_CELL, "payload2": "B" * 3000}
+        api = self.API()
+        api.rows["cs-x"] = dict(id="cs-x", status="completed", record_key="u-7", row_type="integra_request", instructions="q",
+                                payload="", **{"$created_at": datetime.now(timezone.utc).isoformat()})
+        api.rows["cs-x"].update(pieces)
+        original = api.table
+        api.table = lambda row: dict(original(row), schema=[[{"name": c} for c in self.COLUMNS + ["payload2"]]],
+                                     data=[[[row.get(c, "") for c in self.COLUMNS + ["payload2"]]]] if row else [])
+        with patch.object(r, "_request", side_effect=api):
+            answer, cid, error = r.udemy_post_call(dict(self.KEYS), "", "", "cs-x")
+        self.assertEqual((answer, cid, error), ("A" * r.UDEMY_CELL + "B" * 3000, "u-7", ""))
+
+    def test_the_old_endpoint_is_used_when_the_mode_is_blank(self):
+        store = DirectMessages.Store()
+        Udemy().coursera_answers(store)
+        api = self.API()
+        out, api = DirectMessages().run_main(store, api=api, **dict(self.KEYS, udemy_mode="", text="yes", thread_ts="1.0",
+                                                                    message_ts="2.0"))
+        self.assertEqual(api.posts, [])
+        self.assertEqual(api.udemy[0][0], "GET")
+        self.assertFalse(out["udemy_pending"])
+
+
+class CreateJira(unittest.TestCase):
+    """2026-12-16, the user's ask: a Create Jira button under an answer that analyses an issue, problem or bug (Coursera's
+    Jira for Coursera, Udemy's for Udemy), and "create jira ..." typed to Integra does the same. The step only prepares the
+    ticket (jira_run + fields); the recipe it returns to makes it, then calls the step again with action = jira_done."""
+
+    RUN = {"r": 53454444, "j": "j-MASTER-CD", "n": "Customer Pulse", "f": True, "s": "coursera"}
+    ANSWER = ("## In plain words\nQuote Q-36365 could not be sent to NetSuite because a required NetSuite ID was missing. "
+              "No Sales Order was created.\n\n## Business impact\nOne Sales Order for a Renewal did not reach NetSuite "
+              "(owner: ann@coursera.org).\n\n## How to fix it\n1. Populate `Original_SO_ID__c` on the quote lines.\n")
+
+    class API(DirectMessages.API):
+        def __init__(self, thread=None):
+            super().__init__()
+            self.thread = thread or []
+
+        def __call__(self, url, headers, payload=None, method="GET"):
+            if "conversations.replies" in url:
+                self.calls.append((url, payload))
+                return {"ok": True, "messages": self.thread}, None
+            if "users.info" in url:
+                self.calls.append((url, payload))
+                user = url.split("user=")[1]
+                return {"ok": True, "user": {"id": user, "profile": {"real_name": "Ann Lee", "email": "ann@coursera.org"}}}, None
+            return super().__call__(url, headers, payload, method)
+
+    def store(self, **state):
+        return DirectMessages.Store([{"record_key": "direct:C5:1.0", "record_type": r.DIRECT_CONVERSATION_TYPE,
+                                      "status": "active", "id": "c",
+                                      "forge_state": json.dumps(dict({"analysis": True, "job_run": self.RUN}, **state))}])
+
+    def state(self, store):
+        return json.loads(store.row("direct:C5:1.0")["forge_state"])
+
+    def click(self, store, api=None, value=None, user="U9", **extra):
+        message = {"ts": "3.0", "thread_ts": "1.0", "blocks": [
+            {"type": "section", "text": {"type": "mrkdwn", "text": self.ANSWER}},
+            r.elaborate_block("1.0", True, None, False, "coursera"), {"type": "context_actions", "elements": []}]}
+        payload = {"type": "block_actions", "user": {"id": user}, "channel": {"id": "C5"}, "trigger_id": "",
+                   "container": {"message_ts": "3.0", "thread_ts": "1.0"},
+                   "actions": [{"action_id": r.JIRA_ACTION, "value": json.dumps(value or {"t": "1.0", "s": "coursera"})}],
+                   "message": message}
+        api = api or self.API()
+        out, _ = DirectMessages().run_main(store, api=api, action="click", payload=json.dumps(payload), **extra)
+        return out, api
+
+    def typed(self, text, store=None, api=None, thread="1.0", **extra):
+        api = api or self.API()
+        out, _ = DirectMessages().run_main(store or self.store(), api=api, channel="C5", channel_type="channel",
+                                           text="<@UAPP1> " + text, thread_ts=thread, message_ts="5.0", **extra)
+        return out, api
+
+    def shown(self, api):
+        return json.dumps([p for _m, p in api.sent()])
+
+    def test_the_button_row(self):
+        block = r.elaborate_block("1.0", True, None, False, "udemy")
+        ticket = block["elements"][-1]
+        self.assertEqual((ticket["action_id"], json.loads(ticket["value"])), (r.JIRA_ACTION, {"t": "1.0", "s": "udemy"}))
+        self.assertEqual(ticket["text"], {"type": "plain_text", "text": ":jira-new: Create Jira", "emoji": True})
+        self.assertNotIn("style", ticket)
+        self.assertIn("Udemy", ticket["confirm"]["text"]["text"])
+        self.assertIn("ITBSYS", ticket["confirm"]["text"]["text"])
+        self.assertIn("DI", r.jira_button("1.0", "coursera")["confirm"]["text"]["text"])
+        self.assertEqual([e["action_id"] for e in r.elaborate_block("1.0", True, None, True, "coursera")["elements"]],
+                         [r.ELABORATE_ACTION, r.JIRA_ACTION, r.PAUSE_ACTION])
+        self.assertEqual([e["action_id"] for e in r.elaborate_block("1.0", True)["elements"]], [r.ELABORATE_ACTION])
+
+    def reply(self, store, question="why did this fail?", **extra):
+        api = self.API()
+        DirectMessages().run_main(store, api=api, action="reply", keyword=r.DIRECT_KEYWORD, genie_name="Integra",
+                                  conversation_id="c", channel="C5", channel_type="channel", reply_thread_ts="1.0",
+                                  genie_response=ShortErrors.LONG, text=question, **dict({"user_id": "U9"}, **extra))
+        return self.shown(api)
+
+    def test_the_button_shows_under_an_issue_only(self):
+        self.assertIn(r.JIRA_ACTION, self.reply(self.store()))
+        self.assertIn(r.JIRA_ACTION, self.reply(self.store(analysis=False, job_run=None), "why is the invoice sync broken?"))
+        self.assertIn(r.JIRA_ACTION, self.reply(self.store(analysis=False, job_run=None), "there is a bug in the load"))
+        self.assertNotIn(r.JIRA_ACTION, self.reply(self.store(analysis=False, job_run=None), "what does the load do?"))
+        self.assertNotIn(r.JIRA_ACTION, self.reply(self.store(), jira_button="off"))
+        self.assertNotIn(r.JIRA_ACTION, self.reply(self.store(jira={"key": "DI-7", "s": "coursera"})))     # one per thread
+        self.assertIn("udemy", self.reply(self.store(system="udemy", job_run=None)).split(r.JIRA_ACTION)[1][:80])
+
+    def test_the_users_question_gets_no_button_in_the_flow(self):
+        # 2026-12-17, prod DM: "in detail" counted as trouble
+        q = "can you example me invoice sync flow in detail from netsuite to salesforce?"
+        self.assertNotIn(r.JIRA_ACTION, self.reply(self.store(analysis=False, job_run=None), q))
+
+    def test_the_genies_reading_decides_when_switched_on(self):
+        calm, walk = self.store(analysis=False, job_run=None), "can you walk me through the invoice sync?"
+        self.assertIn(r.JIRA_ACTION, self.reply(calm, walk, genie_signals="on", genie_ticket="yes"))
+        self.assertNotIn(r.JIRA_ACTION, self.reply(calm, walk, genie_signals="on", genie_ticket="no"))
+        self.assertNotIn(r.JIRA_ACTION, self.reply(self.store(), "why did this fail?", genie_signals="on", genie_ticket="no"))
+        self.assertIn(r.JIRA_ACTION, self.reply(self.store(), "why did this fail?", genie_signals="on", genie_kind="issue"))
+        self.assertNotIn(r.JIRA_ACTION, self.reply(calm, walk, genie_ticket="yes"))                      # switch off: ignored
+        self.assertIn(r.JIRA_ACTION, self.reply(self.store(), "why did this fail?", genie_ticket="no"))   # switch off: as before
+        self.assertIn(r.JIRA_ACTION, self.reply(self.store(), "why did this fail?", genie_signals="on"))  # no value: the words decide
+
+    def test_a_question_back_gets_no_button(self):
+        self.assertNotIn(r.JIRA_ACTION, self.reply(self.store(), "why did this fail?", genie_signals="on",
+                                                   genie_ticket="yes", genie_asks="yes"))
+
+    def test_a_click_prepares_a_coursera_ticket(self):
+        store = self.store()
+        out, api = self.click(store)
+        self.assertTrue(out["ok"], out["error"])
+        self.assertEqual((out["jira_run"], out["jira_system"], out["click_run"]), (True, "coursera", False))
+        self.assertTrue(out["jira_summary"].startswith("Customer Pulse: Quote Q-36365 could not be sent"), out["jira_summary"])
+        self.assertLessEqual(len(out["jira_summary"]), r.JIRA_SUMMARY_MAX)
+        text = out["jira_description"]
+        for words in ("h3. What Integra found", "Quote Q-36365", "h3. Details", "* Workspace: Coursera",
+                      "[Customer Pulse|https://app.workato.com/recipes/53454444]",
+                      "[j-MASTER-CD|https://app.workato.com/recipes/53454444/jobs/j-MASTER-CD]",
+                      "[Open in Slack|https://x.slack.com/p1]", "Requested by: Ann Lee", "{{Original_SO_ID__c}}"):
+            self.assertIn(words, text)
+        self.assertNotIn("ann@coursera.org", text)                                    # emails never go to Jira
+        self.assertEqual((out["jira_priority"], out["jira_labels"], out["jira_reporter_email"]),
+                         ("Medium (P2)", "integra", "ann@coursera.org"))
+        self.assertIn("One Sales Order for a Renewal did not reach NetSuite", out["jira_business_value"])
+        context = json.loads(out["jira_context"])
+        self.assertEqual((context["c"], context["t"], context["u"], context["s"]), ("C5", "1.0", "U9", "coursera"))
+        self.assertEqual(context["m"], "9.9")                                         # the status line, edited when it is made
+        self.assertIn("Creating the Jira ticket", self.shown(api))
+        self.assertIn("asked for a Jira ticket", self.shown(api))                      # the button became a note
+        self.assertNotIn(r.JIRA_ACTION, json.dumps([p for m, p in api.sent() if m == "chat.update"]))
+        self.assertEqual(self.state(store)["jira"]["pending"]["by"], "U9")             # asked for, not yet made
+        self.assertNotIn("key", self.state(store)["jira"])
+
+    def test_a_udemy_click_uses_udemys_board(self):
+        out, _api = self.click(self.store(), value={"t": "1.0", "s": "udemy"})
+        self.assertEqual((out["jira_run"], out["jira_system"], out["jira_priority"]), (True, "udemy", ""))
+        self.assertIn("* Workspace: Udemy", out["jira_description"])
+        self.assertEqual(json.loads(out["jira_context"])["s"], "udemy")
+
+    def test_the_alert_and_the_analysis_come_from_the_thread(self):
+        thread = [{"ts": "1.0", "user": "UALERT", "text": "Recipe failed: Customer Pulse. Error: 500 from NetSuite, mail me at bob@x.io"},
+                  {"ts": "2.0", "user": "UAPP1", "text": ("The quote could not be sent to NetSuite. " * 8)}]
+        out, _api = self.typed("create jira", api=self.API(thread))
+        self.assertTrue(out["jira_run"])
+        self.assertIn("h3. The alert in the thread", out["jira_description"])
+        self.assertIn("500 from NetSuite", out["jira_description"])
+        self.assertNotIn("bob@x.io", out["jira_description"])
+        self.assertIn("h3. What Integra found", out["jira_description"])
+
+    def test_typed_words_make_the_ticket(self):
+        for words, summary in (("create jira sync of Q-1 fails with a missing NetSuite ID", "sync of Q-1 fails with a missing"),
+                               ("Please raise a Jira ticket: timeouts on login", "timeouts on login"),
+                               ("open jira ticket\nerror: 500 on checkout\nit started today", "error: 500 on checkout")):
+            store = self.store()
+            out, api = self.typed(words, store)
+            self.assertTrue(out["ok"], out["error"])
+            self.assertEqual((out["jira_run"], out["call_genie"], out["jira_system"]), (True, False, "coursera"))
+            self.assertTrue(out["jira_summary"].startswith(summary) or summary in out["jira_summary"], out["jira_summary"])
+            self.assertIn("h3. What was asked", out["jira_description"])
+            self.assertIn("Creating the Jira ticket", self.shown(api))
+            self.assertEqual(self.state(store)["jira"]["pending"]["s"], "coursera")
+        out, _api = self.typed("create jira p0: payments are down")
+        self.assertEqual(out["jira_priority"], "Highest (P0)")
+
+    def test_typed_in_a_thread_integra_has_not_answered_in(self):
+        store = DirectMessages.Store()                                  # no row for the thread yet
+        thread = [{"ts": "1.0", "user": "UALERT", "text": "Recipe failed: SFDC Sync. Error: INVALID_FIELD on Contact"}]
+        out, api = self.typed("create jira the sync keeps failing", store=store, api=self.API(thread))
+        self.assertTrue(out["jira_run"], out["error"])
+        self.assertIn("INVALID_FIELD", out["jira_description"])
+        row = store.row("direct:C5:1.0")
+        self.assertEqual(json.loads(row["forge_state"])["jira"]["pending"]["s"], "coursera")   # known from now on, ticket pending
+        out, _ = DirectMessages().run_main(store, api=self.API(), action="jira_done", jira_key="DI-9",
+                                           jira_context=out["jira_context"])
+        self.assertTrue(out["ok"], out["error"])
+        self.assertEqual(json.loads(store.row("direct:C5:1.0")["forge_state"])["jira"]["key"], "DI-9")
+
+    def test_slack_formatting_around_the_words_is_ignored(self):
+        # 2026-12-16 live: the user's "create jira again" reached the step as "*create jira again*." and went to the genie
+        for typed, rest in (("*create jira again*.", "again."), ("_create jira_", ""), ("*Create a Jira ticket:* sync fails", "sync fails"),
+                            ("`create jira` the load keeps failing", "the load keeps failing"), ("~create jira~", ""),
+                            ("create jira Original_SO_ID__c is empty", "Original_SO_ID__c is empty")):
+            found = r.JIRA_ASK.match(r.jira_plain(typed))
+            self.assertIsNotNone(found, typed)
+            self.assertEqual(found.group("rest").strip(), rest, typed)
+        self.assertEqual(r.jira_plain("field Original_SO_ID__c and snake_case"), "field Original_SO_ID__c and snake_case")
+        store = self.store(jira={"by": "U9", "at": 1.0, "key": "DI-355", "s": "coursera"})
+        thread = [{"ts": "1.0", "user": "UALERT", "text": "Recipe failed: SFDC Sync. Error: INVALID_FIELD on Contact"}]
+        out, api = self.typed("*create jira again*.", store=store, api=self.API(thread))
+        self.assertEqual((out["jira_run"], out["call_genie"]), (True, False))
+        self.assertIn(":jira-new:  Creating the Jira ticket", self.shown(api))
+
+    def test_a_bare_create_jira_needs_something_to_go_on(self):
+        out, api = self.typed("create jira", store=DirectMessages.Store(), thread="5.0")
+        self.assertEqual((out["jira_run"], out["call_genie"], out["posted"]), (False, False, True))
+        self.assertIn("Tell me what the Jira is about", self.shown(api))
+
+    def test_not_a_create_jira_ask(self):
+        for words in ("how do I create a jira board for my team?", "create jira dashboard", "why was the jira not created?"):
+            self.assertIsNone(r.JIRA_ASK.match(words), words)
+        out, _api = self.typed("create jira sync fails", jira_button="off")
+        self.assertEqual((out["jira_run"], out["call_genie"]), (False, True))              # off: the genie answers as before
+
+    ANN, BOB = "U0ANN00001", "U0BOB00002"                  # realistic Slack IDs (the fixtures' "U9" is too short to be one)
+
+    def test_only_the_listed_people_may_create_one(self):
+        # 2026-12-16, the user: a property of Slack IDs; only those people may create a Jira, not others
+        for value, who, allowed in (("", self.ANN, True), (self.ANN, self.ANN, True),
+                                    ("U1ABCDEF9, " + self.ANN, self.ANN, True), (self.ANN.lower() + " U1ABCDEF9", self.ANN, True),
+                                    ("U1ABCDEF9,U2ABCDEF9", self.ANN, False), ("nobody@here", self.ANN, False),
+                                    ("   ", self.ANN, True), (self.ANN, "", False), (self.ANN, self.BOB, False)):
+            self.assertEqual(r.jira_allowed({"jira_user_ids": value}, who), allowed, (value, who))
+        self.assertTrue(r.jira_allowed({}, self.ANN))
+        for everyone in ("all", "ALL", "*", " Everyone "):                                 # a property that may not be left empty
+            self.assertTrue(r.jira_allowed({"jira_user_ids": everyone}, self.BOB), everyone)
+        self.assertFalse(r.jira_allowed({"jira_user_ids": "none"}, self.ANN))              # the off switch
+
+    def test_the_button_goes_under_a_listed_askers_answer_only(self):
+        self.assertIn(r.JIRA_ACTION, self.reply(self.store(), user_id=self.ANN, jira_user_ids=self.ANN + ", " + self.BOB))
+        self.assertNotIn(r.JIRA_ACTION, self.reply(self.store(), user_id=self.ANN, jira_user_ids=self.BOB))
+        self.assertIn(r.REPROCESS_ACTION, self.reply(self.store(), user_id=self.ANN, jira_user_ids=self.BOB))   # the other buttons stay
+        self.assertNotIn(r.JIRA_ACTION, self.reply(self.store(), user_id=self.ANN, jira_user_ids="typo"))       # a typo opens nothing
+
+    def test_a_click_from_someone_not_listed_is_refused(self):
+        store, api = self.store(), self.API()
+        out, api = self.click(store, api, user=self.ANN, jira_user_ids=self.BOB)
+        self.assertEqual((out["jira_run"], out["skipped"]), (False, "not allowed to create a Jira ticket"))
+        self.assertIn(r.NO_JIRA_RIGHT, self.shown(api))
+        self.assertNotIn("jira", self.state(store))                                       # nothing was started
+        self.assertNotIn("Creating the Jira ticket", self.shown(api))
+        out, api = self.click(self.store(), self.API(), user=self.ANN, jira_user_ids=self.BOB + ", " + self.ANN)
+        self.assertTrue(out["jira_run"], out["error"])                                    # a listed person: as before
+
+    def test_typed_create_jira_from_someone_not_listed_is_refused(self):
+        store = self.store()
+        out, api = self.typed("create jira the sync keeps failing", store=store, user_id=self.ANN, jira_user_ids=self.BOB)
+        self.assertEqual((out["jira_run"], out["call_genie"], out["skipped"]), (False, False, "not allowed to create a Jira ticket"))
+        self.assertIn(r.NO_JIRA_RIGHT, self.shown(api))
+        self.assertNotIn("jira", self.state(store))
+        out, _api = self.typed("create jira the sync keeps failing", user_id=self.ANN, jira_user_ids=self.ANN)
+        self.assertTrue(out["jira_run"], out["error"])
+
+    def test_every_jira_line_uses_the_new_emoji(self):
+        self.assertEqual(r.JIRA_EMOJI, ":jira-new:")
+        out, api = self.click(self.store())
+        self.assertIn(":jira-new:  Creating the Jira ticket", self.shown(api))
+        self.assertIn(":jira-new:  <@U9> asked for a Jira ticket.", self.shown(api))
+        api = self.API()
+        DirectMessages().run_main(self.store(), api=api, action="jira_done", jira_key="DI-3",
+                                  jira_context=json.dumps({"c": "C5", "t": "1.0", "u": "U9", "m": "7.7", "s": "coursera"}))
+        self.assertIn(":jira-new:  *<https://coursera.atlassian.net/browse/DI-3|DI-3>*", self.shown(api))
+        api = self.API()
+        self.typed("create jira", store=DirectMessages.Store(), thread="5.0", api=api)
+        self.assertIn(":jira-new:  Tell me what the Jira is about", self.shown(api))
+        api = self.API()
+        self.click(self.store(jira={"by": "U9", "at": 1.0, "key": "DI-1", "s": "coursera"}), api)
+        self.assertIn(":jira-new:  There is already a Jira ticket", self.shown(api))
+        self.assertNotIn(":ticket:", json.dumps(r.__dict__.get("JIRA_CREATING")) + r.JIRA_ASKED_NOTE + self.shown(api))
+
+    class UdemyEditorAPI(API):
+        """Udemy's workspace: the recipe's last version was written by an @udemy.com person."""
+        def __call__(self, url, headers, payload=None, method="GET"):
+            if "workato.com/api" in url and "/versions" not in url and "/recipes/" in url:
+                self.calls.append((url, payload))
+                return {"version_no": 4, "version_author_email": "sam@udemy.com", "version_author_name": "Sam"}, None
+            return super().__call__(url, headers, payload, method)
+
+    def test_the_assignee_is_the_recipes_last_editor(self):
+        # 2026-12-16, the user: the same logic as error notifier v2 (last editor = assignee, the clicker = reporter), Udemy too
+        out, _api = self.click(self.store())
+        self.assertEqual((out["jira_assignee_email"], out["jira_reporter_email"]), ("olga@coursera.org", "ann@coursera.org"))
+        out, _api = self.click(self.store(), value={"t": "1.0", "s": "udemy"})                      # no @udemy.com editor, no key
+        self.assertEqual(out["jira_assignee_email"], "")
+        udemy = dict(self.RUN, s="udemy")
+        out, _api = self.click(self.store(job_run=udemy), self.UdemyEditorAPI(), value={"t": "1.0", "s": "udemy"},
+                               udemy_workato_key="udemy-fixture-token")
+        self.assertEqual((out["jira_system"], out["jira_assignee_email"]), ("udemy", "sam@udemy.com"))
+        self.assertEqual(out["jira_reporter_email"], "ann@coursera.org")
+        self.assertTrue(out["jira_run"], out["error"])
+        # the recipe comes from the job the thread named when no run was read; no recipe at all: no assignee, the ticket is made
+        out, _api = self.click(self.store(job_run=None, job_seen=["j-X-CD", 777]))
+        self.assertEqual(out["jira_assignee_email"], "olga@coursera.org")
+        out, _api = self.click(self.store(job_run=None))
+        self.assertEqual((out["jira_run"], out["jira_assignee_email"]), (True, ""))
+        # find_last_editor with another domain
+        self.assertEqual(r.JIRA_EDITOR_DOMAINS, {"coursera": None, "udemy": "udemy.com"})
+
+    GENIE_TICKET = {
+        "summary": "Customer Pulse stops: NetSuite ID missing on quote Q-36365",
+        "description": ("h3. Problem\nQuote Q-36365 was not sent to NetSuite because a required NetSuite ID was missing. "
+                        "Contact ann@coursera.org for the quote.\n\nh3. Business impact\nOne Renewal Sales Order is missing in NetSuite.\n\n"
+                        "h3. Root cause\nThe quote lines have no {{Original_SO_ID__c}}.\n\nh3. Proposed fix\n# Populate the field on the quote lines.\n"
+                        "# Run the job again.\n\nh3. Evidence\n{code}\nno method '[]' for nil\n{code}"),
+        "business_value": "Renewal revenue for one customer is not booked in NetSuite until this is fixed.",
+        "severity": "p1", "labels": ["NetSuite", "Quote Sync", "x", "integra", "salesforce", "extra-one"]}
+
+    def written(self, response, system="coursera", **extra):
+        """jira_write for a ticket this step prepared (the click), given the genie's answer."""
+        out, _api = self.click(self.store(), value={"t": "1.0", "s": system})
+        done, _ = DirectMessages().run_main(self.store(), api=self.API(), action="jira_write", jira_context=out["jira_context"],
+                                            jira_ai_response=response, **extra)
+        return out, done
+
+    def test_the_genie_gets_a_task_with_the_material(self):
+        out, _api = self.click(self.store())
+        task = out["jira_ai_task"]
+        self.assertTrue(task.startswith("TASK: write the fields of one Jira ticket"))
+        for words in ("RULES", "ONE JSON object", "h3. Problem", "INPUT", "workspace: Coursera", "board: DI",
+                      "recipe: Customer Pulse (id 53454444)", "job: j-MASTER-CD", "slack_thread: https://x.slack.com/p1",
+                      "requested_by: Ann Lee", "integra_analysis:", "Quote Q-36365 could not be sent"):
+            self.assertIn(words, task)
+        self.assertNotIn("ann@coursera.org", task)                                              # the analysis names an owner: masked
+        material = task.split("\nINPUT\n")[1]
+        self.assertNotIn("Elaborate", material)                                                  # the buttons' labels are not material
+        self.assertNotIn("Create Jira", material)
+        self.assertNotIn("ann@coursera.org", material)
+        out, _api = self.click(self.store(), jira_ai="off")
+        self.assertEqual((out["jira_run"], out["jira_ai_task"]), (True, ""))                  # off: no genie, the plain draft
+        out, _api = self.click(self.store(), value={"t": "1.0", "s": "udemy"})
+        self.assertIn("workspace: Udemy", out["jira_ai_task"])
+        self.assertIn("board: ITBSYS", out["jira_ai_task"])
+        self.assertIn("d", json.loads(out["jira_context"]))                                   # the plain draft rides along
+
+    def test_the_genies_ticket_fills_the_fields(self):
+        answer = "Here you go:\n```json\n" + json.dumps(self.GENIE_TICKET) + "\n```\nHope that helps!"
+        draft, done = self.written(answer)
+        self.assertTrue(done["ok"], done["error"])
+        self.assertEqual(done["jira_ai"], "yes")
+        self.assertEqual(done["jira_summary"], "Customer Pulse stops: NetSuite ID missing on quote Q-36365")
+        text = done["jira_description"]
+        self.assertTrue(text.startswith("h3. Problem"), text[:60])
+        for words in ("h3. Business impact", "h3. Root cause", "{{Original_SO_ID__c}}", "# Populate the field", "{code}\nno method",
+                      "h3. Details", "* Workspace: Coursera", "[j-MASTER-CD|https://app.workato.com/recipes/53454444/jobs/j-MASTER-CD]",
+                      "[Open in Slack|https://x.slack.com/p1]", "Requested by: Ann Lee"):
+            self.assertIn(words, text)
+        self.assertNotIn("ann@coursera.org", text)                                            # even the genie's own text is masked
+        self.assertNotIn("What Integra found", text)                                          # no more chat paste
+        self.assertTrue(text.index("h3. Evidence") < text.index("h3. Details"))
+        self.assertEqual(done["jira_business_value"], "Renewal revenue for one customer is not booked in NetSuite until this is fixed.")
+        self.assertEqual(done["jira_priority"], "High (P1)")
+        self.assertEqual(done["jira_labels"], "integra,netsuite,quote-sync,salesforce")        # clean, deduplicated, at most 3 of its own
+        self.assertLessEqual(len(text), r.JIRA_DESCRIPTION_MAX)
+
+    def test_udemys_priority_is_left_to_its_recipe(self):
+        _draft, done = self.written(json.dumps(self.GENIE_TICKET), system="udemy")
+        self.assertEqual((done["jira_ai"], done["jira_priority"]), ("yes", ""))               # Udemy's priority names are not known here
+
+    def test_the_plain_draft_when_the_genie_does_not_help(self):
+        draft, _ = self.written("")
+        for response in ("", "I cannot do that.", "{not json", json.dumps({"summary": "short"}),
+                         json.dumps(dict(self.GENIE_TICKET, summary="", description="")), json.dumps([1, 2]),
+                         json.dumps(dict(self.GENIE_TICKET, description="too short"))):
+            _d, done = self.written(response)
+            self.assertTrue(done["ok"], (response, done["error"]))
+            self.assertEqual(done["jira_ai"], "no", response)
+            self.assertEqual((done["jira_summary"], done["jira_description"], done["jira_priority"], done["jira_labels"]),
+                             (draft["jira_summary"], draft["jira_description"], draft["jira_priority"], draft["jira_labels"]), response)
+        done, _api = DirectMessages().run_main(self.store(), api=self.API(), action="jira_write")      # not even a context: no crash
+        self.assertTrue(done["ok"], done["error"])
+
+    def test_the_ticket_line_in_slack_is_the_final_summary(self):
+        context = {"c": "C5", "t": "1.0", "u": "U9", "m": "7.7", "s": "coursera", "n": "the plain draft title"}
+        api = self.API()
+        DirectMessages().run_main(self.store(), api=api, action="jira_done", jira_key="DI-3", jira_context=json.dumps(context),
+                                  jira_title="The genie's better title")
+        self.assertIn("The genie's better title", self.shown(api))
+        self.assertNotIn("the plain draft title", self.shown(api))
+
+    def test_a_second_ask_is_told_about_the_first(self):
+        store = self.store(jira={"by": "U9", "at": 1.0, "key": "DI-335", "s": "coursera"})
+        out, api = self.click(store)
+        self.assertEqual(out["jira_run"], False)
+        self.assertIn("https://coursera.atlassian.net/browse/DI-335", self.shown(api))
+        out, api = self.typed("create jira again: still failing", store)
+        self.assertTrue(out["jira_run"])                                                   # "again" is allowed
+        pending = self.store(jira={"by": "U9", "at": time.time(), "key": "", "s": "coursera"})
+        out, api = self.click(pending)
+        self.assertEqual(out["jira_run"], False)
+        self.assertIn("already being created", self.shown(api))
+
+    def test_the_ticket_is_made(self):
+        store, context = self.store(jira={"by": "U9", "at": 1.0, "key": "", "s": "udemy"}), {
+            "c": "C5", "t": "1.0", "u": "U9", "m": "7.7", "s": "udemy", "n": "Refund recipe fails"}
+        api = self.API()
+        out, _ = DirectMessages().run_main(store, api=api, action="jira_done", jira_key="ITBSYS-12",
+                                           jira_context=json.dumps(context))
+        self.assertTrue(out["ok"], out["error"])
+        shown = self.shown(api)
+        for words in ("https://udemy.atlassian.net/browse/ITBSYS-12", "Udemy's Jira board ITBSYS", "<@U9>",
+                      "Refund recipe fails"):
+            self.assertIn(words, shown)
+        self.assertEqual([m for m, p in api.sent() if p.get("ts") == "7.7"], ["chat.update"])    # the status line was edited
+        self.assertEqual(self.state(store)["jira"]["key"], "ITBSYS-12")
+
+    def test_the_ticket_could_not_be_made(self):
+        store = self.store(jira={"by": "U9", "at": 1.0, "key": "", "s": "coursera"})
+        context = {"c": "C5", "t": "1.0", "u": "U9", "m": "7.7", "s": "coursera"}
+        out, api = DirectMessages().run_main(store, api=self.API(), action="jira_done", jira_error="Field 'customfield_1' is required",
+                                             jira_context=json.dumps(context))
+        self.assertTrue(out["ok"], out["error"])
+        self.assertNotIn("jira", self.state(store))                                         # free to try again
+        api = self.API()
+        DirectMessages().run_main(store, api=api, action="jira_done", jira_error="Jira said no", jira_context=json.dumps(context))
+        self.assertIn("could not be created", self.shown(api))
+        self.assertIn("Jira said no", self.shown(api))
+        out, _ = DirectMessages().run_main(store, api=self.API(), action="jira_done", jira_key="DI-1")
+        self.assertFalse(out["ok"])                                                         # no context: nowhere to say it
+
+    def test_wiki_markup(self):
+        text = ("## Heading\n**Bold** and *slack bold* with `code` and <https://a.io/x|a link> and [md](https://b.io) :tada: "
+                "<@U123> mailed bob@x.io\n- one\n• two\n```\nraw {text}\n```")
+        out = r.wiki(text)
+        for words in ("h4. Heading", "*Bold*", "{{code}}", "[a link|https://a.io/x]", "[md|https://b.io]", "* one", "* two",
+                      "{code}\nraw {text}\n{code}", "someone", "[email]"):
+            self.assertIn(words, out)
+        self.assertNotIn(":tada:", out)
+        self.assertNotIn("bob@x.io", out)
+        self.assertEqual(r.first_sentence("## In plain words\nThe sync stopped. It will resume."), "The sync stopped.")
+
+    def test_every_output_exists_for_the_recipe(self):
+        out, _ = DirectMessages().run_main(DirectMessages.Store(), text="hello there friend", channel="D1")
+        for name in ("jira_run", "jira_system", "jira_summary", "jira_description", "jira_priority", "jira_labels",
+                     "jira_business_value", "jira_reporter_email", "jira_assignee_email", "jira_context", "jira_ai_task", "jira_ai"):
+            self.assertIn(name, out)
+        self.assertFalse(out["jira_run"])
+
+
+class WhenToOfferJira(unittest.TestCase):
+    """2026-12-17, the user: "can you explain me invoice sync flow in detail from netsuite to salesforce?" got a Create Jira button.
+    "in detail" (the Elaborate wording) and a bare "why" are not trouble."""
+
+    def test_the_users_question_gets_no_button(self):
+        q = "can you example me invoice sync flow in detail from netsuite to salesforce?"
+        self.assertFalse(r.jira_offered({}, q))
+
+    def test_explaining_in_any_words_gets_no_button(self):
+        for q in ("explain the sync in detail", "walk me through this recipe step by step", "give me a detailed description",
+                  "why does the invoice sync use upsert?", "why is the batch size 200?", "tell me more about the lookup table",
+                  "which recipes sync users to salesforce?", "how is the watermark advanced?", "who owns this recipe?"):
+            self.assertFalse(r.jira_offered({}, q), q)
+
+    def test_trouble_in_the_words_gets_the_button(self):
+        for q in ("why did the invoice sync fail?", "the sync is stuck", "we get an error on step 12", "invoices are not syncing",
+                  "it didn't run last night", "there is a bug in the lookup", "this is broken", "there was an outage",
+                  "what is the problem with this recipe", "why is it not working"):
+            self.assertTrue(r.jira_offered({}, q), q)
+
+    def test_a_run_read_in_the_thread_gets_the_button(self):
+        self.assertTrue(r.jira_offered({"analysis": "x"}, "explain it in detail"))
+        self.assertTrue(r.jira_offered({"job_run": {"r": 1, "j": 2}}, "what happened?"))
+
+    def test_nothing_known_does_not_raise(self):
+        self.assertFalse(r.jira_offered(None, None))
+        self.assertFalse(r.jira_offered({}, ""))
+
+
+class JsonAnswers(unittest.TestCase):
+    """2026-12-17 dev, the user: one of two answers came as a JSON document after the genie got a structured output."""
+    SAMPLE = json.dumps({
+        "summary": "The invoice sync is two recipes. A scheduler passes the last-run time to a worker.",
+        "status": {"scheduler_running": False, "worker_running": False},
+        "recipes": [{"role": "scheduler", "name": "Invoice Sync - SCH", "url": "https://app.workato.com/recipes/69653945",
+                     "schedule": {"frequency": "every 10 minutes"},
+                     "calls": [{"type": "asynchronous", "target": "LF recipe", "inputs": ["lastModifiedDateTime", "lookUpEntryId"]}]}]})
+
+    def test_a_json_answer_becomes_plain_text(self):
+        text = r.json_answer(self.SAMPLE)
+        self.assertTrue(text.startswith("The invoice sync is two recipes."), text)
+        for words in ("**Scheduler running:** no", "**Invoice Sync - SCH**", "**Role:** scheduler", "https://app.workato.com/recipes/69653945",
+                      "**Frequency:** every 10 minutes", "lastModifiedDateTime, lookUpEntryId"):
+            self.assertIn(words, text)
+        for raw in ('{"', '": {', "[{"):
+            self.assertNotIn(raw, text)
+
+    def test_a_fenced_json_answer_too(self):
+        self.assertEqual(r.json_answer('```json\n{"answer": "Hello there", "x": 1}\n```'), "Hello there\n\n- **X:** 1")
+
+    def test_any_other_text_is_left_alone(self):
+        for text in ("plain answer", "[[NEEDS_HUMAN]]", "[1] first point", '{"broken": ', "", None, "{}", "[]", "**bold** {not json}",
+                     "Here is the JSON: {\"a\": 1}"):
+            self.assertEqual(r.json_answer(text), text)
+
+    def test_the_reply_never_posts_raw_json(self):
+        api = CreateJira.API()
+        store = DirectMessages.Store([])
+        DirectMessages().run_main(store, api=api, action="reply", keyword=r.DIRECT_KEYWORD, genie_name="Integra", conversation_id="c",
+                                  channel="C5", channel_type="channel", reply_thread_ts="1.0", genie_response=self.SAMPLE,
+                                  text="explain the sync", user_id="U9")
+        shown = json.dumps([p for _m, p in api.sent()])
+        self.assertIn("The invoice sync is two recipes.", shown)
+        self.assertNotIn('\\"scheduler_running\\"', shown)
+
+    def test_a_udemy_answer_never_posts_raw_json_either(self):
+        api = CreateJira.API()
+        DirectMessages().run_main(DirectMessages.Store([]), api=api, action="reply", keyword=r.DIRECT_KEYWORD, genie_name="Integra",
+                                  conversation_id="c", channel="C5", channel_type="channel", reply_thread_ts="1.0",
+                                  genie_response=self.SAMPLE, text="explain the sync", user_id="U9", _udemy=True)
+        shown = json.dumps([p for _m, p in api.sent()])
+        self.assertIn("The invoice sync is two recipes.", shown)
+        self.assertNotIn('\\"scheduler_running\\"', shown)
+
+    def test_the_review_step_sees_text_too(self):
+        out = r.main({"action": "review_prepare", "genie_response": self.SAMPLE, "question": "explain the sync",
+                      "task_instructions": ""})
+        self.assertNotIn('"scheduler_running"', out["review_answer"])
+
+
+class TidyTables(unittest.TestCase):
+    """2026-12-17 dev, the user: Udemy's answer had a table "Field | Mapping" with whole sentences in one cell and the Mapping
+    column empty all the way down."""
+    BROKEN = ("Here is the flow.\n\n| Field | Mapping |\n|---|---|\n"
+              "| **Databricks \\| Zuora Revenue:** [FIN] sync runs daily. | |\n"
+              "| **Zuora Revenue \\| NetSuite:** the file transfer pulls journals. | |\n")
+    REAL = "| Object | Starts in | Ends in |\n|---|---|---|\n| Journals | Zuora | NetSuite |\n"
+
+    def test_an_empty_column_is_dropped_and_one_column_is_a_list(self):
+        for keep in (False, True):
+            tables = []
+            out = r.to_mrkdwn(self.BROKEN, tables, keep_markdown=keep)
+            self.assertEqual(tables, [], out)
+            self.assertIn("Databricks | Zuora Revenue:", out)
+            self.assertIn("the file transfer pulls journals", out)
+            self.assertNotIn("Mapping", out)
+            self.assertNotIn("Field", out)                                  # a bare label header is not kept
+
+    def test_a_real_header_over_one_column_is_kept_as_a_bold_line(self):
+        tables = []
+        out = r.to_mrkdwn("| Failed recipes | Why |\n|---|---|\n| Sync A | |\n| Sync B | |\n", tables)
+        self.assertEqual(tables, [])
+        self.assertIn("*Failed recipes*", out)
+        self.assertIn("\u2022 Sync A", out)
+
+    def test_a_real_table_is_left_alone(self):
+        tables = []
+        out = r.to_mrkdwn(self.REAL, tables)
+        self.assertEqual(len(tables), 1)
+        self.assertEqual(len(tables[0]["rows"][0]), 3)
+        self.assertIn("table:0", out.replace(" ", "").replace("_", ""))
+
+    def test_a_table_with_one_empty_column_among_three_loses_only_that_one(self):
+        tables = []
+        r.to_mrkdwn("| A | B | C |\n|---|---|---|\n| 1 | | 3 |\n| 4 | | 6 |\n", tables)
+        self.assertEqual([len(row) for row in tables[0]["rows"]], [2, 2, 2])
+
+    def test_tidy_table_basics(self):
+        self.assertEqual(r.tidy_table([["h"]]), [["h"]])
+        self.assertEqual(r.tidy_table([["a", "b"], ["1", "2"]]), [["a", "b"], ["1", "2"]])
+        self.assertEqual(r.tidy_table([["a", "b"], ["1", " "], ["2"]]), [["a"], ["1"], ["2"]])
+
+
+class GenieSignals(unittest.TestCase):
+    """2026-12-17, the user: "use the genie's structured output, the answer and its reading of the message, and decide on that"."""
+
+    def on(self, **fields):
+        return dict({"genie_signals": "on"}, **fields)
+
+    def test_off_or_blank_means_no_signals(self):
+        for switch in ("", "off", "no", None):
+            self.assertEqual(r.genie_signals({"genie_signals": switch, "genie_ticket": "yes", "genie_kind": "issue"}), {})
+        self.assertEqual(r.genie_signals({}), {})
+        self.assertEqual(r.genie_signals(None), {})
+
+    def test_udemy_answers_carry_no_signals(self):
+        self.assertEqual(r.genie_signals(self.on(genie_ticket="yes", _udemy=True)), {})
+
+    def test_values_are_read_forgivingly(self):
+        got = r.genie_signals(self.on(genie_kind=" Issue.", genie_ticket="Yes", genie_asks="NO"))
+        self.assertEqual(got, {"kind": "issue", "ticket": True, "asks": False})
+        got = r.genie_signals(self.on(genie_kind="explain - how it works", genie_ticket="no, it is a question", genie_asks="yes!"))
+        self.assertEqual(got, {"kind": "explain", "ticket": False, "asks": True})
+
+    def test_odd_values_are_no_signal_never_a_guess(self):
+        got = r.genie_signals(self.on(genie_kind="maybe", genie_ticket="unsure", genie_asks=""))
+        self.assertEqual(got, {"kind": "", "ticket": None, "asks": None})
+
+    def test_needs_ticket_decides_over_the_words(self):
+        trouble = "why did the invoice sync fail?"
+        self.assertFalse(r.jira_offered({"analysis": "x"}, trouble, r.genie_signals(self.on(genie_ticket="no"))))
+        self.assertTrue(r.jira_offered({}, "explain the sync in detail", r.genie_signals(self.on(genie_ticket="yes"))))
+
+    def test_kind_decides_when_there_is_no_ticket_value(self):
+        self.assertTrue(r.jira_offered({}, "hello", r.genie_signals(self.on(genie_kind="issue"))))
+        self.assertFalse(r.jira_offered({}, "it failed", r.genie_signals(self.on(genie_kind="explain"))))
+
+    def test_no_signal_falls_back_to_the_word_rules(self):
+        self.assertTrue(r.jira_offered({}, "it failed", r.genie_signals(self.on())))
+        self.assertFalse(r.jira_offered({}, "explain it in detail", r.genie_signals(self.on(genie_kind="maybe"))))
+        self.assertTrue(r.jira_offered({"job_run": {"r": 1}}, "what happened?", {}))
+
+
+class TalkingToIntegra(unittest.TestCase):
+    """2026-12-16, the user: "think of every way different people talk to a Workato support bot, what can go wrong, and fix it
+    upfront". Each test is one such way, found in the review, with the fix it needed."""
+
+    # --- what people type does not reach the step as it looks ----------------------------------------------------
+    def test_typed_plain_undoes_slack(self):
+        self.assertEqual(r.typed_plain("*create jira again*."), "create jira again.")
+        self.assertEqual(r.typed_plain("_reprocess it_"), "reprocess it")
+        self.assertEqual(r.typed_plain("~pause~ `udemy`"), "pause udemy")
+        self.assertEqual(r.typed_plain("A &amp; B &lt;3"), "A & B <3")
+        self.assertEqual(r.typed_plain("crea​te jira"), "create jira")                  # a zero-width space pasted in
+        self.assertEqual(r.typed_plain("Original_SO_ID__c and snake_case"), "Original_SO_ID__c and snake_case")
+
+    def test_reprocess_typed_in_bold(self):
+        api = Reprocess.API()
+        with patch.object(r.time, "sleep", lambda s: None):
+            out, _ = DirectMessages().run_main(Reprocess().store(), api=api, text="*reprocess it*", channel="C5",
+                                               channel_type="channel", thread_ts="1.0", message_ts="2.0", user_id=Reprocess.TEAM)
+        self.assertTrue(out["ok"], out["error"])
+        self.assertEqual((out["call_genie"], api.repeats()), (False, [{"job_ids": ["j-MASTER-CD"]}]))
+
+    def test_pause_typed_in_bold(self):
+        store = DirectMessages.Store([ThreadPause.ROW])
+        out, _api = ThreadPause().say(store, "<@UAPP1> *stop*")
+        self.assertEqual((out["paused"], out["call_genie"]), (True, False))
+
+    def test_chit_chat_in_italics_is_not_a_question(self):
+        store = DirectMessages.Store([ThreadPause.ROW])
+        out, _api = ThreadPause().say(store, "_thanks!_")
+        self.assertEqual(out["skipped"], "chit-chat, not a question")
+
+    def test_workspace_words_in_bold(self):
+        for typed, plain in (("*udemy*", "udemy"), ("_switch to udemy_", "switch to udemy"), ("*coursera*", "coursera")):
+            self.assertEqual(r.udemy_choice({"on": True}, ["q"], typed), r.udemy_choice({"on": True}, ["q"], plain), typed)
+        self.assertEqual(r.udemy_choice({"on": True}, ["q"], "*why* does it fail?")[1], "*why* does it fail?")   # passed on as typed
+
+    # --- Jira: text that Jira reads differently from Slack ----------------------------------------------------------
+    def test_jira_safe_text(self):
+        out = r.wiki('Error: {"error": "INVALID_FIELD"} in [FIN] - SFDC Account Sync\n'
+                     "A &amp; B &lt;html&gt; <https://x.io/r/1|[FIN] Sync | LF> `{a}` `field`\n"
+                     "| a | b |\n|---|---|\n| 1 | 2 |")
+        for words in ('\\{"error": "INVALID_FIELD"\\}', "\\[FIN\\] - SFDC", "A & B <html>", "[(FIN) Sync / LF|https://x.io/r/1]",
+                      "\\{a\\}", "{{field}}", "| a | b |", "| 1 | 2 |"):
+            self.assertIn(words, out)
+        self.assertNotIn("|---|", out)
+        genie = r.wiki("h3. Evidence\n{code}\n{\"a\": 1}\n{code}\n[Job|https://x.io]", genie=True)
+        self.assertIn('{code}\n{"a": 1}\n{code}', genie)                                       # the genie's markup is kept
+        self.assertIn("[Job|https://x.io]", genie)
+
+    def test_recipe_names_with_brackets_and_pipes_in_links(self):
+        run = {"r": 69272061, "j": "j-X-CD", "n": "[FIN] - SFDC Account | NetSuite Sync - LF"}
+        draft = r.jira_draft("coursera", "", "The sync failed.", "", run, "Ann", "")
+        self.assertIn("[(FIN) - SFDC Account / NetSuite Sync - LF|https://app.workato.com/recipes/69272061]", draft["description"])
+
+    def test_filler_after_create_jira_is_not_the_ticket(self):
+        for rest, left in (("again.", ""), ("please", ""), ("for this please", ""), ("again: sync fails", "sync fails"),
+                           ("again, the refund load is stuck", "the refund load is stuck"),
+                           ("this recipe fails daily", "this recipe fails daily"), ("asap!!", ""), ("too", "")):
+            self.assertEqual(r.jira_request(rest), left, rest)
+        thread = [{"ts": "1.0", "user": "UALERT", "text": "Recipe failed: Refund Load. Error: period closed for posting."}]
+        out, _api = CreateJira().typed("create jira again please", store=DirectMessages.Store(), api=CreateJira.API(thread))
+        self.assertTrue(out["jira_run"], out["error"])
+        self.assertNotIn("again", out["jira_summary"].lower())
+        self.assertIn("Refund Load", out["jira_summary"])
+        self.assertNotIn("h3. What was asked", out["jira_description"])
+
+    def test_a_three_word_note_is_too_little_for_a_summary(self):
+        draft = r.jira_draft("coursera", "it broke", "The quote sync stopped at step 4 for every renewal.", "", None, "", "")
+        self.assertEqual(draft["summary"], "The quote sync stopped at step 4 for every renewal.")
+
+    # --- Jira: the genie's answer is not always clean --------------------------------------------------------------
+    def test_a_genie_answer_with_a_trailing_comma_or_an_open_block(self):
+        self.assertEqual(r.jira_ai_ticket('{"summary": "A", "labels": ["x",],}')["labels"], ["x"])
+        ticket = dict(CreateJira.GENIE_TICKET, description="h3. Evidence\n{code}\nboom at step 3 of the sync recipe")
+        _draft, done = CreateJira().written(json.dumps(ticket))
+        self.assertEqual(done["jira_ai"], "yes")
+        self.assertEqual(done["jira_description"].count("{code}"), 2)                         # the block the genie left open is closed
+
+    # --- Jira: more than one person, more than one ticket ----------------------------------------------------------
+    def test_a_repeat_click_is_told_privately_a_typed_one_in_the_thread(self):
+        made = {"key": "DI-7", "s": "coursera", "count": 1}
+        out, api = CreateJira().click(CreateJira().store(jira=made))
+        self.assertFalse(out["jira_run"])
+        said = [m for m, p in api.sent() if "DI-7" in json.dumps(p)]
+        self.assertEqual(said, ["chat.postEphemeral"])                                        # only the person who clicked sees it
+        thread = [{"ts": "1.0", "user": "UALERT", "text": "Recipe failed: SFDC Sync. Error: INVALID_FIELD on Contact"}]
+        out, api = CreateJira().typed("create jira", store=CreateJira().store(jira=made), api=CreateJira.API(thread))
+        self.assertFalse(out["jira_run"])
+        self.assertEqual([m for m, p in api.sent() if "DI-7" in json.dumps(p)], ["chat.postMessage"])
+
+    def test_one_thread_makes_at_most_five_tickets(self):
+        thread = [{"ts": "1.0", "user": "UALERT", "text": "Recipe failed: SFDC Sync. Error: INVALID_FIELD on Contact"}]
+        out, api = CreateJira().typed("create jira again", store=CreateJira().store(jira={"key": "DI-9", "s": "coursera", "count": 5}),
+                                      api=CreateJira.API(thread))
+        self.assertFalse(out["jira_run"])
+        self.assertIn("already has 5 Jira tickets", CreateJira().shown(api))
+        out, _api = CreateJira().typed("create jira again", store=CreateJira().store(jira={"key": "DI-9", "s": "coursera", "count": 4}),
+                                       api=CreateJira.API(thread))
+        self.assertTrue(out["jira_run"])
+
+    def test_the_count_and_the_last_ticket_survive_a_failure(self):
+        store = CreateJira().store(jira={"key": "DI-9", "s": "coursera", "count": 2, "pending": {"by": "U9", "at": time.time()}})
+        context = json.dumps({"c": "C5", "t": "1.0", "u": "U9", "m": "7.7", "s": "coursera"})
+        DirectMessages().run_main(store, api=CreateJira.API(), action="jira_done", jira_error="Jira is down", jira_context=context)
+        self.assertEqual(CreateJira().state(store)["jira"], {"key": "DI-9", "s": "coursera", "count": 2})   # pending cleared, DI-9 kept
+        DirectMessages().run_main(store, api=CreateJira.API(), action="jira_done", jira_key="DI-10", jira_context=context)
+        jira = CreateJira().state(store)["jira"]
+        self.assertEqual((jira["key"], jira["count"]), ("DI-10", 3))
+
+    def test_an_old_pending_ticket_does_not_block_forever(self):
+        stuck = {"pending": {"by": "U9", "at": time.time() - r.JIRA_PENDING_SECONDS - 5}}
+        out, _api = CreateJira().click(CreateJira().store(jira=stuck))
+        self.assertTrue(out["jira_run"])
+        out, _api = CreateJira().click(CreateJira().store(jira={"pending": {"by": "U9", "at": time.time()}}))
+        self.assertFalse(out["jira_run"])
+
+    # --- Jira: a direct message, line after line -------------------------------------------------------------------
+    def test_create_jira_as_a_new_line_of_a_direct_message(self):
+        # someone asks Integra in a direct message, reads the answer, and types "create jira" as a new message (no thread)
+        last = {"record_key": r.direct_pending_key("D1"), "record_type": r.DIRECT_PENDING_TYPE, "status": "active", "id": "c-9",
+                "updated_at": r.now_iso(), "forge_state": json.dumps({"topic": ["why did the refund load fail?"], "published_turn": {
+                    "asker_id": "U9", "question": "why did the refund load fail?",
+                    "answer": "The refund load failed because the accounting period is closed in NetSuite."}})}
+        out, api = DirectMessages().run_main(DirectMessages.Store([last]), api=CreateJira.API(), text="create jira",
+                                             channel="D1", channel_type="im", message_ts="9.0")
+        self.assertTrue(out["jira_run"], (out["error"], out["skipped"]))
+        self.assertIn("accounting period is closed", out["jira_description"])
+        self.assertFalse(out["call_genie"])
+
+    def test_someone_not_listed_in_a_direct_message_is_told_there(self):
+        out, api = DirectMessages().run_main(DirectMessages.Store(), api=CreateJira.API(), text="create jira the load fails",
+                                             channel="D1", channel_type="im", message_ts="9.0", user_id=CreateJira.ANN,
+                                             jira_user_ids=CreateJira.BOB)
+        self.assertEqual(out["skipped"], "not allowed to create a Jira ticket")
+        self.assertEqual([m for m, p in api.sent() if r.NO_JIRA_RIGHT in json.dumps(p)], ["chat.postMessage"])
 
 
 if __name__ == "__main__":

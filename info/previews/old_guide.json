@@ -1,0 +1,81 @@
+{
+ "type": "modal",
+ "title": {
+  "type": "plain_text",
+  "text": "How to use",
+  "emoji": true
+ },
+ "close": {
+  "type": "plain_text",
+  "text": "Close",
+  "emoji": true
+ },
+ "blocks": [
+  {
+   "type": "section",
+   "block_id": "cg_sec_1",
+   "text": {
+    "type": "mrkdwn",
+    "text": "*:plank-3: Welcome to the Crew!*\n(We started as a plank channel. We've grown a lot since.)\n\n*:point_right: THE BASICS — START HERE*\n\n:camera_with_flash: Log it — iplanked 90, isteps 8000, iyoga 20\n:fire: Stack it — Show up again tomorrow and build your streak.\n:calendar: Backfill it — Forgot a day? Add yesterday, on monday, etc.\n:snowflake: Miss a day? — Freeze tokens protect your streak. Weekends don't break it.\nMultiple logs work too — iplanked 60 and 30 ipushup.\n\n "
+   }
+  },
+  {
+   "type": "section",
+   "block_id": "cg_sec_2",
+   "text": {
+    "type": "mrkdwn",
+    "text": "*:point_right: WHAT YOU CAN LOG — FITNESS*\n\n*:muscle: Strength*\nipushup · ipullup · isquat — reps\niworkout — minutes\niplanked — seconds\n\n*:runner: Endurance*\nirun · iswam · icardio · icycle — minutes\n\n"
+   }
+  },
+  {
+   "type": "context",
+   "block_id": "cg_ctx_1",
+   "elements": [
+    {
+     "type": "mrkdwn",
+     "text": "Every trigger takes a number in the unit shown. No number? Send the trigger anyway — the bot will ask you."
+    }
+   ]
+  },
+  {
+   "type": "section",
+   "block_id": "cg_sec_3",
+   "text": {
+    "type": "mrkdwn",
+    "text": "*:point_right: MORE WAYS TO SHOW UP*\n\n*:athletic_shoe: Movement &amp; Daily Habits*\nisteps — steps\nidance — minutes\niread — pages\nifast — hours\n\n*:lotus: Stillness &amp; Creativity*\nimeditate · iyoga · isolitude · ibreathe · ichant — minutes\nijournal — minutes\niwrite — pages\nisketch · ipaint — minutes\n\n"
+   }
+  },
+  {
+   "type": "section",
+   "block_id": "cg_sec_4",
+   "text": {
+    "type": "mrkdwn",
+    "text": "*:point_right: THE GAME — KEEP GOING*\n\n:trophy: Tiers — Every activity has its own 10-rung ladder based on your all-time total. Tiers only go up.\n\n*Plank:*\nEnrolled → Plank 101 → 201 → 301 → 401 → 501 → Plank Professor → Core Faculty → Dean → Time Stops For You\n:dart: Streak milestones — 7, 14, 21, 30, 50 &amp; 100 days.\n:crown: Channel records — Beat the best-ever day and the channel gets a celebration. Personal bests are noted in your thread.\n:snowflake: Freeze credits — Earn one at every new tier and it protects your next missed day.\n\n*Weekly leaderboards reward consistency, not just big numbers.*\n:bar_chart: /iprofile — Your totals, PBs, streaks, tiers and channel rank. Only you see it.\n:crossed_swords: /ichallenge — Challenge someone and let the logs settle the result.\n:pray: /igratitude — Share something you're grateful for. Posted to the channel anonymously.\n:question: /info - whenever you want to get updated triggers and features in the chnnel\n\n*:point_right: BONUS*\n:brain: Daily facts — A fresh health fact every day.\n:muscle: Weekly challenge — A new challenge every Monday.\n:question: Ask anything — Mention Planky with a question.\n\nDo the thing :muscle::skin-tone-4: → log it :right_anger_bubble: → repeat :repeat:\n\nThe floor, the pool, the mat, the sketchbook — it's yours. :plank-3:\n"
+   }
+  },
+  {
+   "type": "divider",
+   "block_id": "cg_div_1"
+  },
+  {
+   "type": "section",
+   "block_id": "cg_sec_5",
+   "text": {
+    "type": "mrkdwn",
+    "text": "*/iweight slash command*\n"
+   }
+  },
+  {
+   "type": "divider",
+   "block_id": "cg_div_2"
+  },
+  {
+   "type": "section",
+   "block_id": "cg_sec_6",
+   "text": {
+    "type": "mrkdwn",
+    "text": "*:rocket: Introducing /iweight - make your personal progress count as a team win*\n\nYour smart weighing machine already tracks your weight, body fat, and muscle. Most of that progress stays private and disappears into a chart only you ever see.\nWith /iweight, you can keep it private and still turn milestones into something the team can celebrate.\n\n*How it works*\n• /iweight → log your weight, body fat %, muscle %, and meals. Takes 15-20 sec.\n• Record the healthiest and least healthy thing you ate that day\n• Over time, spot patterns between what you eat and how your weight, body fat, and muscle are trending\n• See which food choices seem to move you closer to your goals — and which ones may be pulling you away\n• Set a target for weight, body fat, or muscle and watch your trend build over time\n• Hit a goal → Spotter automatically celebrates it in the channel :tada:\n\nStart small. Build momentum.\nDon't begin with a huge target.\n\nProgress becomes much easier to stick with when you're collecting achievable wins instead of waiting months for one big finish line. :dart:\n\n*:alarm_clock: We'll remind you, gently*\nOnce a week, Spotter drops you a quiet nudge — your trend so far, and one tap to log today's numbers. No pressure, no streak-shaming.\n• :white_check_mark: Check weight → opens your check-in right there, no need to remember the command\n• :alarm_clock: Remind me later → snoozes it, no hard feelings, we'll ask again next week\n• :no_bell: Don't remind me → turns weekly reminders off whenever you want; /iweight still works anytime you want to log yourself\n\n*Anonymous by design*\nNo name. No hints. No public stats attached to you.\nThe channel might simply see:\n:dart: Someone just hit their weight goal.\nEveryone can celebrate. Only you get the option to reveal who it was — immediately, later, or never.\nQuiet win or public win — always your choice.\n\n*Ready to start?*\n:point_right: /iweight"
+   }
+  }
+ ]
+}

@@ -1,0 +1,114 @@
+{
+  "type": "modal",
+  "callback_id": "iprofile",
+  "title": {
+    "type": "plain_text",
+    "text": "Your badges"
+  },
+  "close": {
+    "type": "plain_text",
+    "text": "Close"
+  },
+  "blocks": [
+    {
+      "type": "actions",
+      "elements": [
+        {
+          "type": "button",
+          "text": {
+            "type": "plain_text",
+            "text": ":arrow_left: Overview",
+            "emoji": true
+          },
+          "action_id": "iprofile_go_home",
+          "value": "go|home"
+        },
+        {
+          "type": "button",
+          "text": {
+            "type": "plain_text",
+            "text": ":arrows_counterclockwise: Refresh",
+            "emoji": true
+          },
+          "action_id": "iprofile_refresh",
+          "value": "go|badges"
+        }
+      ],
+      "block_id": "ip_nav"
+    },
+    {
+      "type": "section",
+      "text": {
+        "type": "mrkdwn",
+        "text": ":medal:  *Badges*  \u00b7  21 earned"
+      },
+      "block_id": "ip_head"
+    },
+    {
+      "type": "section",
+      "fields": [
+        {
+          "type": "mrkdwn",
+          "text": ":fire: *Unstoppable*\n_logged on 50 working days in a row_"
+        },
+        {
+          "type": "mrkdwn",
+          "text": ":repeat: *Quarter Strong*\n_logged in 12 weeks in a row_"
+        },
+        {
+          "type": "mrkdwn",
+          "text": ":white_check_mark: *Twelve Perfect Weeks*\n_twelve weeks with every working day logged_"
+        },
+        {
+          "type": "mrkdwn",
+          "text": ":sunny: *Weekend Regular*  \u00d73\n_five weekends logged on both days_"
+        },
+        {
+          "type": "mrkdwn",
+          "text": ":jigsaw: *Renaissance*  \u00d716\n_5 different activities in one week_"
+        },
+        {
+          "type": "mrkdwn",
+          "text": ":trident: *Triple Threat*  \u00d717\n_steps, pushups and plank all in one week_"
+        },
+        {
+          "type": "mrkdwn",
+          "text": ":compass: *Adventurer*\n_tried 10 different activities_"
+        },
+        {
+          "type": "mrkdwn",
+          "text": ":calendar: *Full Month*  \u00d74\n_logged on 20 days in one month_"
+        },
+        {
+          "type": "mrkdwn",
+          "text": ":seedling: *First Step*\n_logged for the very first time_"
+        },
+        {
+          "type": "mrkdwn",
+          "text": ":star: *Founding Member*\n_joined in the channel's first four weeks_"
+        }
+      ],
+      "block_id": "ip_earned_0"
+    },
+    {
+      "type": "context",
+      "elements": [
+        {
+          "type": "mrkdwn",
+          "text": "Latest: *Twelve Perfect Weeks* \u2014 twelve weeks with every working day logged (30 Oct)"
+        }
+      ]
+    },
+    {
+      "type": "divider"
+    },
+    {
+      "type": "section",
+      "text": {
+        "type": "mrkdwn",
+        "text": ":dart: *Next up*\n:compass: *Trailblazer* \u2014 1 more activity to try\n:large_green_square::large_green_square::large_green_square::large_green_square::large_green_square::large_green_square::large_green_square::large_green_square::large_green_square::white_large_square:  14/15\n\n:repeat: *Half-Year Regular* \u2014 6 more weeks in a row\n:large_green_square::large_green_square::large_green_square::large_green_square::large_green_square::large_green_square::large_green_square::white_large_square::white_large_square::white_large_square:  20/26"
+      },
+      "block_id": "ip_next"
+    }
+  ]
+}

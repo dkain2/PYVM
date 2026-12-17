@@ -1,0 +1,252 @@
+{
+ "type": "modal",
+ "title": {
+  "type": "plain_text",
+  "text": "Crew Guide",
+  "emoji": true
+ },
+ "close": {
+  "type": "plain_text",
+  "text": "Close",
+  "emoji": true
+ },
+ "private_metadata": "{\"s\":\"moments\",\"f\":\"all\",\"j\":\"\",\"b\":\"\",\"tz\":\"\",\"n\":\"\"}",
+ "blocks": [
+  {
+   "type": "actions",
+   "block_id": "cg_act_1",
+   "elements": [
+    {
+     "type": "button",
+     "text": {
+      "type": "plain_text",
+      "text": ":house: Home",
+      "emoji": true
+     },
+     "action_id": "crewguide_open_home",
+     "value": "home"
+    },
+    {
+     "type": "button",
+     "text": {
+      "type": "plain_text",
+      "text": ":rocket: Start here",
+      "emoji": true
+     },
+     "action_id": "crewguide_open_start",
+     "value": "start"
+    },
+    {
+     "type": "button",
+     "text": {
+      "type": "plain_text",
+      "text": ":muscle: What to log",
+      "emoji": true
+     },
+     "action_id": "crewguide_open_log",
+     "value": "log"
+    },
+    {
+     "type": "button",
+     "text": {
+      "type": "plain_text",
+      "text": ":fire: Scoring",
+      "emoji": true
+     },
+     "action_id": "crewguide_open_score",
+     "value": "score"
+    }
+   ]
+  },
+  {
+   "type": "actions",
+   "block_id": "cg_act_2",
+   "elements": [
+    {
+     "type": "button",
+     "text": {
+      "type": "plain_text",
+      "text": ":sparkles: Big moments",
+      "emoji": true
+     },
+     "action_id": "crewguide_open_moments",
+     "value": "moments",
+     "style": "primary"
+    },
+    {
+     "type": "button",
+     "text": {
+      "type": "plain_text",
+      "text": ":bar_chart: Leaderboard",
+      "emoji": true
+     },
+     "action_id": "crewguide_open_leaderboard",
+     "value": "leaderboard"
+    },
+    {
+     "type": "button",
+     "text": {
+      "type": "plain_text",
+      "text": ":trophy: Journeys",
+      "emoji": true
+     },
+     "action_id": "crewguide_open_journeys",
+     "value": "journeys"
+    },
+    {
+     "type": "button",
+     "text": {
+      "type": "plain_text",
+      "text": ":calendar: The week",
+      "emoji": true
+     },
+     "action_id": "crewguide_open_week",
+     "value": "week"
+    }
+   ]
+  },
+  {
+   "type": "actions",
+   "block_id": "cg_act_3",
+   "elements": [
+    {
+     "type": "button",
+     "text": {
+      "type": "plain_text",
+      "text": ":video_game: Games",
+      "emoji": true
+     },
+     "action_id": "crewguide_open_play",
+     "value": "play"
+    },
+    {
+     "type": "button",
+     "text": {
+      "type": "plain_text",
+      "text": ":keyboard: Commands",
+      "emoji": true
+     },
+     "action_id": "crewguide_open_commands",
+     "value": "commands"
+    }
+   ]
+  },
+  {
+   "type": "header",
+   "block_id": "cg_head_1",
+   "text": {
+    "type": "plain_text",
+    "text": ":sparkles: Big moments",
+    "emoji": true
+   },
+   "level": 2
+  },
+  {
+   "type": "section",
+   "block_id": "cg_sec_1",
+   "text": {
+    "type": "mrkdwn",
+    "text": ":crown: *Records*\nSpotter watches four: the channel's best single day, the channel's best single set (planks, pullups, pushups and squats), your best day and your best set. Break the channel's and everyone hears about it, with a banner.\nThe quiet practices (chanting, eye pushups, journaling, meditation, painting, pranayama, sketching, solitude, writing and yoga) get their records noted gently: no trophy, no margin."
+   }
+  },
+  {
+   "type": "section",
+   "block_id": "cg_sec_2",
+   "text": {
+    "type": "mrkdwn",
+    "text": ":star2: *Golden logs*\nAbout 1 log in 17 turns golden. It is a surprise, and never twice within 7 days."
+   }
+  },
+  {
+   "type": "section",
+   "block_id": "cg_sec_3",
+   "text": {
+    "type": "mrkdwn",
+    "text": ":tada: *Milestones*\nYour own round numbers are celebrated the moment you pass them: 100 pushups, 50,000 steps, 3 hours of yoga. The first takes about a week of doing it, and the ladder never runs out.\nThe channel has milestones too: steps every 250,000, pushups every 1,000 and planks every hour. Anything else gets them once 4 people do it."
+   }
+  },
+  {
+   "type": "section",
+   "block_id": "cg_sec_4",
+   "text": {
+    "type": "mrkdwn",
+    "text": ":medal: *Badges*\n23 badges in 10 families, earned by showing up and never by volume. See My journeys."
+   }
+  },
+  {
+   "type": "section",
+   "block_id": "cg_sec_5",
+   "text": {
+    "type": "mrkdwn",
+    "text": ":sparkles: *Reactions*\nEvery log gets an emoji straight away. Extra ones for a 10,000-step day (and 15,000 · 20,000 · 25,000), a record, a badge, a golden log, a log between 11pm and 4am (night owls) or 4am and 7am (early birds)."
+   }
+  },
+  {
+   "type": "header",
+   "block_id": "cg_head_2",
+   "text": {
+    "type": "plain_text",
+    "text": ":earth_africa: The Great Walk",
+    "emoji": true
+   },
+   "level": 2
+  },
+  {
+   "type": "layout",
+   "block_id": "cg_tiles_1",
+   "label": "The Great Walk",
+   "is_label_visible": false,
+   "grid_lines": "outer",
+   "rows": [
+    {
+     "items": [
+      {
+       "block": {
+        "type": "section",
+        "block_id": "cg_tile_1",
+        "text": {
+         "type": "mrkdwn",
+         "text": "*:round_pushpin: 20*\ncities on the way\n_and back to the start_"
+        }
+       },
+       "width": "standard",
+       "horizontal_alignment": "center"
+      },
+      {
+       "block": {
+        "type": "section",
+        "block_id": "cg_tile_2",
+        "text": {
+         "type": "mrkdwn",
+         "text": "*:globe_with_meridians: 40,636 km*\nround the world"
+        }
+       },
+       "width": "standard",
+       "horizontal_alignment": "center"
+      },
+      {
+       "block": {
+        "type": "section",
+        "block_id": "cg_tile_3",
+        "text": {
+         "type": "mrkdwn",
+         "text": "*:athletic_shoe: 56.8 million*\nsteps for one lap\n_at 0.715 m a step_"
+        }
+       },
+       "width": "standard",
+       "horizontal_alignment": "center"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "type": "section",
+   "block_id": "cg_sec_6",
+   "text": {
+    "type": "mrkdwn",
+    "text": "Everyone's steps are added together and walked round the world. Nobody is ranked. When the crew reaches a stop, the Friday post says so.\nMountain View → Las Vegas → the Grand Canyon → Denver → Chicago → New York → Reykjavik → London → Paris → Rome → Cairo → Dubai → Mumbai → Delhi → Bengaluru → Bangkok → Singapore → Hong Kong → Tokyo → Honolulu → Mountain View"
+   }
+  }
+ ]
+}
